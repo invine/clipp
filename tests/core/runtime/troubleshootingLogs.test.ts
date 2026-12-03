@@ -1,4 +1,5 @@
 import {
+  createTroubleshootingLogForwarder,
   createTroubleshootingLogStore,
   type TroubleshootingLogPersistence,
 } from "../../../packages/core/runtime/troubleshootingLogs";
@@ -192,4 +193,219 @@ it("keeps an unavailable store distinguishable from an empty one", async () => {
   await expect(empty.exportReport()).resolves.not.toContain(
     "Log storage is currently unavailable"
   );
+});
+
+function gate() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
+it("exports the requested evidence while newer batches keep arriving", async () => {
+  const now = Date.parse("2026-12-03T10:00:00.000Z");
+  const firstWriteStarted = gate();
+  const firstWrite = gate();
+  const laterWrite = gate();
+  let writes = 0;
+  const logs = createTroubleshootingLogStore({
+    runtime: "electron",
+    version: "1.2.3",
+    sources: ["main", "renderer"],
+    now: () => now,
+    persistence: {
+      read: async () => undefined,
+      write: async () => {
+        switch (++writes) {
+          case 1:
+            firstWriteStarted.release();
+            await firstWrite.pending;
+            break;
+          case 2:
+            logs.append("main", [
+              { at: now, level: "info", event: "Local Clip stored" },
+            ]);
+            break;
+          default:
+            await laterWrite.pending;
+        }
+      },
+    },
+  });
+
+  logs.append("main", [
+    { at: now - 1_000, level: "info", event: "Clipboard service started" },
+  ]);
+  const firstFlush = logs.flush();
+  await firstWriteStarted.pending;
+  logs.append("renderer", [
+    { at: now, level: "info", event: "Workspace opened" },
+  ]);
+  let report: string | undefined;
+  const exported = logs.exportReport().then((value) => {
+    report = value;
+  });
+
+  try {
+    expect(report).toBeUndefined();
+    firstWrite.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(report).toContain("Clipboard service started");
+    expect(report).toContain("Workspace opened");
+  } finally {
+    firstWrite.release();
+    laterWrite.release();
+    await Promise.all([firstFlush, exported]);
+    await logs.flush();
+  }
+});
+
+it("acknowledges a renderer export barrier without waiting for newer sends", async () => {
+  const now = Date.parse("2026-12-03T10:00:00.000Z");
+  const firstSendStarted = gate();
+  const firstSend = gate();
+  const laterSend = gate();
+  const forwarded: string[] = [];
+  const sender = createTroubleshootingLogForwarder(async (entries) => {
+    for (const entry of entries) {
+      forwarded.push(entry.event);
+      if (entry.event === "Workspace opened") {
+        firstSendStarted.release();
+        await firstSend.pending;
+      }
+      if (entry.event === "Workspace state unavailable")
+        sender.write({
+          at: now,
+          level: "info",
+          event: "Workspace state restored",
+        });
+      if (entry.event === "Workspace state restored") await laterSend.pending;
+    }
+    return true;
+  });
+  sender.write({ at: now, level: "info", event: "Workspace opened" });
+  await firstSendStarted.pending;
+  sender.write({
+    at: now,
+    level: "warn",
+    event: "Workspace state unavailable",
+  });
+  let acknowledged: boolean | undefined;
+  const readyToExport = sender.flush().then((result) => {
+    acknowledged = result;
+  });
+
+  try {
+    expect(acknowledged).toBeUndefined();
+    firstSend.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(forwarded).toContain("Workspace state unavailable");
+    expect(acknowledged).toBe(true);
+  } finally {
+    firstSend.release();
+    laterSend.release();
+    await readyToExport;
+    await sender.flush();
+  }
+});
+
+it("exports retained evidence if storage stalls and keeps one storage writer", async () => {
+  jest.useFakeTimers();
+  const now = Date.parse("2026-12-03T10:00:00.000Z");
+  const blockedWriteStarted = gate();
+  const blockedWrite = gate();
+  let writes = 0;
+  const logs = createTroubleshootingLogStore({
+    runtime: "electron",
+    version: "1.2.3",
+    sources: ["main"],
+    now: () => now,
+    persistence: {
+      read: async () => undefined,
+      write: async () => {
+        if (++writes === 2) {
+          blockedWriteStarted.release();
+          await blockedWrite.pending;
+        }
+      },
+    },
+  });
+
+  logs.append("main", [
+    { at: now, level: "info", event: "Clipboard service started" },
+  ]);
+  await logs.flush();
+  logs.append(
+    "main",
+    [{ at: now, level: "info", event: "Local Clip stored" }],
+    2
+  );
+  const writing = logs.flush();
+  await blockedWriteStarted.pending;
+  logs.append("main", [
+    { at: now, level: "info", event: "Clipboard History cleared" },
+  ]);
+  let report: string | undefined;
+  const exported = logs.exportReport().then((value) => {
+    report = value;
+  });
+
+  try {
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(report).toContain("Clipboard service started");
+    expect(report).toContain("Log storage is currently unavailable");
+    expect(report).toContain("Dropped events: 2");
+    expect(report).not.toContain("Local Clip stored");
+    expect(writes).toBe(2);
+  } finally {
+    blockedWrite.release();
+    await Promise.all([writing, exported]);
+    await logs.flush();
+    jest.useRealTimers();
+  }
+
+  const recovered = await logs.exportReport();
+  expect(recovered).toContain("Local Clip stored");
+  expect(recovered).toContain("Clipboard History cleared");
+  expect(recovered).toContain("Dropped events: 2");
+  expect(recovered).not.toContain("Log storage is currently unavailable");
+});
+
+it("lets export continue with partial coverage when the renderer send stalls", async () => {
+  jest.useFakeTimers();
+  const sendStarted = gate();
+  const sending = gate();
+  const event = {
+    at: 1_000,
+    level: "info" as const,
+    event: "Workspace opened",
+  };
+  let sends = 0;
+  const sender = createTroubleshootingLogForwarder(async () => {
+    if (++sends === 1) {
+      sendStarted.release();
+      await sending.pending;
+    }
+    return true;
+  });
+  sender.write(event);
+  let available: boolean | undefined;
+  const exported = sender.flush().then((value) => {
+    available = value;
+  });
+  await sendStarted.pending;
+  sender.write(event);
+
+  try {
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(available).toBe(false);
+    expect(sends).toBe(1);
+  } finally {
+    sending.release();
+    await exported;
+    await sender.flush();
+    jest.useRealTimers();
+  }
+  expect(sends).toBe(2);
 });

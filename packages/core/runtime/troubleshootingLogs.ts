@@ -7,6 +7,7 @@ import type { LogLevel } from "../logger.js";
 export const TROUBLESHOOTING_LOG_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 export const TROUBLESHOOTING_LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const TROUBLESHOOTING_LOG_BATCH_SIZE = 128;
+const EXPORT_WAIT_MS = 2_000;
 
 export type TroubleshootingRuntime = "electron" | "chrome" | "android";
 export type TroubleshootingSource =
@@ -151,6 +152,49 @@ function retained(snapshot: Snapshot, now: number): Snapshot {
   return next;
 }
 
+/** A flush joins its current batch and at most one following batch. */
+function createBatchFlusher<Outcome>(
+  hasPending: () => boolean,
+  writeBatch: () => Promise<Outcome>,
+  onSettled: (outcome: Outcome) => void
+) {
+  let running: Promise<Outcome> | undefined;
+  let queued: Promise<Outcome> | undefined;
+
+  function startBatch() {
+    running = writeBatch().then((outcome) => {
+      running = undefined;
+      onSettled(outcome);
+      return outcome;
+    });
+    return running;
+  }
+
+  return {
+    busy: () => !!(running || queued),
+    flush() {
+      if (queued) return queued;
+      if (!running) return startBatch();
+      if (!hasPending()) return running;
+      queued = running.then(() => {
+        queued = undefined;
+        return startBatch();
+      });
+      return queued;
+    },
+  };
+}
+
+function beforeExportDeadline(work: Promise<boolean>) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<boolean>((resolve) => {
+      timeout = setTimeout(() => resolve(false), EXPORT_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(timeout));
+}
+
 export function createTroubleshootingLogStore({
   runtime,
   version: rawVersion,
@@ -170,77 +214,78 @@ export function createTroubleshootingLogStore({
   let pending: StoredEvent[] = [];
   let dropped = 0;
   let unavailable = false;
-  let running: Promise<void> | undefined;
+  let activeLosses = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expiration: ReturnType<typeof setTimeout> | undefined;
+  const hasPending = () => !!(pending.length || dropped);
 
   function schedule() {
-    if (running || timer) return;
+    if (batches.busy() || timer) return;
     timer = setTimeout(() => void flush(), 40);
   }
 
-  async function drain() {
-    do {
-      const batch = pending;
-      const losses = dropped;
-      pending = [];
-      dropped = 0;
-      try {
-        let scrubbed = false;
-        if (!saved) {
-          const loaded = loadSnapshot(await persistence.read(), sources, now());
-          saved = loaded.snapshot;
-          scrubbed = loaded.scrubbed;
-        }
-        const snapshot = retained(
-          {
-            ...saved,
-            entries: [...saved.entries, ...batch],
-            dropped: saved.dropped + losses,
-          },
-          now()
-        );
-        if (
-          scrubbed ||
-          batch.length ||
-          losses ||
-          snapshot.agedOut !== saved.agedOut ||
-          snapshot.budgetRotated !== saved.budgetRotated
-        )
-          await persistence.write(snapshot);
-        saved = snapshot;
-        unavailable = false;
-      } catch {
-        dropped += batch.length + losses;
-        unavailable = true;
-        return;
+  async function writeBatch() {
+    const batch = pending;
+    const losses = dropped;
+    activeLosses = losses;
+    pending = [];
+    dropped = 0;
+    // Claim the batch synchronously and register its owner before storage runs.
+    await Promise.resolve();
+    try {
+      let scrubbed = false;
+      if (!saved) {
+        const loaded = loadSnapshot(await persistence.read(), sources, now());
+        saved = loaded.snapshot;
+        scrubbed = loaded.scrubbed;
       }
-    } while (pending.length || dropped);
+      const snapshot = retained(
+        {
+          ...saved,
+          entries: [...saved.entries, ...batch],
+          dropped: saved.dropped + losses,
+        },
+        now()
+      );
+      if (
+        scrubbed ||
+        batch.length ||
+        losses ||
+        snapshot.agedOut !== saved.agedOut ||
+        snapshot.budgetRotated !== saved.budgetRotated
+      )
+        await persistence.write(snapshot);
+      saved = snapshot;
+      unavailable = false;
+    } catch {
+      dropped += batch.length + losses;
+      unavailable = true;
+    } finally {
+      activeLosses = 0;
+    }
   }
+
+  const batches = createBatchFlusher(hasPending, writeBatch, () => {
+    if (expiration) clearTimeout(expiration);
+    if (unavailable) return;
+    if (hasPending()) schedule();
+    if (saved?.entries.length) {
+      const nextExpiry = saved.entries[0].at + TROUBLESHOOTING_LOG_MAX_AGE_MS;
+      expiration = setTimeout(
+        () => void flush(),
+        Math.max(
+          1,
+          Math.min(TROUBLESHOOTING_LOG_MAX_AGE_MS, nextExpiry - now())
+        )
+      );
+      if (typeof expiration === "object") expiration.unref?.();
+    }
+  });
 
   function flush() {
     if (timer) clearTimeout(timer);
     timer = undefined;
-    if (!running) {
-      running = drain().finally(() => {
-        running = undefined;
-        if (expiration) clearTimeout(expiration);
-        if (!unavailable && (pending.length || dropped)) schedule();
-        if (!unavailable && saved?.entries.length) {
-          const nextExpiry =
-            saved.entries[0].at + TROUBLESHOOTING_LOG_MAX_AGE_MS;
-          expiration = setTimeout(
-            () => void flush(),
-            Math.max(
-              1,
-              Math.min(TROUBLESHOOTING_LOG_MAX_AGE_MS, nextExpiry - now())
-            )
-          );
-          if (typeof expiration === "object") expiration.unref?.();
-        }
-      });
-    }
-    return running;
+    return batches.flush();
   }
 
   schedule();
@@ -271,7 +316,7 @@ export function createTroubleshootingLogStore({
     async exportReport(
       unavailableSources: readonly TroubleshootingSource[] = []
     ) {
-      await flush();
+      const storageReady = await beforeExportDeadline(flush().then(() => true));
       const snapshot = retained(saved ?? emptySnapshot(), now());
       const entries = snapshot.entries;
       const first = entries[0];
@@ -306,8 +351,8 @@ export function createTroubleshootingLogStore({
         "Retention: seven days or 5 MiB, whichever comes first",
         `Expired events: ${snapshot.agedOut}`,
         `Size-rotated events: ${snapshot.budgetRotated}`,
-        `Dropped events: ${snapshot.dropped + dropped}`,
-        ...(unavailable
+        `Dropped events: ${snapshot.dropped + dropped + activeLosses}`,
+        ...(!storageReady || unavailable
           ? [
               "Log storage is currently unavailable. Coverage may be incomplete.",
             ]
@@ -332,40 +377,47 @@ export function createTroubleshootingLogForwarder(
 ) {
   let pending: TroubleshootingEvent[] = [];
   let dropped = 0;
-  let running: Promise<boolean> | undefined;
+  let scheduled = false;
 
-  function flush(): Promise<boolean> {
-    return (running ??= drain().finally(() => {
-      running = undefined;
-      if (pending.length) queueMicrotask(() => void flush());
-    }));
+  function schedule() {
+    if (batches.busy() || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (pending.length) void batches.flush();
+    });
   }
 
-  async function drain() {
-    do {
-      const batch = pending;
-      const losses = dropped;
-      if (!batch.length && !losses) return true;
-      pending = [];
-      dropped = 0;
-      try {
-        if (await send(batch, losses)) continue;
-      } catch {
-        // Retry the loss count on the next available producer write.
-      }
-      dropped += losses + batch.length + pending.length;
-      pending = [];
-      return false;
-    } while (pending.length || dropped);
-    return true;
+  async function sendBatch() {
+    const batch = pending;
+    const losses = dropped;
+    if (!batch.length && !losses) return true;
+    pending = [];
+    dropped = 0;
+    await Promise.resolve();
+    try {
+      if (await send(batch, losses)) return true;
+    } catch {
+      // Report the lost batch with the next available producer write.
+    }
+    dropped += losses + batch.length;
+    return false;
   }
+
+  const batches = createBatchFlusher(
+    () => !!(pending.length || dropped),
+    sendBatch,
+    (sent) => {
+      if (sent && pending.length) schedule();
+    }
+  );
 
   return {
     write(event: TroubleshootingEvent) {
       if (pending.length < TROUBLESHOOTING_LOG_BATCH_SIZE) pending.push(event);
       else dropped++;
-      if (!running && pending.length === 1) queueMicrotask(() => void flush());
+      schedule();
     },
-    flush,
+    flush: () => beforeExportDeadline(batches.flush()),
   };
 }
