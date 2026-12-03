@@ -27,8 +27,22 @@ final class ManagedRelayCredentialStore {
     }
 
     String read(String endpoint) {
+        return readResult(endpoint).credential;
+    }
+
+    static final class ReadResult {
+        final String credential;
+        final boolean lost;
+
+        ReadResult(String credential, boolean lost) {
+            this.credential = credential;
+            this.lost = lost;
+        }
+    }
+
+    ReadResult readResult(String endpoint) {
         String encoded = preferences.getString(endpoint, null);
-        if (encoded == null) return null;
+        if (encoded == null) return new ReadResult(null, false);
         byte[] nonce;
         byte[] ciphertext;
         try {
@@ -39,22 +53,22 @@ final class ManagedRelayCredentialStore {
             if (nonce.length != 12 || ciphertext.length < 17) throw new IllegalArgumentException("invalid_ciphertext");
         } catch (IllegalArgumentException error) {
             erase(endpoint);
-            return null;
+            return new ReadResult(null, true);
         }
         try {
             SecretKey key = existingKey();
             if (key == null) {
                 erase(endpoint);
-                return null;
+                return new ReadResult(null, true);
             }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, nonce));
             cipher.updateAAD(endpoint.getBytes(StandardCharsets.UTF_8));
-            return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
+            return new ReadResult(new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8), false);
         } catch (BadPaddingException | KeyPermanentlyInvalidatedException error) {
             // Corrupt ciphertext and a permanently invalidated key cannot recover.
             erase(endpoint);
-            return null;
+            return new ReadResult(null, true);
         } catch (Exception error) {
             // A temporary KeyStore failure leaves the encrypted record intact.
             throw new IllegalStateException("credential_read_failed", error);

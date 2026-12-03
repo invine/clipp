@@ -33,8 +33,10 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         if (!validEndpoint(endpoint, call)) return;
         try {
+            ManagedRelayCredentialStore.ReadResult stored = credentials.readResult(endpoint);
             JSObject result = new JSObject();
-            result.put("credential", credentials.read(endpoint));
+            result.put("credential", stored.credential);
+            result.put("lost", stored.lost);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("credential_read_failed");
@@ -50,7 +52,7 @@ public final class ManagedRelayPlugin extends Plugin {
             credentials.write(endpoint, credential);
             call.resolve();
         } catch (Exception error) {
-            call.reject("credential_save_failed", error);
+            call.reject("credential_save_failed");
         }
     }
 
@@ -62,7 +64,7 @@ public final class ManagedRelayPlugin extends Plugin {
             credentials.erase(endpoint);
             call.resolve();
         } catch (Exception error) {
-            call.reject("credential_erase_failed", error);
+            call.reject("credential_erase_failed");
         }
     }
 
@@ -87,8 +89,15 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         String form = call.getString("form");
         if (!validEndpoint(endpoint, call)) return;
-        if (form == null || form.length() > 4096) { call.reject("invalid_token_form"); return; }
+        if (form == null || form.length() > 16_384) { call.reject("invalid_token_form"); return; }
         getBridge().execute(() -> exchange(call, endpoint, "/oauth/token", "POST", form, null));
+    }
+
+    @PluginMethod
+    public void getTokenCapability(PluginCall call) {
+        String endpoint = call.getString("discoveryUrl");
+        if (!validEndpoint(endpoint, call)) return;
+        getBridge().execute(() -> exchange(call, endpoint, "/oauth/token", "GET", null, null));
     }
 
     @PluginMethod

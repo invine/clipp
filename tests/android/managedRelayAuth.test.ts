@@ -11,6 +11,7 @@ import {
 import { performRelayAction } from "../../packages/core/network/relayActions";
 import { createUiSession } from "../../packages/ui/src/uiSession";
 import { createIdentityBoundWorkFence } from "../../packages/core/runtime/identityInitialization";
+import { RelayAccessError } from "../../packages/core/network/managedRelayTokens";
 
 const endpoint = "https://relay.example/v1/relay";
 
@@ -45,7 +46,214 @@ function tokens(
   );
 }
 
+function nativeReply(response = tokens()) {
+  return response.text().then((body) => ({ status: response.status, body }));
+}
+
+function supportingBridge() {
+  return {
+    ...bridge(),
+    getTokenCapability: jest
+      .fn()
+      .mockResolvedValue({ status: 200, body: '{"login_grant_recovery":1}' }),
+    postToken: jest.fn<
+      Promise<{ status: number; body: string }>,
+      [string, string]
+    >(),
+  };
+}
+
 describe("Android managed relay authorization", () => {
+  it("recovers a committed refresh after the Android owner is recreated", async () => {
+    const native = supportingBridge();
+    native.saved.set(endpoint, "refresh-old");
+    let exchangeId: string | null = null;
+    native.postToken.mockImplementation(async (_url, body) => {
+      const form = new URLSearchParams(body);
+      if (form.get("grant_type") === "refresh_token") {
+        expect(form.get("refresh_token")).toBe("refresh-old");
+        exchangeId = form.get("recovery_exchange_id");
+        expect(exchangeId).toMatch(/^[\w-]{43}$/);
+        expect(native.saved.get(endpoint)).toContain(exchangeId);
+        throw new Error("relay_http_failed");
+      }
+      expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
+      expect(form.get("recovery_exchange_id")).toBe(exchangeId);
+      expect(form.get("recovery_proof")).toMatch(/^[\w-]{43}$/);
+      expect(form.has("refresh_token")).toBe(false);
+      return nativeReply();
+    });
+    const { signal } = new AbortController();
+    const original = new AndroidManagedRelayAuth(native);
+    await expect(original.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "refresh_outcome_pending",
+    });
+    const reopened = new AndroidManagedRelayAuth(native);
+    const originalOnline = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+    try {
+      await expect(
+        reopened.accessToken(endpoint, signal)
+      ).rejects.toMatchObject({ code: "offline" });
+      expect(native.postToken).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalOnline)
+        Object.defineProperty(navigator, "onLine", originalOnline);
+      else Reflect.deleteProperty(navigator, "onLine");
+    }
+    await expect(reopened.accessToken(endpoint, signal)).resolves.toBe(
+      "access-new"
+    );
+    expect(native.postToken).toHaveBeenCalledTimes(2);
+    expect(native.saved.get(endpoint)).toContain("refresh-new");
+    expect(native.saved.get(endpoint)).not.toContain("access-new");
+    expect(native.openBrowser).not.toHaveBeenCalled();
+  });
+
+  it("resumes an interrupted enrollment after a committed successor cannot be saved", async () => {
+    const native = supportingBridge();
+    native.writeCredential
+      .mockImplementationOnce(async (url, value) => {
+        native.saved.set(url, value);
+      })
+      .mockRejectedValueOnce(new Error("private storage failure"));
+    native.postToken.mockImplementation(async (_url, body) => {
+      const form = new URLSearchParams(body);
+      if (form.get("grant_type") === "authorization_code") {
+        expect(form.get("code")).toBe("native-code");
+        expect(native.saved.get(endpoint)).toContain(
+          form.get("recovery_exchange_id")
+        );
+        expect(native.saved.get(endpoint)).toContain("native-code");
+      } else {
+        expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
+        expect(form.has("code")).toBe(false);
+      }
+      return nativeReply(tokens("accepted-access", "enrolled-successor"));
+    });
+    const owner = new AndroidManagedRelayAuth(native);
+    const login = owner.login(endpoint);
+    const rejected = expect(login).rejects.toMatchObject({
+      code: "refresh_outcome_pending",
+    });
+    while (native.openBrowser.mock.calls.length === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = new URL(native.openBrowser.mock.calls[0][0]).searchParams.get(
+      "state"
+    );
+    await expect(
+      owner.acceptCallback(
+        `${ANDROID_RELAY_REDIRECT}?code=native-code&state=${state}`
+      )
+    ).resolves.toBe(true);
+    await rejected;
+    expect(native.saved.get(endpoint)).not.toContain("enrolled-successor");
+    await expect(
+      new AndroidManagedRelayAuth(native).accessToken(
+        endpoint,
+        new AbortController().signal
+      )
+    ).resolves.toBe("accepted-access");
+    expect(native.saved.get(endpoint)).toContain("enrolled-successor");
+    expect(native.saved.get(endpoint)).not.toContain("native-code");
+    expect(native.openBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains the predecessor and sends no form when protected preparation is unavailable", async () => {
+    const native = supportingBridge();
+    native.saved.set(endpoint, "refresh-old");
+    native.writeCredential.mockRejectedValueOnce(
+      new Error("temporary keystore failure")
+    );
+    native.postToken.mockImplementation(() => nativeReply());
+    const owner = new AndroidManagedRelayAuth(native);
+    const { signal } = new AbortController();
+    await expect(owner.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(native.postToken).not.toHaveBeenCalled();
+    expect(native.saved.get(endpoint)).toBe("refresh-old");
+    await expect(owner.accessToken(endpoint, signal)).resolves.toBe(
+      "access-new"
+    );
+    expect(native.postToken).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires a pending credential on definitive relay refusal after a restart", async () => {
+    const native = supportingBridge();
+    native.saved.set(endpoint, "refresh-old");
+    native.postToken
+      .mockRejectedValueOnce(new Error("relay_http_failed"))
+      .mockResolvedValueOnce({
+        status: 401,
+        body: '{"error":"invalid_grant"}',
+      });
+    const { signal } = new AbortController();
+    await expect(
+      new AndroidManagedRelayAuth(native).accessToken(endpoint, signal)
+    ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+    const reopened = new AndroidManagedRelayAuth(native);
+    const refusal = { code: "relay_refused_refresh", requiresLogin: true };
+    await expect(reopened.accessToken(endpoint, signal)).rejects.toMatchObject(
+      refusal
+    );
+    await expect(reopened.accessToken(endpoint, signal)).rejects.toMatchObject(
+      refusal
+    );
+    expect(native.postToken).toHaveBeenCalledTimes(2);
+    expect(native.saved.has(endpoint)).toBe(false);
+  });
+
+  it("keeps the legacy form and protected token on an older relay", async () => {
+    const native = supportingBridge();
+    native.saved.set(endpoint, "refresh-old");
+    native.getTokenCapability.mockResolvedValue({ status: 405, body: "" });
+    native.postToken.mockImplementation(async (_url, body) => {
+      expect(Object.fromEntries(new URLSearchParams(body))).toEqual({
+        client_id: "android",
+        grant_type: "refresh_token",
+        refresh_token: "refresh-old",
+      });
+      return nativeReply();
+    });
+    await expect(
+      new AndroidManagedRelayAuth(native).accessToken(
+        endpoint,
+        new AbortController().signal
+      )
+    ).resolves.toBe("access-new");
+    expect(native.saved.get(endpoint)).toBe("refresh-new");
+  });
+
+  it("shares a prepared flight and cannot restore its record after removal", async () => {
+    const native = supportingBridge();
+    native.saved.set(endpoint, "refresh-old");
+    let release!: (reply: { status: number; body: string }) => void;
+    native.postToken.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    const owner = new AndroidManagedRelayAuth(native);
+    const { signal } = new AbortController();
+    const refresh = owner.accessToken(endpoint, signal);
+    const joined = owner.accessToken(endpoint, signal);
+    while (!release) await new Promise((resolve) => setTimeout(resolve, 0));
+    const removed = owner.erase(endpoint);
+    await expect(owner.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "refresh_not_sent",
+    });
+    release(await nativeReply());
+    await expect(Promise.all([refresh, joined])).resolves.toEqual([null, null]);
+    await removed;
+    expect(native.postToken).toHaveBeenCalledTimes(1);
+    expect(native.saved.has(endpoint)).toBe(false);
+  });
+
   it("logs refresh and cache decisions without exposing credentials or native errors", async () => {
     const debug = jest.spyOn(console, "debug").mockImplementation(() => {});
     try {
@@ -198,6 +406,21 @@ describe("Android managed relay authorization", () => {
     await expect(auth.accessToken(endpoint, signal)).resolves.toBe(
       "access-new"
     );
+  });
+
+  it("surfaces a permanently lost protected record without retrying a token request", async () => {
+    const native = bridge();
+    native.readCredential.mockRejectedValueOnce(
+      new RelayAccessError("credential_lost")
+    );
+    const request = jest.fn(async () => tokens());
+    const auth = new AndroidManagedRelayAuth(native, request);
+    const { signal } = new AbortController();
+    await expect(auth.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "credential_lost",
+      requiresLogin: true,
+    });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("retries with the same credential after the native transport confirms no form was sent", async () => {

@@ -3,12 +3,13 @@ import {
   registerPlugin,
   type PluginListenerHandle,
 } from "@capacitor/core";
+import { RelayAccessError } from "@core/network/managedRelayTokens";
 import type { AndroidRelaySecretBridge } from "./managedRelayAuth";
 
 type NativeManagedRelayPlugin = {
   readCredential(options: {
     discoveryUrl: string;
-  }): Promise<{ credential: string | null }>;
+  }): Promise<{ credential?: string | null; lost?: boolean }>;
   writeCredential(options: {
     discoveryUrl: string;
     credential: string;
@@ -18,6 +19,9 @@ type NativeManagedRelayPlugin = {
   postToken(options: {
     discoveryUrl: string;
     form: string;
+  }): Promise<{ status: number; body: string }>;
+  getTokenCapability(options: {
+    discoveryUrl: string;
   }): Promise<{ status: number; body: string }>;
   getDiscovery(options: {
     discoveryUrl: string;
@@ -46,7 +50,9 @@ export function createAndroidRelaySecretBridge(): AndroidRelaySecretBridge & {
   return {
     async readCredential(discoveryUrl) {
       requireAndroid();
-      return (await native.readCredential({ discoveryUrl })).credential;
+      const result = await native.readCredential({ discoveryUrl });
+      if (result.lost) throw new RelayAccessError("credential_lost");
+      return result.credential ?? null;
     },
     async writeCredential(discoveryUrl, credential) {
       requireAndroid();
@@ -63,6 +69,10 @@ export function createAndroidRelaySecretBridge(): AndroidRelaySecretBridge & {
     async postToken(discoveryUrl, form) {
       requireAndroid();
       return native.postToken({ discoveryUrl, form });
+    },
+    async getTokenCapability(discoveryUrl) {
+      requireAndroid();
+      return native.getTokenCapability({ discoveryUrl });
     },
     async getDiscovery(discoveryUrl, accessToken) {
       requireAndroid();
