@@ -42,6 +42,15 @@ type Snapshot = {
   dropped: number;
 };
 
+/** A separate durable producer contributes a read-only snapshot to the report. */
+export type TroubleshootingReportSource = {
+  source: TroubleshootingSource;
+  entries: readonly unknown[];
+  agedOut: number;
+  rotated: number;
+  dropped: number;
+};
+
 /** One installation owner reads and atomically replaces this snapshot. */
 export type TroubleshootingLogPersistence = {
   read(): Promise<unknown>;
@@ -129,7 +138,11 @@ function loadSnapshot(
   };
 }
 
-function retained(snapshot: Snapshot, now: number): Snapshot {
+function retained(
+  snapshot: Snapshot,
+  now: number,
+  maxBytes = TROUBLESHOOTING_LOG_MAX_BYTES
+): Snapshot {
   const next = { ...snapshot };
   next.entries = snapshot.entries
     .filter((entry) => entry.at > now - TROUBLESHOOTING_LOG_MAX_AGE_MS)
@@ -137,14 +150,14 @@ function retained(snapshot: Snapshot, now: number): Snapshot {
   next.agedOut += snapshot.entries.length - next.entries.length;
   let size = bytes(next);
   let start = 0;
-  while (size > TROUBLESHOOTING_LOG_MAX_BYTES && start < next.entries.length) {
+  while (size > maxBytes && start < next.entries.length) {
     size -= bytes(next.entries[start++]) + 1;
     next.budgetRotated++;
   }
   if (start) {
     next.entries = next.entries.slice(start);
     // Include the last separator adjustment and any counter digits added by rotation.
-    while (bytes(next) > TROUBLESHOOTING_LOG_MAX_BYTES) {
+    while (next.entries.length && bytes(next) > maxBytes) {
       next.entries.shift();
       next.budgetRotated++;
     }
@@ -201,12 +214,14 @@ export function createTroubleshootingLogStore({
   sources: expectedSources,
   persistence,
   now = Date.now,
+  maxOwnedBytes = TROUBLESHOOTING_LOG_MAX_BYTES,
 }: {
   runtime: TroubleshootingRuntime;
   version: string;
   sources: readonly TroubleshootingSource[];
   persistence: TroubleshootingLogPersistence;
   now?: () => number;
+  maxOwnedBytes?: number;
 }) {
   const sources = new Set(expectedSources);
   const version = appVersion(rawVersion);
@@ -245,7 +260,8 @@ export function createTroubleshootingLogStore({
           entries: [...saved.entries, ...batch],
           dropped: saved.dropped + losses,
         },
-        now()
+        now(),
+        maxOwnedBytes
       );
       if (
         scrubbed ||
@@ -314,10 +330,34 @@ export function createTroubleshootingLogStore({
     },
     flush,
     async exportReport(
-      unavailableSources: readonly TroubleshootingSource[] = []
+      unavailableSources: readonly TroubleshootingSource[] = [],
+      additionalSources: readonly TroubleshootingReportSource[] = []
     ) {
       const storageReady = await beforeExportDeadline(flush().then(() => true));
-      const snapshot = retained(saved ?? emptySnapshot(), now());
+      const capturedAt = now();
+      const owned = saved ?? emptySnapshot();
+      const combined = { ...owned, entries: [...owned.entries] };
+      let sourceRotated = 0;
+      for (const additional of additionalSources) {
+        if (!sources.has(additional.source)) continue;
+        combined.agedOut += count(additional.agedOut);
+        sourceRotated += count(additional.rotated);
+        combined.dropped += count(additional.dropped);
+        for (const row of additional.entries) {
+          const event = validateTroubleshootingEvent(row);
+          if (!event) {
+            combined.dropped++;
+            continue;
+          }
+          combined.entries.push({
+            ...event,
+            source: additional.source,
+            at: Math.min(event.at, capturedAt),
+            version: appVersion((row as { version?: unknown }).version),
+          });
+        }
+      }
+      const snapshot = retained(combined, capturedAt);
       const entries = snapshot.entries;
       const first = entries[0];
       const last = entries[entries.length - 1];
@@ -351,6 +391,9 @@ export function createTroubleshootingLogStore({
         "Retention: seven days or 5 MiB, whichever comes first",
         `Expired events: ${snapshot.agedOut}`,
         `Size-rotated events: ${snapshot.budgetRotated}`,
+        ...(additionalSources.length
+          ? [`Source-buffer-rotated events: ${sourceRotated}`]
+          : []),
         `Dropped events: ${snapshot.dropped + dropped + activeLosses}`,
         ...(!storageReady || unavailable
           ? [

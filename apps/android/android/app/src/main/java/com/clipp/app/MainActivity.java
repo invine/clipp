@@ -23,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         boolean resetBlocked = activityResetFence.isBlocked();
         if (resetBlocked) stopService(new Intent(this, BackgroundContinuityService.class));
         registerPlugin(BackgroundContinuityPlugin.class);
+        registerPlugin(TroubleshootingLogsPlugin.class);
         registerPlugin(ManagedRelayPlugin.class);
         registerPlugin(HostGeometryPlugin.class);
         registerPlugin(HostTaskInputPlugin.class);

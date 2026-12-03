@@ -10,6 +10,13 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * Bounded, local-only lifecycle evidence for the Android background experiment.
  * Every writer is typed so Clip values and identity/protocol material have no
@@ -20,11 +27,32 @@ final class BackgroundContinuityDiagnostics {
     private static final int LIMITED_FAILURE_THRESHOLD = 3;
     private static final String PREFERENCES = "clipp_background_continuity_diagnostics";
     private static final String EVENTS = "events";
+    private static final int MAX_EVENT_BYTES = 128 * 1024;
+    private static final long MAX_EVENT_AGE = 7L * 24 * 60 * 60 * 1_000;
+    private static final String AGED_OUT = "troubleshootingAgedOut";
+    private static final String ROTATED = "troubleshootingRotated";
+    private static final String DROPPED = "troubleshootingDropped";
+    private static final String REPORT_ELIGIBLE = "reportEligible";
+    private static final String VERSION = "version";
+    private static final Set<String> EVENT_NAMES = new HashSet<>(Arrays.asList(
+        "service_transition", "heartbeat_transition", "lifecycle_transition",
+        "connection_transition", "pending_action_count", "pending_application_presence",
+        "clipboard_capture_eligibility", "notification_availability", "environment_snapshot",
+        "observed_background_failure"
+    ));
+    private static final Set<String> EVENT_VALUES = new HashSet<>(Arrays.asList(
+        "start_requested", "stop_requested", "running", "stopped_by_user",
+        "stopped_runtime_lost", "stopped_task_removed", "destroyed", "awaiting",
+        "healthy", "expired", "notification_stop", "notification_pause", "notification_resume",
+        "task_removed", "boot_completed", "boot_reconnect_offered", "connected",
+        "waiting", "reconnecting", "paused", "disconnected", "heartbeat_expired"
+    ));
     private static final String FAILURE_COUNT = "observedBackgroundFailureCount";
     private static final String RECONNECT_STARTED_AT = "reconnectStartedAt";
     private static final String LAST_CONNECTION_STATE = "lastConnectionState";
     private static final String LAST_CONNECTED_COUNT = "lastConnectedCount";
     private static final Object LOCK = new Object();
+    private static boolean storageUnconfirmed;
 
     enum ServiceTransition {
         START_REQUESTED("start_requested"),
@@ -197,14 +225,41 @@ final class BackgroundContinuityDiagnostics {
             JSONObject status = statusJson();
             put(exported, "observedBackgroundFailureCount", status.optInt("observedBackgroundFailureCount"));
             put(exported, "supportState", status.optString("supportState"));
-            put(exported, "events", readEvents());
+            JSONArray legacyEvents = retainedEvents(null);
+            for (int index = 0; index < legacyEvents.length(); index += 1) {
+                JSONObject row = legacyEvents.optJSONObject(index);
+                row.remove(REPORT_ELIGIBLE);
+                row.remove(VERSION);
+            }
+            put(exported, "events", legacyEvents);
             return exported.toString();
+        }
+    }
+
+    JSONObject troubleshootingSnapshot() {
+        synchronized (LOCK) {
+            JSONArray retained = retainedEvents(null);
+            if (storageUnconfirmed) throw new IllegalStateException("diagnostics_unavailable");
+            JSONArray entries = new JSONArray();
+            for (int index = 0; index < retained.length(); index += 1) {
+                JSONObject row = retained.optJSONObject(index);
+                if (!row.optBoolean(REPORT_ELIGIBLE, true)) continue;
+                row.remove(REPORT_ELIGIBLE);
+                entries.put(row);
+            }
+            JSONObject snapshot = new JSONObject();
+            put(snapshot, "entries", entries);
+            put(snapshot, "agedOut", preferences.getLong(AGED_OUT, 0));
+            put(snapshot, "rotated", preferences.getLong(ROTATED, 0));
+            put(snapshot, "dropped", preferences.getLong(DROPPED, 0));
+            return snapshot;
         }
     }
 
     void clearForTesting() {
         synchronized (LOCK) {
             preferences.edit().clear().commit();
+            storageUnconfirmed = false;
         }
     }
 
@@ -229,9 +284,6 @@ final class BackgroundContinuityDiagnostics {
     private static void copyEnvironmentFields(JSONObject source, JSONObject target) {
         for (String key : new String[] {
             "androidApiLevel",
-            "androidRelease",
-            "manufacturer",
-            "model",
             "powerSaveMode",
             "ignoringBatteryOptimizations",
             "backgroundRestricted"
@@ -260,23 +312,98 @@ final class BackgroundContinuityDiagnostics {
     }
 
     private void appendLocked(JSONObject event) {
-        JSONArray current = readEvents();
-        JSONArray bounded = new JSONArray();
-        int first = Math.max(0, current.length() - MAX_EVENTS + 1);
-        for (int index = first; index < current.length(); index += 1) {
-            JSONObject retained = current.optJSONObject(index);
-            if (retained != null) bounded.put(retained);
+        try {
+            put(event, REPORT_ELIGIBLE, includeInTroubleshooting(event));
+            put(event, VERSION, TroubleshootingLogsPlugin.packageVersion(context));
+            retainedEvents(event);
+        } catch (RuntimeException ignored) {
+            storageUnconfirmed = true;
         }
-        bounded.put(event);
-        preferences.edit().putString(EVENTS, bounded.toString()).commit();
     }
 
-    private JSONArray readEvents() {
+    private boolean includeInTroubleshooting(JSONObject event) {
+        // The Capacitor Preferences write is the Android Settings authority.
+        String selected = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+            .getString("clipp-android:logLevel", "\"info\"");
+        String name = event.optString("event");
+        boolean debug = name.equals("environment_snapshot");
+        boolean warning = name.equals("observed_background_failure") ||
+            (name.equals("heartbeat_transition") && event.optString("value").equals("expired"));
+        if ("\"error\"".equals(selected)) return false;
+        if ("\"warn\"".equals(selected)) return warning;
+        return "\"debug\"".equals(selected) || !debug;
+    }
+
+    private JSONArray retainedEvents(JSONObject next) {
+        long now = System.currentTimeMillis();
+        long agedOut = preferences.getLong(AGED_OUT, 0);
+        long rotated = preferences.getLong(ROTATED, 0);
+        long dropped = preferences.getLong(DROPPED, 0);
+        String raw = preferences.getString(EVENTS, "[]");
+        JSONArray current;
         try {
-            return new JSONArray(preferences.getString(EVENTS, "[]"));
+            if (raw.length() > 2 * MAX_EVENT_BYTES) throw new JSONException("diagnostic_record_too_large");
+            current = new JSONArray(raw);
         } catch (JSONException ignored) {
-            return new JSONArray();
+            current = new JSONArray();
+            dropped++;
         }
+        ArrayList<JSONObject> events = new ArrayList<>();
+        for (int index = 0; index < current.length(); index += 1) {
+            JSONObject event = validatedEvent(current.optJSONObject(index));
+            if (event == null) dropped++;
+            else if (event.optLong("timestamp") <= now - MAX_EVENT_AGE) agedOut++;
+            else events.add(event);
+        }
+        if (next != null) events.add(next);
+        events.sort(Comparator.comparingLong(event -> event.optLong("timestamp")));
+        int bytes = 2;
+        int first = events.size();
+        while (first > 0 && events.size() - first < MAX_EVENTS) {
+            int rowSize = events.get(first - 1).toString().getBytes(StandardCharsets.UTF_8).length;
+            if (bytes + rowSize + 1 > MAX_EVENT_BYTES) break;
+            first--;
+            bytes += rowSize + 1;
+        }
+        rotated += first;
+        JSONArray bounded = new JSONArray();
+        for (int index = first; index < events.size(); index++) bounded.put(events.get(index));
+        String encoded = bounded.toString();
+        if (next != null || !encoded.equals(raw) || storageUnconfirmed) {
+            storageUnconfirmed = !preferences.edit()
+                .putString(EVENTS, encoded)
+                .putLong(AGED_OUT, agedOut)
+                .putLong(ROTATED, rotated)
+                .putLong(DROPPED, dropped)
+                .commit();
+        }
+        return bounded;
+    }
+
+    private static JSONObject validatedEvent(JSONObject input) {
+        if (input == null || !EVENT_NAMES.contains(input.optString("event"))) return null;
+        long timestamp = input.optLong("timestamp", -1);
+        if (timestamp <= 0) return null;
+        JSONObject safe = new JSONObject();
+        put(safe, "timestamp", timestamp);
+        put(safe, "event", input.optString("event"));
+        String value = input.optString("value");
+        if (EVENT_VALUES.contains(value)) put(safe, "value", value);
+        for (String key : new String[] { "count", "durationMs", "androidApiLevel" }) {
+            long number = input.optLong(key, -1);
+            if (number >= 0 && number <= MAX_EVENT_AGE) put(safe, key, number);
+        }
+        for (String key : new String[] {
+            "present", "eligible", "available", "powerSaveMode",
+            "ignoringBatteryOptimizations", "backgroundRestricted", REPORT_ELIGIBLE
+        }) {
+            Object flag = input.opt(key);
+            if (flag instanceof Boolean) put(safe, key, flag);
+        }
+        String version = input.optString(VERSION);
+        if (version.matches("\\d{1,6}(?:\\.\\d{1,6}){1,3}(?:[-+][a-zA-Z0-9.-]{1,32})?"))
+            put(safe, VERSION, version);
+        return safe;
     }
 
     private static void put(JSONObject target, String key, Object value) {
