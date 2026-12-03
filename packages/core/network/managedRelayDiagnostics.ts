@@ -1,4 +1,4 @@
-import { debug } from "../logger.js";
+import { debug, info } from "../logger.js";
 import { RelayAccessError } from "./managedRelayTokens.js";
 import type { RelayRenewalDiagnostic } from "./managedRelays.js";
 
@@ -8,6 +8,16 @@ export type RelayAccessDiagnostic =
       phase: "credential_unavailable";
       state: "missing" | "refreshing" | "unreadable" | "erase_failed";
     }
+  | {
+      phase: "credential_read";
+      state: "ready" | "pending" | "missing" | "unavailable" | "lost";
+    }
+  | {
+      phase: "credential_write";
+      state: "ready" | "pending";
+      outcome: "saved" | "failed";
+    }
+  | { phase: "recovery_started" | "enrollment_started" | "exchange_succeeded" }
   | { phase: "refresh_started" | "refresh_joined" | "refresh_succeeded" }
   | { phase: "refresh_failed"; reason: string };
 
@@ -34,7 +44,18 @@ export function relayRefreshFailureReason(error: unknown): string {
 }
 
 export function logRelayAccess(event: RelayAccessDiagnostic, at = Date.now()) {
-  debug("relay.access_token", { ...event, at });
+  const log =
+    event.phase === "credential_read" ||
+    event.phase === "credential_write" ||
+    event.phase === "recovery_started" ||
+    event.phase === "enrollment_started" ||
+    event.phase === "exchange_succeeded" ||
+    (event.phase === "refresh_failed" &&
+      (event.reason === "refresh_outcome_pending" ||
+        event.reason === "relay_refused_refresh"))
+      ? info
+      : debug;
+  log("relay.access_token", { ...event, at });
 }
 
 export function logRelayRenewal(event: RelayRenewalDiagnostic) {

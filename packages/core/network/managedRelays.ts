@@ -723,7 +723,20 @@ export class ManagedRelayController {
     if (!entry) throw new Error("relay_not_found");
     if (entry.config.kind !== "managed")
       throw new Error("relay_login_not_supported");
-    await this.adapter.interactiveLogin(entry.config.discoveryUrl);
+    try {
+      await this.adapter.interactiveLogin(entry.config.discoveryUrl);
+    } catch (error) {
+      if (this.entries.get(key) !== entry) throw new Error("relay_not_found");
+      if (
+        !(error instanceof RelayAccessError) ||
+        error.code !== "refresh_outcome_pending"
+      )
+        throw error;
+      if (entry.connection)
+        this.renewalFailure(entry, entry.connection, "access_token", error);
+      else this.failure(entry, error);
+      return { ...entry.state };
+    }
     if (this.entries.get(key) !== entry) throw new Error("relay_not_found");
     if (entry.connection) {
       entry.authRetry.retryAt = 0;

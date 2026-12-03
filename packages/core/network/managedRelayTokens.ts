@@ -6,6 +6,7 @@ const accessFailureActions = {
   offline: "retry",
   refresh_not_sent: "retry",
   refresh_outcome_unknown: "login",
+  refresh_outcome_pending: "retry",
   relay_refused_refresh: "login",
 } as const;
 

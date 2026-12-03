@@ -111,6 +111,41 @@ function adapterHarness() {
 }
 
 describe("managed relay controller", () => {
+  it("retries an interrupted sign-in enrollment without reopening the browser", async () => {
+    jest.useFakeTimers();
+    const { adapter } = adapterHarness();
+    const getToken = jest
+      .fn(async (): Promise<string | null> => "same-grant-access")
+      .mockResolvedValueOnce(null);
+    adapter.accessToken = getToken;
+    const authorize = jest.fn(async () => {
+      throw new RelayAccessError("refresh_outcome_pending");
+    });
+    adapter.interactiveLogin = authorize;
+    const controller = new ManagedRelayController(adapter, () => 0);
+    try {
+      await controller.setConfigurations([
+        {
+          key: "a",
+          name: "Alpha",
+          kind: "managed",
+          discoveryUrl: "https://relay.example/v1/relay",
+        },
+      ]);
+      expect(controller.states()[0].status).toBe("login_needed");
+      await expect(controller.requestLogin("a")).resolves.toMatchObject({
+        status: "retrying",
+        reason: "refresh_outcome_pending",
+      });
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(controller.states()[0].status).toBe("ready");
+      expect(authorize).toHaveBeenCalledTimes(1);
+    } finally {
+      await controller.stop();
+      jest.useRealTimers();
+    }
+  });
+
   it("establishes a managed relay only after verified dial and authentication", async () => {
     const { adapter, calls } = adapterHarness();
     const controller = new ManagedRelayController(adapter);
