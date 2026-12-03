@@ -409,12 +409,7 @@ export function createElectronManagedRelayAuth(options: Options) {
             .encryptString(
               recoverySecret
                 ? recoveryPrefix +
-                    JSON.stringify({
-                      version: 1,
-                      kind: "ready",
-                      refreshToken: refresh,
-                      recoverySecret,
-                    } satisfies LoginGrantRecoveryState)
+                    JSON.stringify(loginGrantSuccessor(refresh, recoverySecret))
                 : refresh
             )
             .toString("base64")
@@ -541,7 +536,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     report({ phase: "exchange_succeeded" }, now());
     await persistRecovery(
       url,
-      loginGrantSuccessor(token, exchange.recoverySecret),
+      loginGrantSuccessor(token.refresh_token, exchange.recoverySecret),
       report
     );
     if (!owned()) return null;

@@ -368,12 +368,9 @@ export class AndroidManagedRelayAuth {
     }
     if (!owned()) return null;
     const successor = recoverySecret
-      ? recoveryRecord({
-          version: 1,
-          kind: "ready",
-          refreshToken: result.refresh_token,
-          recoverySecret,
-        })
+      ? recoveryRecord(
+          loginGrantSuccessor(result.refresh_token, recoverySecret)
+        )
       : result.refresh_token;
     return this.acceptLegacy(endpoint, result, successor, owned, report);
   }
@@ -544,7 +541,7 @@ export class AndroidManagedRelayAuth {
     if (
       !(await this.persistRecovery(
         endpoint,
-        loginGrantSuccessor(result, exchange.recoverySecret),
+        loginGrantSuccessor(result.refresh_token, exchange.recoverySecret),
         owned,
         report
       ))

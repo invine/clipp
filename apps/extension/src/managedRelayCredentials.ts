@@ -232,7 +232,7 @@ export function createExtensionManagedRelayCredentials(
   ): Promise<string> {
     assertCurrent(runtimeGeneration);
     const value: StoredCredential = recoverySecret
-      ? loginGrantSuccessor(token, recoverySecret)
+      ? loginGrantSuccessor(token.refresh_token, recoverySecret)
       : { status: "ready", refreshToken: token.refresh_token };
     renewable.set(discoveryUrl, value);
     failedRefresh.delete(discoveryUrl);
@@ -320,7 +320,10 @@ export function createExtensionManagedRelayCredentials(
 
     if (!owned()) return null;
     report({ phase: "exchange_succeeded" });
-    const ready = loginGrantSuccessor(token, exchange.recoverySecret);
+    const ready = loginGrantSuccessor(
+      token.refresh_token,
+      exchange.recoverySecret
+    );
     await writeRecovery(url, ready, report);
     if (!owned()) return null;
     renewable.set(url, ready);

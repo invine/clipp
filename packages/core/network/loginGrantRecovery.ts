@@ -194,13 +194,13 @@ async function recoveryForm(
 }
 
 export function loginGrantSuccessor(
-  token: ManagedRelayTokenResponse,
+  refreshToken: string,
   recoverySecret: string
 ): Extract<LoginGrantRecoveryState, { kind: "ready" }> {
   return {
     version: 1,
     kind: "ready",
-    refreshToken: token.refresh_token,
+    refreshToken,
     recoverySecret,
   };
 }
