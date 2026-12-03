@@ -521,6 +521,13 @@ export function createExtensionUiAdapter(
       }>({ type: "managedRelayMutate", mutation });
       return response.result;
     },
+    onManagedRelaySignInActionRendered: (key, endpoint) => {
+      void request({
+        type: "managedRelaySignInActionRendered",
+        key,
+        endpoint,
+      }).catch(() => undefined);
+    },
     onManagedRelayLogin: async (key) =>
       (
         await relayAction<{ ok: true; result: RelayActionResult }>({

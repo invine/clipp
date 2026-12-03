@@ -354,6 +354,7 @@ export type ClipboardAppProps = {
   session?: UiSession;
   onRefreshManagedRelays?(): Promise<RelayConfiguration[]>;
   onMutateManagedRelay?(mutation: RelayMutation): Promise<RelayMutationResult>;
+  onManagedRelaySignInActionRendered?(key: string, endpoint: string): void;
   onManagedRelayLogin?(key: string): Promise<RelayActionResult>;
   onManagedRelayAccount?(key: string): Promise<RelayActionResult>;
   onManagedRelayRetry?(key: string): Promise<RelayActionResult>;
@@ -452,6 +453,7 @@ export function ClipboardApp({
   onRefreshManagedRelays,
   onMutateManagedRelay,
   onManagedRelayLogin,
+  onManagedRelaySignInActionRendered,
   onManagedRelayAccount,
   onManagedRelayRetry,
   onRetryInitialization,
@@ -1454,6 +1456,7 @@ export function ClipboardApp({
           onMutate={onMutateManagedRelay}
           onRefresh={onRefreshManagedRelays}
           onLogin={onManagedRelayLogin}
+          onSignInActionRendered={onManagedRelaySignInActionRendered}
           onManageAccount={onManagedRelayAccount}
           onRetry={onManagedRelayRetry}
         />

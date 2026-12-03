@@ -115,3 +115,47 @@ test("reports an unavailable share without preventing a subsequent attempt", asy
   app.ports.shareTextReport = share;
   expect(await logs.exportReport()).toBe("shared");
 });
+
+test("shares incident evidence in the same Settings report after process recreation", async () => {
+  const app = fixture();
+  let incidentSnapshot: string | null = null;
+  const ports = {
+    ...app.ports,
+    readIncidents: async () => ({ value: incidentSnapshot }),
+    writeIncidents: async ({ value }: { value: string }) => {
+      incidentSnapshot = value;
+    },
+  };
+  const relay = {
+    kind: "managed" as const,
+    key: "private-config",
+    name: "Private relay",
+    discoveryUrl: "https://private-relay.example/v1/relay",
+  };
+  const before = createAndroidTroubleshootingLogs(ports, () => now);
+  before.incidents?.setConfigurations([relay]);
+  before.incidents?.record(relay.discoveryUrl, undefined, {
+    phase: "sign_in_required",
+    reason: "refresh_outcome_unknown",
+  });
+  await before.incidents?.flush();
+
+  const after = createAndroidTroubleshootingLogs(ports, () => now + 1000);
+  after.incidents?.setConfigurations([relay]);
+  after.incidents?.record(relay.discoveryUrl, undefined, {
+    phase: "authenticated",
+  });
+
+  expect(await after.exportReport()).toBe("shared");
+  expect(app.report()).toContain("Android background service transition");
+  expect(app.report()).toContain(
+    "Sign-in required: Legacy refresh outcome unknown"
+  );
+  expect(app.report()).toContain("Authenticated relay session");
+  expect(app.report()).not.toMatch(
+    /private-config|private-relay|Private relay/
+  );
+  expect(incidentSnapshot).not.toMatch(
+    /private-config|private-relay|Private relay/
+  );
+});

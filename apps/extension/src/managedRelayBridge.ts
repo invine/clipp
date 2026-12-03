@@ -1,3 +1,4 @@
+import { isRelayIncidentReference } from "../../../packages/core/network/relaySignInIncidents";
 import {
   isRelayAccessFailureCode,
   type RelayAccessFailureCode,
@@ -10,6 +11,7 @@ export type AccessRequest = {
   action: "accessToken";
   discoveryUrl: string;
   runtimeGeneration?: string;
+  incident?: { attempt: string; configurationKey: string };
 };
 export type AccessReply =
   | { accessToken: string | null; warning?: string }
@@ -21,16 +23,36 @@ export function parseAccessRequest(value: unknown): AccessRequest | null {
   const request = value as Record<string, unknown>;
   if (
     Object.keys(request).some(
-      (key) => !["action", "discoveryUrl", "runtimeGeneration"].includes(key)
+      (key) =>
+        !["action", "discoveryUrl", "runtimeGeneration", "incident"].includes(
+          key
+        )
     ) ||
     request.action !== "accessToken" ||
     (request.runtimeGeneration !== undefined &&
       typeof request.runtimeGeneration !== "string")
   )
     return null;
+  const incident = request.incident as Record<string, unknown> | undefined;
+  if (
+    request.incident !== undefined &&
+    (!incident ||
+      typeof incident !== "object" ||
+      !isRelayIncidentReference(incident.attempt) ||
+      typeof incident.configurationKey !== "string")
+  )
+    return null;
   try {
     return {
       action: "accessToken",
+      ...(incident
+        ? {
+            incident: {
+              attempt: incident.attempt as string,
+              configurationKey: incident.configurationKey as string,
+            },
+          }
+        : {}),
       discoveryUrl: canonicalDiscoveryUrl(request.discoveryUrl as string),
       ...(typeof request.runtimeGeneration === "string"
         ? { runtimeGeneration: request.runtimeGeneration }

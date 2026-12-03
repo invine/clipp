@@ -6,6 +6,10 @@ import {
   trayIconCandidates,
 } from "./trayIcon.js";
 import { cleanupNativeWebRtc } from "./nativeWebrtcCleanup.js";
+import {
+  createRelaySignInIncidents,
+  withRelaySignInIncidents,
+} from "../../../packages/core/network/relaySignInIncidents.js";
 import { startElectronTroubleshootingLogs } from "./troubleshootingLogs.js";
 import { createElectronClipboardService as composeElectronClipboard } from "./clipboardFactory.js";
 import { createLocalRetentionPreference } from "../../../packages/core/runtime/localRetentionPreference.js";
@@ -170,7 +174,9 @@ async function composeElectronRuntime(
       throw new Error("acceptance_requires_development_build");
     app.setPath("userData", acceptance.profile);
   }
-  const troubleshooting = startElectronTroubleshootingLogs();
+  const troubleshooting = startElectronTroubleshootingLogs((report) =>
+    withRelaySignInIncidents(report, relayIncidents)
+  );
   let quitting = false;
   let publishRuntimeState: (() => Promise<void>) | undefined;
   let appliedLogLevel: log.LogLevel = "info";
@@ -198,6 +204,11 @@ async function composeElectronRuntime(
     );
   };
   const resetStorage = new SQLiteKVStore(db);
+  const relayIncidents = createRelaySignInIncidents({
+    read: () => resetStorage.get("relay-sign-in-incidents-v1"),
+    write: (snapshot) =>
+      resetStorage.set("relay-sign-in-incidents-v1", snapshot),
+  });
   const kvStore = identityWork.protect(resetStorage);
   const identityRepo = createKVIdentityRepository({
     storage: resetStorage,
@@ -288,6 +299,7 @@ async function composeElectronRuntime(
     writeNewModel: (values) =>
       resetStorage.set("managedRelayConfigurations", values),
   });
+  relayIncidents.setConfigurations(managedConfigurations);
   const managedAuth = createElectronManagedRelayAuth({
     storage: {
       get: async (key) => (await kvStore.get<string>(key)) ?? null,
@@ -497,6 +509,10 @@ async function composeElectronRuntime(
   const managedController = new ManagedRelayController(
     createElectronManagedRelayAdapter({
       auth: managedAuth,
+      incidents: {
+        onIncident: relayIncidents.record,
+        onIncidentConfigurations: relayIncidents.setConfigurations,
+      },
       acceptanceTransport: acceptance?.transport,
       host: () => {
         if (!managedHost) throw new Error("messaging_not_started");
@@ -1248,7 +1264,7 @@ async function composeElectronRuntime(
     // finish with the storage owner still open. A stalled profile may time out.
     let logFlushDeadline: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      troubleshooting.flush(),
+      Promise.all([troubleshooting.flush(), relayIncidents.flush()]),
       new Promise<void>((resolve) => {
         logFlushDeadline = setTimeout(resolve, 250);
       }),
@@ -1547,6 +1563,7 @@ async function composeElectronRuntime(
     write: (next) => kvStore.set("managedRelayConfigurations", next),
     accept: (next) => {
       managedConfigurations = next;
+      relayIncidents.setConfigurations(next);
     },
     apply: async (next) => {
       if (messagingStarted) await managedController.setConfigurations(next);
@@ -1559,6 +1576,19 @@ async function composeElectronRuntime(
   handleRuntime(
     "clipp:mutate-managed-relay",
     async (_evt, mutation: RelayMutation) => relayMutationOwner.mutate(mutation)
+  );
+  handleRuntime(
+    "clipp:managed-relay-sign-in-action-rendered",
+    (event, key: string, endpoint: string) => {
+      if (
+        mainWindow &&
+        event.sender === mainWindow.webContents &&
+        event.senderFrame === mainWindow.webContents.mainFrame &&
+        typeof key === "string" &&
+        typeof endpoint === "string"
+      )
+        managedController.signInActionRendered(key, endpoint);
+    }
   );
   handleRuntime("clipp:managed-relay-login", async (_evt, key: string) =>
     performRelayAction(

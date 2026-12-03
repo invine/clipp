@@ -30,9 +30,17 @@ export function createElectronManagedRelayAdapter(options: {
   acceptanceTransport?: RelayAcceptanceTransport;
   host(): Host;
   onStateChange(states: RelayState[]): void;
+  incidents?: Pick<
+    ManagedRelayAdapter,
+    "onIncident" | "onIncidentConfigurations"
+  >;
 }): ManagedRelayAdapter {
   return {
-    accessToken: (url, signal) => options.auth.accessToken(url, signal),
+    ...options.incidents,
+    accessToken: (url, signal, diagnostics) =>
+      diagnostics
+        ? options.auth.accessToken(url, signal, diagnostics)
+        : options.auth.accessToken(url, signal),
     async discover(url, token, signal) {
       url = canonicalDiscoveryUrl(url);
       const response = await fetch(url, {
@@ -67,7 +75,10 @@ export function createElectronManagedRelayAdapter(options: {
       options.host().register(connection, record, version, signal),
     signedPeerRecord: () => options.host().signedPeerRecord(),
     eraseCredentials: (url) => options.auth.erase(url),
-    interactiveLogin: (url) => options.auth.interactiveLogin(url),
+    interactiveLogin: (url, diagnostics) =>
+      diagnostics
+        ? options.auth.interactiveLogin(url, diagnostics)
+        : options.auth.interactiveLogin(url),
     openAccount: async (url) => {
       await shell.openExternal(new URL("/", canonicalDiscoveryUrl(url)).href);
     },

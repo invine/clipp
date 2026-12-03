@@ -49,10 +49,18 @@ export function createAndroidManagedRelayAdapter(
   host: AndroidManagedRelayHost,
   auth: AndroidManagedRelayAuth,
   native: NativeDiscovery,
-  onStateChange: (states: RelayState[]) => void
+  onStateChange: (states: RelayState[]) => void,
+  incidents?: Pick<
+    ManagedRelayAdapter,
+    "onIncident" | "onIncidentConfigurations"
+  >
 ): ManagedRelayAdapter {
   return {
-    accessToken: (url, signal) => auth.accessToken(url, signal),
+    ...incidents,
+    accessToken: (url, signal, diagnostics) =>
+      diagnostics
+        ? auth.accessToken(url, signal, diagnostics)
+        : auth.accessToken(url, signal),
     async discover(url, token, signal): Promise<DiscoveryDocument> {
       if (signal.aborted) throw new Error("aborted");
       const response = await native.getDiscovery(url, token);
@@ -85,7 +93,8 @@ export function createAndroidManagedRelayAdapter(
     unregister: (connection, signal) => host.unregister(connection, signal),
     signedPeerRecord: () => host.signedPeerRecord(),
     eraseCredentials: (url) => auth.erase(url),
-    interactiveLogin: (url) => auth.login(url),
+    interactiveLogin: (url, diagnostics) =>
+      diagnostics ? auth.login(url, diagnostics) : auth.login(url),
     openAccount: (url) => auth.openAccount(url),
     onStateChange,
     onRenewalDiagnostic: logRelayRenewal,

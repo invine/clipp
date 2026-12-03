@@ -22,6 +22,7 @@ export type ManagedRelaySettingsProps = {
   taskPresentation?: boolean;
   onRefresh?(): Promise<RelayConfiguration[]>;
   onMutate(mutation: RelayMutation): Promise<RelayMutationResult>;
+  onSignInActionRendered?(key: string, endpoint: string): void;
   onLogin?(key: string): Promise<RelayActionResult>;
   onManageAccount?(key: string): Promise<RelayActionResult>;
   onRetry?(key: string): Promise<RelayActionResult>;
@@ -56,6 +57,7 @@ export function ManagedRelaySettings({
   onRefresh,
   onMutate,
   onLogin,
+  onSignInActionRendered,
   onManageAccount,
   onRetry,
 }: ManagedRelaySettingsProps) {
@@ -99,6 +101,26 @@ export function ManagedRelaySettings({
         ],
       });
   }, [session, draft?.key]);
+  useEffect(() => {
+    if (!onLogin || !onSignInActionRendered) return;
+    for (const config of configurations) {
+      if (
+        config.kind === "managed" &&
+        (taskPresentation || openMenu === config.key) &&
+        states.some(
+          (state) => state.key === config.key && state.status === "login_needed"
+        )
+      )
+        onSignInActionRendered(config.key, config.discoveryUrl);
+    }
+  }, [
+    configurations,
+    states,
+    taskPresentation,
+    openMenu,
+    onLogin,
+    onSignInActionRendered,
+  ]);
   const edit = (config?: RelayConfiguration, origin?: string) => {
     session.open({
       kind: "relay",

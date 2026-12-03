@@ -1,4 +1,5 @@
 /// <reference types="chrome" />
+import type { RelayIncidentContext } from "../../../packages/core/network/relaySignInIncidents";
 
 import {
   ManagedRelayController,
@@ -27,7 +28,8 @@ type ManagedRelayHost = Pick<
 
 function shortAccessToken(
   discoveryUrl: string,
-  runtimeGeneration?: string
+  runtimeGeneration?: string,
+  diagnostics?: RelayIncidentContext
 ): Promise<{ accessToken: string | null; warning?: string }> {
   return new Promise((resolve, reject) => {
     const port = chrome.runtime.connect({ name: MANAGED_RELAY_PORT });
@@ -54,6 +56,14 @@ function shortAccessToken(
     port.postMessage({
       action: "accessToken",
       discoveryUrl,
+      ...(diagnostics?.configurationKey
+        ? {
+            incident: {
+              attempt: diagnostics.attempt,
+              configurationKey: diagnostics.configurationKey,
+            },
+          }
+        : {}),
       ...(runtimeGeneration ? { runtimeGeneration } : {}),
     });
   });
@@ -68,10 +78,24 @@ export function createExtensionManagedRelayController(options: {
   const warnings = new Map<string, string>();
   let controller: ManagedRelayController;
   const adapter: ManagedRelayAdapter = {
-    async accessToken(discoveryUrl) {
+    onIncident(discoveryUrl, attempt, event, configurationKey) {
+      void chrome.runtime
+        .sendMessage({
+          source: "offscreen",
+          action: "managedRelayIncident",
+          runtimeGeneration: options.runtimeGeneration?.(),
+          discoveryUrl,
+          configurationKey,
+          attempt,
+          event,
+        })
+        .catch(() => undefined);
+    },
+    async accessToken(discoveryUrl, _signal, diagnostics) {
       const reply = await shortAccessToken(
         discoveryUrl,
-        options.runtimeGeneration?.()
+        options.runtimeGeneration?.(),
+        diagnostics
       );
       if (reply.warning) warnings.set(discoveryUrl, reply.warning);
       else warnings.delete(discoveryUrl);

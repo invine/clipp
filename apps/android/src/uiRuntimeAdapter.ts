@@ -267,6 +267,8 @@ export function createAndroidUiRuntimeAdapter(
     managedRelayStates: state.managedRelayStates || [],
     onRefreshManagedRelays: () => client.refreshManagedRelays(),
     onMutateManagedRelay: (mutation) => client.mutateManagedRelay(mutation),
+    onManagedRelaySignInActionRendered: (key, endpoint) =>
+      client.recordManagedRelaySignInAction(key, endpoint),
     onManagedRelayLogin: (key) => client.loginManagedRelay(key),
     onManagedRelayAccount: (key) => client.openManagedRelayAccount(key),
     onManagedRelayRetry: (key) => client.retryManagedRelay(key),

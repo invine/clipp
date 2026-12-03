@@ -1,4 +1,8 @@
 import { RelayAccessError } from "./managedRelayTokens.js";
+import type {
+  RelayIncidentContext,
+  RelayIncidentEvent,
+} from "./relaySignInIncidents.js";
 import { multiaddr } from "@multiformats/multiaddr";
 
 export type RelayConfiguration =
@@ -298,7 +302,8 @@ const RENEWAL_DIAGNOSTIC_REASONS = new Set([
 export type ManagedRelayAdapter = {
   accessToken(
     discoveryUrl: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    diagnostics?: RelayIncidentContext
   ): Promise<string | null>;
   discover(
     discoveryUrl: string,
@@ -325,7 +330,10 @@ export type ManagedRelayAdapter = {
   ): Promise<void>;
   signedPeerRecord(): Promise<Uint8Array>;
   eraseCredentials(discoveryUrl: string): Promise<void>;
-  interactiveLogin(discoveryUrl: string): Promise<void>;
+  interactiveLogin(
+    discoveryUrl: string,
+    diagnostics?: RelayIncidentContext
+  ): Promise<void>;
   openAccount(discoveryUrl: string): Promise<void>;
   unregister(
     connection: ManagedRelayConnection,
@@ -333,6 +341,15 @@ export type ManagedRelayAdapter = {
   ): Promise<void>;
   onStateChange?(states: RelayState[]): void;
   onRenewalDiagnostic?(event: RelayRenewalDiagnostic): void;
+  onIncident?(
+    url: string,
+    attempt: string | undefined,
+    event: RelayIncidentEvent,
+    configurationKey: string
+  ): void;
+  onIncidentConfigurations?(
+    configurations: readonly RelayConfiguration[]
+  ): void;
 };
 
 type RetrySchedule = {
@@ -366,6 +383,7 @@ type Entry = {
   retryAt: number;
   document?: DiscoveryDocument;
   renewFlight?: Promise<void>;
+  incidentAttempt?: string;
 };
 const DEADLINES = {
   discovery: 10_000,
@@ -446,6 +464,60 @@ export class ManagedRelayController {
       entry.generation === generation
     );
   }
+  private incident(
+    entry: Entry,
+    event: RelayIncidentEvent,
+    newAttempt = false
+  ) {
+    if (entry.config.kind !== "managed" || !this.adapter.onIncident) return;
+    try {
+      if (newAttempt) entry.incidentAttempt = globalThis.crypto.randomUUID();
+      this.adapter.onIncident(
+        entry.config.discoveryUrl,
+        entry.incidentAttempt,
+        event,
+        entry.config.key
+      );
+    } catch {
+      // Diagnostics must not interrupt relay operations.
+    }
+  }
+
+  private incidentContext(entry: Entry): RelayIncidentContext | undefined {
+    const attempt = entry.incidentAttempt;
+    if (!attempt || !this.adapter.onIncident) return;
+    const generation = entry.generation;
+    return {
+      attempt,
+      configurationKey: entry.config.key,
+      record: (event) => {
+        if (
+          this.current(entry, generation) &&
+          entry.incidentAttempt === attempt
+        )
+          this.incident(entry, event);
+      },
+    };
+  }
+
+  private incidentConfigurations() {
+    try {
+      this.adapter.onIncidentConfigurations?.([...this.desired.values()]);
+    } catch {
+      // Diagnostics must not interrupt configuration changes.
+    }
+  }
+
+  signInActionRendered(key: string, endpoint: string): void {
+    const entry = this.entries.get(key);
+    if (
+      entry?.config.kind === "managed" &&
+      entry.config.discoveryUrl === endpoint &&
+      entry.state.status === "login_needed"
+    )
+      this.incident(entry, { phase: "sign_in_action_rendered" });
+  }
+
   private async deadline<T>(
     ms: number,
     parent: AbortSignal,
@@ -498,7 +570,8 @@ export class ManagedRelayController {
     const flight = this.deadline(
       DEADLINES.auth,
       entry.controller.signal,
-      (signal) => this.adapter.accessToken(url, signal)
+      (signal) =>
+        this.adapter.accessToken(url, signal, this.incidentContext(entry))
     );
     this.tokenFlights.set(url, flight);
     try {
@@ -643,6 +716,7 @@ export class ManagedRelayController {
     this.stopped = false;
     this.desired.clear();
     for (const config of configs) this.desired.set(config.key, config);
+    this.incidentConfigurations();
     const cleanups: Promise<void>[] = [];
     for (const entry of [...this.entries.values()]) {
       const next = this.desired.get(entry.config.key);
@@ -660,6 +734,7 @@ export class ManagedRelayController {
   }
   async remove(key: string): Promise<void> {
     this.desired.delete(key);
+    this.incidentConfigurations();
     const entry = this.entries.get(key);
     if (entry) await this.detachEntry(entry, true);
     else await this.cleanupByKey.get(key);
@@ -724,9 +799,17 @@ export class ManagedRelayController {
     if (entry.config.kind !== "managed")
       throw new Error("relay_login_not_supported");
     try {
-      await this.adapter.interactiveLogin(entry.config.discoveryUrl);
+      this.incident(entry, { phase: "trigger", trigger: "sign_in" }, true);
+      await this.adapter.interactiveLogin(
+        entry.config.discoveryUrl,
+        this.incidentContext(entry)
+      );
     } catch (error) {
       if (this.entries.get(key) !== entry) throw new Error("relay_not_found");
+      this.incident(entry, {
+        phase: "refresh_failed",
+        reason: error instanceof RelayAccessError ? error.code : "unknown",
+      });
       if (
         !(error instanceof RelayAccessError) ||
         error.code !== "refresh_outcome_pending"
@@ -783,6 +866,7 @@ export class ManagedRelayController {
       reason: undefined,
       retryAt: undefined,
     });
+    this.incident(entry, { phase: "trigger", trigger: "connecting" }, true);
     let connection: ManagedRelayConnection | undefined;
     let authResult: RelayAuthResult | undefined;
     try {
@@ -864,7 +948,10 @@ export class ManagedRelayController {
       entry.authFailure = undefined;
       entry.authRetry.retryAt = 0;
       entry.authRetry.attempt = 0;
-      if (authResult) this.scheduleRenewal(entry, connection, authResult);
+      if (authResult) {
+        this.incident(entry, { phase: "authenticated" });
+        this.scheduleRenewal(entry, connection, authResult);
+      }
       await this.register(entry, connection);
       if (!this.current(entry, generation)) return;
       this.rendezvousEstablished(entry);
@@ -1171,7 +1258,14 @@ export class ManagedRelayController {
         () => {
           if (entry.authExpiryTimer !== timer || !ownsSession()) return;
           if (this.now() < result.sessionExpiresAt) armExpiry();
-          else void this.connectionLost(entry.config.key, connection);
+          else {
+            this.incident(entry, {
+              phase: "trigger",
+              trigger: "session_expiry",
+              ...timing,
+            });
+            void this.connectionLost(entry.config.key, connection);
+          }
         },
         Math.max(0, result.sessionExpiresAt - this.now())
       );
@@ -1189,19 +1283,31 @@ export class ManagedRelayController {
     };
     const timer = setTimeout(() => {
       if (entry.renewTimer !== timer || !ownsSession()) return;
+      this.incident(
+        entry,
+        { phase: "trigger", trigger: "renewal_timer", ...timing },
+        !entry.renewFlight
+      );
       this.reportRenewal(connection, { phase: "timer_fired", ...timing });
       if (this.now() >= result.sessionExpiresAt)
         void this.connectionLost(entry.config.key, connection);
-      else void this.renew(entry);
+      else void this.renew(entry, true);
     }, delay);
     entry.renewTimer = timer;
+    this.incident(entry, {
+      phase: "trigger",
+      trigger: "renewal_scheduled",
+      ...timing,
+    });
     this.reportRenewal(connection, { phase: "scheduled", ...timing });
   }
-  private async renew(entry: Entry): Promise<void> {
+  private async renew(entry: Entry, timed = false): Promise<void> {
     if (entry.renewFlight) return entry.renewFlight;
     const connection = entry.connection;
     const generation = entry.generation;
     if (!connection || entry.config.kind !== "managed") return;
+    if (!timed)
+      this.incident(entry, { phase: "trigger", trigger: "renewal" }, true);
     this.reportRenewal(connection, { phase: "started" });
     const flight = (async () => {
       let stage: RenewalStage = "access_token";
@@ -1224,6 +1330,7 @@ export class ManagedRelayController {
         if (!this.current(entry, generation) || entry.connection !== connection)
           return;
         this.validateAuthResult(result);
+        this.incident(entry, { phase: "authenticated" });
         this.reportRenewal(connection, { phase: "succeeded" });
         this.scheduleRenewal(entry, connection, result);
         if (entry.authRetry.retryTimer)
@@ -1295,6 +1402,7 @@ export class ManagedRelayController {
         : "Renewal failed; retrying while the current session remains valid",
     };
     this.publishSessionState(entry);
+    this.incident(entry, { phase: "retry_scheduled", reason: code });
     this.scheduleRetry(
       entry,
       () => this.refreshSession(entry.config.key),
@@ -1302,6 +1410,7 @@ export class ManagedRelayController {
     );
   }
   private loginNeeded(entry: Entry, reason: string): void {
+    this.incident(entry, { phase: "sign_in_required", reason });
     if (!entry.connection) {
       this.emit(entry, { status: "login_needed", reason, retryAt: undefined });
       return;
@@ -1383,6 +1492,7 @@ export class ManagedRelayController {
         reason: code,
         retryAt: entry.retryAt,
       });
+    this.incident(entry, { phase: "retry_scheduled", reason: code });
     this.scheduleRetry(
       entry,
       repairingRendezvous

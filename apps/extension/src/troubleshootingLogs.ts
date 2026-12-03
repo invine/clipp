@@ -1,9 +1,12 @@
 /// <reference types="chrome" />
+import {
+  createRelaySignInIncidents,
+  withRelaySignInIncidents,
+} from "../../../packages/core/network/relaySignInIncidents";
 import * as log from "../../../packages/core/logger";
 import {
   createTroubleshootingLogForwarder,
   createTroubleshootingLogStore,
-  type TroubleshootingLogPersistence,
 } from "../../../packages/core/runtime/troubleshootingLogs";
 import { authorizedRelayUi } from "./managedRelayUi";
 
@@ -13,7 +16,7 @@ const databaseName = "clipp-troubleshooting";
 const storeName = "reports";
 const reportKey = "retained";
 
-function createChromeLogPersistence(): TroubleshootingLogPersistence {
+function createChromeLogPersistence(key: string) {
   let database: Promise<IDBDatabase> | undefined;
   function open() {
     return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -40,9 +43,9 @@ function createChromeLogPersistence(): TroubleshootingLogPersistence {
     });
   }
   return {
-    read: () => transaction("readonly", (store) => store.get(reportKey)),
-    write: async (snapshot) => {
-      await transaction("readwrite", (store) => store.put(snapshot, reportKey));
+    read: () => transaction("readonly", (store) => store.get(key)),
+    write: async (snapshot: unknown) => {
+      await transaction("readwrite", (store) => store.put(snapshot, key));
     },
   };
 }
@@ -114,8 +117,13 @@ export function startChromeTroubleshootingLogs(
     optionsUrl: string;
     offscreenUrl: string;
   },
-  persistence = createChromeLogPersistence()
+  persistence: import("../../../packages/core/runtime/troubleshootingLogs").TroubleshootingLogPersistence = createChromeLogPersistence(
+    reportKey
+  )
 ) {
+  const incidents = createRelaySignInIncidents(
+    createChromeLogPersistence("relay-sign-in-incidents")
+  );
   const store = createTroubleshootingLogStore({
     runtime: "chrome",
     version: runtime.getManifest?.().version ?? "unknown",
@@ -152,6 +160,7 @@ export function startChromeTroubleshootingLogs(
   }
 
   return {
+    incidents,
     applyLogLevel(next: log.LogLevel) {
       log.setLogLevel(next);
       if (next !== level) {
@@ -195,7 +204,13 @@ export function startChromeTroubleshootingLogs(
               ? []
               : ["extension-ui" as const]),
           ];
-          return { ok: true, report: await store.exportReport(unavailable) };
+          return {
+            ok: true,
+            report: await withRelaySignInIncidents(
+              await store.exportReport(unavailable),
+              incidents
+            ),
+          };
         }
         return { ok: false };
       }

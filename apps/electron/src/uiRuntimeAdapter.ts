@@ -156,6 +156,11 @@ export function createElectronUiRuntimeAdapter(
       recoveryOwner.load(() => bridge.retryIdentityInitialization()),
     onRefreshManagedRelays: () => bridge.refreshManagedRelays(),
     onMutateManagedRelay: (mutation) => bridge.mutateManagedRelay(mutation),
+    onManagedRelaySignInActionRendered: (key, endpoint) => {
+      void bridge
+        .managedRelaySignInActionRendered?.(key, endpoint)
+        .catch(() => undefined);
+    },
     onManagedRelayLogin: (key) => bridge.managedRelayLogin(key),
     onManagedRelayAccount: (key) => bridge.managedRelayAccount(key),
     onManagedRelayRetry: (key) => bridge.managedRelayRetry(key),

@@ -197,6 +197,38 @@ try {
   for (const report of [ordinary, verbose, reopened, partial, quiet])
     assert.equal(report.includes(canary), false);
 
+  const relayName = "synthetic-private-chrome-relay";
+  const configured = await third.page.evaluate(
+    (name) =>
+      chrome.runtime.sendMessage({
+        type: "managedRelayMutate",
+        mutation: {
+          type: "add",
+          configuration: {
+            kind: "managed",
+            key: name,
+            name,
+            discoveryUrl: "https://" + name + ".invalid/v1/relay",
+          },
+        },
+      }),
+    relayName
+  );
+  assert.equal(configured.result.status, "applied");
+  await third.page.getByRole("button", { name: "Relays", exact: true }).click();
+  await third.page
+    .getByRole("button", { name: "Log in", exact: true })
+    .waitFor({ state: "visible" });
+  await third.page
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  const incident = await exportReport(third);
+  assert.match(
+    incident,
+    /Relay sign-in incidents[\s\S]+Trigger: connect[\s\S]+Credential read: missing[\s\S]+Sign-in required: No local credential[\s\S]+Sign-in action rendered/
+  );
+  assert.equal(incident.includes(relayName), false);
+
   console.log(
     "Chrome Settings downloaded durable worker, offscreen and UI evidence, with verbosity, redaction and partial coverage verified after restarting during an unacknowledged write."
   );

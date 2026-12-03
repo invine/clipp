@@ -8,7 +8,9 @@ import {
   type TroubleshootingExportResult,
 } from "../../../packages/core/runtime/troubleshootingLogs.js";
 
-export function startElectronTroubleshootingLogs() {
+export function startElectronTroubleshootingLogs(
+  appendIncidentSection = async (report: string) => report
+) {
   const file = join(app.getPath("userData"), "troubleshooting-v1.json");
   const temporary = file + ".tmp";
   const logs = createTroubleshootingLogStore({
@@ -88,10 +90,14 @@ export function startElectronTroubleshootingLogs() {
         const report = await logs.exportReport(
           rendererAvailable === false ? ["renderer"] : []
         );
-        await writeFile(destination.filePath, report, {
-          encoding: "utf8",
-          mode: 0o600,
-        });
+        await writeFile(
+          destination.filePath,
+          await appendIncidentSection(report),
+          {
+            encoding: "utf8",
+            mode: 0o600,
+          }
+        );
         log.info("Troubleshooting export saved");
         return "saved";
       } catch (error) {

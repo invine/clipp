@@ -2164,3 +2164,42 @@ it("reconnects after a late renewal finds the prior session expired", async () =
     jest.useRealTimers();
   }
 });
+
+test("joins the credential owner's evidence to the sign-in decision and the rendered action", async () => {
+  const { adapter } = adapterHarness();
+  const config = {
+    kind: "managed" as const,
+    key: "relay",
+    name: "Relay",
+    discoveryUrl: "https://relay.example/v1/relay",
+  };
+  const observed: Array<[string | undefined, string]> = [];
+  adapter.onIncident = (_url, attempt, event) =>
+    observed.push([attempt, event.phase]);
+  adapter.accessToken = async (_url, _signal, diagnostics) => {
+    diagnostics?.record({ phase: "credential_read", state: "ready" });
+    diagnostics?.record({
+      phase: "refresh_failed",
+      reason: "relay_refused_refresh",
+    });
+    throw new RelayAccessError("relay_refused_refresh");
+  };
+  const controller = new ManagedRelayController(adapter);
+  await controller.setConfigurations([config]);
+  expect(controller.states()[0]?.status).toBe("login_needed");
+  expect(observed.map(([, phase]) => phase)).toEqual([
+    "trigger",
+    "credential_read",
+    "refresh_failed",
+    "sign_in_required",
+  ]);
+  controller.signInActionRendered(
+    config.key,
+    "https://replaced.example/v1/relay"
+  );
+  expect(observed).toHaveLength(4);
+  controller.signInActionRendered(config.key, config.discoveryUrl);
+  expect(observed.at(-1)?.[1]).toBe("sign_in_action_rendered");
+  expect(observed[0][0]).toMatch(/^[a-f0-9-]{36}$/);
+  expect(new Set(observed.map(([attempt]) => attempt)).size).toBe(1);
+});

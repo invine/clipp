@@ -331,7 +331,11 @@ describe("Chrome managed relay credentials", () => {
       code: "refresh_outcome_unknown",
     });
     expect(reportAccess.mock.calls.map(([event]) => event)).toEqual([
+      { phase: "enrollment_started" },
+      { phase: "exchange_succeeded" },
+      { phase: "credential_write", state: "ready", outcome: "saved" },
       { phase: "cached", expiresAt: 901_000 },
+      { phase: "credential_read", state: "ready" },
       { phase: "refresh_started" },
       { phase: "refresh_failed", reason: "unexpected_failure" },
     ]);

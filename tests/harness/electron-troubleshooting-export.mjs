@@ -20,7 +20,7 @@ await writeFile(
 await writeFile(
   join(profile, "main.cjs"),
   `const { app, clipboard, dialog } = require("electron");
-app.setPath("userData", ${JSON.stringify(profile)});
+if (!process.env.CLIPP_RELAY_ACCEPTANCE_PROFILE) app.setPath("userData", ${JSON.stringify(profile)});
 const offline = () => { throw new Error("fixture_offline"); };
 require("node:net").Socket.prototype.connect = offline;
 require("node:dgram").createSocket = offline;
@@ -38,10 +38,19 @@ require(${JSON.stringify(main)});
 `
 );
 
-async function launch() {
+async function launch(relayOnly = false) {
   const app = await electron.launch({
     executablePath: require("electron"),
     args: [profile],
+    env: {
+      ...process.env,
+      ...(relayOnly
+        ? {
+            CLIPP_RELAY_ACCEPTANCE_PROFILE: profile,
+            CLIPP_RELAY_ACCEPTANCE_TRANSPORT: "tcp",
+          }
+        : {}),
+    },
     timeout: 15_000,
   });
   app.process().stdout.resume();
@@ -69,7 +78,7 @@ async function quit(instance) {
   }
 }
 
-async function openDiagnostics(instance) {
+async function openDiagnostics(instance, expectEmpty = true) {
   const page = await instance.firstWindow();
   page.setDefaultTimeout(8_000);
   const navigation = page.getByRole("button", { name: "Open navigation" });
@@ -80,12 +89,13 @@ async function openDiagnostics(instance) {
     name: "Export troubleshooting logs",
   });
   await button.waitFor();
-  assert.deepEqual(
-    await page.evaluate(
-      async () => (await window.clipp.getState()).managedRelayConfigurations
-    ),
-    []
-  );
+  if (expectEmpty)
+    assert.deepEqual(
+      await page.evaluate(
+        async () => (await window.clipp.getState()).managedRelayConfigurations
+      ),
+      []
+    );
   return { page, diagnostics, button };
 }
 
@@ -170,6 +180,45 @@ try {
     ),
     false
   );
+  const relayName = "synthetic-private-electron-relay";
+  const added = await second.page.evaluate(
+    (name) =>
+      window.clipp.mutateManagedRelay({
+        type: "add",
+        configuration: {
+          kind: "managed",
+          key: name,
+          name,
+          discoveryUrl: "https://" + name + ".invalid/v1/relay",
+        },
+      }),
+    relayName
+  );
+  assert.equal(added.status, "applied");
+  await quit(instance);
+  instance = await launch(true);
+  const third = await openDiagnostics(instance, false);
+  const navigation = third.page.getByRole("button", {
+    name: "Open navigation",
+  });
+  await navigation.click();
+  await third.page.getByRole("button", { name: "Relays", exact: true }).click();
+  await third.page
+    .getByRole("button", { name: "Log in", exact: true })
+    .waitFor({ state: "visible" });
+  await navigation.click();
+  await third.page
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  await third.button.click();
+  await third.diagnostics.getByText("Troubleshooting logs saved.").waitFor();
+  const incident = await readFile(output, "utf8");
+  assert.match(
+    incident,
+    /Relay sign-in incidents[\s\S]+Trigger: connect[\s\S]+Credential read: missing[\s\S]+Sign-in required: No local credential[\s\S]+Sign-in action rendered/
+  );
+  assert.equal(incident.includes(relayName), false);
+
   console.log(
     "PASS: Electron Settings saves retained main and renderer evidence after restart, including redacted Clipboard History activity, verbosity, cancellation and retry."
   );

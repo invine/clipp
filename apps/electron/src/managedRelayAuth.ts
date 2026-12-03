@@ -10,7 +10,12 @@ import {
   type LoginGrantTokenReply,
   type PendingLoginGrantExchange,
 } from "../../../packages/core/network/loginGrantRecovery.js";
-import { logRelayAccess } from "../../../packages/core/network/managedRelayDiagnostics.js";
+import type { RelayIncidentContext } from "../../../packages/core/network/relaySignInIncidents.js";
+import {
+  logRelayAccess,
+  relayAccessReporter,
+  type RelayAccessReporter,
+} from "../../../packages/core/network/managedRelayDiagnostics.js";
 import { canonicalDiscoveryUrl } from "../../../packages/core/network/managedRelays.js";
 import {
   RelayAccessError,
@@ -266,19 +271,19 @@ export function createElectronManagedRelayAuth(options: Options) {
     }
   }
 
-  async function load(url: string): Promise<void> {
+  async function load(url: string, report: RelayAccessReporter): Promise<void> {
     if (loaded.has(url)) return;
     const generation = credentialGeneration.get(url) ?? 0;
     let stored: string | null;
     try {
       stored = await options.storage.get(key(url));
     } catch {
-      logRelayAccess({ phase: "credential_read", state: "unavailable" }, now());
+      report({ phase: "credential_read", state: "unavailable" }, now());
       throw new RelayAccessError("credential_storage_unavailable");
     }
     if ((credentialGeneration.get(url) ?? 0) !== generation) return;
     if (stored === null) {
-      logRelayAccess({ phase: "credential_read", state: "missing" }, now());
+      report({ phase: "credential_read", state: "missing" }, now());
       loaded.add(url);
       return;
     }
@@ -289,10 +294,7 @@ export function createElectronManagedRelayAuth(options: Options) {
       try {
         decrypted = decryptCredential(ciphertext);
       } catch (error) {
-        logRelayAccess(
-          { phase: "credential_read", state: "unavailable" },
-          now()
-        );
+        report({ phase: "credential_read", state: "unavailable" }, now());
         throw error;
       }
       if (decrypted) {
@@ -302,6 +304,7 @@ export function createElectronManagedRelayAuth(options: Options) {
             access: "",
             accessExpiresAt: 0,
           });
+          report({ phase: "credential_read", state: "ready" }, now());
           loaded.add(url);
           return;
         }
@@ -317,10 +320,7 @@ export function createElectronManagedRelayAuth(options: Options) {
               accessExpiresAt: 0,
             });
           }
-          logRelayAccess(
-            { phase: "credential_read", state: state.kind },
-            now()
-          );
+          report({ phase: "credential_read", state: state.kind }, now());
           loaded.add(url);
           return;
         }
@@ -328,7 +328,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     }
     await eraseProtectedCredential(url);
     if ((credentialGeneration.get(url) ?? 0) !== generation) return;
-    logRelayAccess({ phase: "credential_read", state: "lost" }, now());
+    report({ phase: "credential_read", state: "lost" }, now());
     lost.set(url, "credential_lost");
     warnings.set(url, "Saved credential could not be read; sign in again.");
     loaded.add(url);
@@ -361,19 +361,27 @@ export function createElectronManagedRelayAuth(options: Options) {
   async function acceptTokens(
     url: string,
     raw: unknown,
+    report: RelayAccessReporter,
     recoverySecret?: string
   ): Promise<void> {
     url = canonicalDiscoveryUrl(url);
     const token = parseManagedRelayTokenResponse(raw);
     const generation = credentialGeneration.get(url) ?? 0;
     publishTokens(url, token, recoverySecret);
-    await saveRefresh(url, token.refresh_token, generation, recoverySecret);
+    await saveRefresh(
+      url,
+      token.refresh_token,
+      generation,
+      report,
+      recoverySecret
+    );
   }
 
   async function saveRefresh(
     url: string,
     refresh: string,
     generation: number,
+    report: RelayAccessReporter,
     recoverySecret?: string
   ): Promise<void> {
     const noteMemoryOnly = () => {
@@ -387,6 +395,10 @@ export function createElectronManagedRelayAuth(options: Options) {
       if (!canPersist()) {
         await options.storage.delete(key(url));
         noteMemoryOnly();
+        report(
+          { phase: "credential_write", state: "ready", outcome: "failed" },
+          now()
+        );
         return;
       }
       try {
@@ -408,7 +420,15 @@ export function createElectronManagedRelayAuth(options: Options) {
         );
         if ((credentialGeneration.get(url) ?? 0) === generation)
           warnings.delete(url);
+        report(
+          { phase: "credential_write", state: "ready", outcome: "saved" },
+          now()
+        );
       } catch {
+        report(
+          { phase: "credential_write", state: "ready", outcome: "failed" },
+          now()
+        );
         await options.storage.delete(key(url)).catch(() => undefined);
         noteMemoryOnly();
       }
@@ -442,7 +462,8 @@ export function createElectronManagedRelayAuth(options: Options) {
 
   async function persistRecovery(
     url: string,
-    state: LoginGrantRecoveryState
+    state: LoginGrantRecoveryState,
+    report: RelayAccessReporter
   ): Promise<void> {
     try {
       if (!canPersist()) throw new Error("protection_unavailable");
@@ -453,12 +474,12 @@ export function createElectronManagedRelayAuth(options: Options) {
         url,
         options.storage.set(key(url), encrypted.toString("base64"))
       );
-      logRelayAccess(
+      report(
         { phase: "credential_write", state: state.kind, outcome: "saved" },
         now()
       );
     } catch {
-      logRelayAccess(
+      report(
         { phase: "credential_write", state: state.kind, outcome: "failed" },
         now()
       );
@@ -471,6 +492,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     exchange: PendingLoginGrantExchange,
     mode: "initial" | "recover",
     owned: () => boolean,
+    report: RelayAccessReporter,
     signal?: AbortSignal
   ): Promise<string | null> {
     if (!owned()) return null;
@@ -482,12 +504,14 @@ export function createElectronManagedRelayAuth(options: Options) {
         (form) => {
           if (!owned() || signal?.aborted)
             throw new Error("authorization_cancelled");
-          logRelayAccess(
+          report(
             {
               phase:
                 form.get("grant_type") === "clipp_recover_login_grant"
                   ? "recovery_started"
-                  : "refresh_started",
+                  : exchange.source.kind === "authorization_code"
+                    ? "enrollment_started"
+                    : "refresh_started",
             },
             now()
           );
@@ -498,7 +522,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     } catch (error) {
       if (!owned()) return null;
       if (!(error instanceof RelayAccessError)) throw error;
-      logRelayAccess({ phase: "refresh_failed", reason: error.code }, now());
+      report({ phase: "refresh_failed", reason: error.code }, now());
       if (error.requiresLogin) {
         await eraseProtectedCredential(url);
         if (!owned()) return null;
@@ -515,17 +539,21 @@ export function createElectronManagedRelayAuth(options: Options) {
       throw error;
     }
     if (!owned()) return null;
-    logRelayAccess({ phase: "exchange_succeeded" }, now());
-    await persistRecovery(url, {
-      version: 1,
-      kind: "ready",
-      refreshToken: token.refresh_token,
-      recoverySecret: exchange.recoverySecret,
-    });
+    report({ phase: "exchange_succeeded" }, now());
+    await persistRecovery(
+      url,
+      {
+        version: 1,
+        kind: "ready",
+        refreshToken: token.refresh_token,
+        recoverySecret: exchange.recoverySecret,
+      },
+      report
+    );
     if (!owned()) return null;
     publishTokens(url, token, exchange.recoverySecret);
     warnings.delete(url);
-    logRelayAccess({ phase: "refresh_succeeded" }, now());
+    report({ phase: "refresh_succeeded" }, now());
     return token.access_token;
   }
 
@@ -533,43 +561,53 @@ export function createElectronManagedRelayAuth(options: Options) {
     url: string,
     source: LoginGrantExchangeSource,
     owned: () => boolean,
+    report: RelayAccessReporter,
     recoverySecret?: string,
     signal?: AbortSignal
   ): Promise<string | null> {
     if (!owned()) return null;
     const exchange = prepareLoginGrantExchange(source, recoverySecret);
-    await persistRecovery(url, { version: 1, kind: "pending", exchange });
+    await persistRecovery(
+      url,
+      { version: 1, kind: "pending", exchange },
+      report
+    );
     if (!owned()) return null;
     exchanges.set(url, exchange);
     credentials.delete(url);
     loaded.add(url);
-    return finishRecovery(url, exchange, "initial", owned, signal);
+    return finishRecovery(url, exchange, "initial", owned, report, signal);
   }
 
   async function readOrRefresh(
     url: string,
+    report: RelayAccessReporter,
     signal?: AbortSignal
   ): Promise<string | null> {
     const generation = credentialGeneration.get(url) ?? 0;
     const ownsCredential = () =>
       (credentialGeneration.get(url) ?? 0) === generation;
-    await load(url);
+    await load(url, report);
     if (!ownsCredential()) return null;
     const credential = credentials.get(url);
     const exchange = exchanges.get(url);
     if (!credential && !exchange) {
       const failure = lost.get(url);
       if (failure) throw new RelayAccessError(failure);
-      logRelayAccess(
-        { phase: "credential_unavailable", state: "missing" },
-        now()
-      );
+      report({ phase: "credential_unavailable", state: "missing" }, now());
       return null;
     }
     if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
     if (options.isOnline?.() === false) throw new RelayAccessError("offline");
     if (exchange)
-      return finishRecovery(url, exchange, "recover", ownsCredential, signal);
+      return finishRecovery(
+        url,
+        exchange,
+        "recover",
+        ownsCredential,
+        report,
+        signal
+      );
     if (!credential) return null;
     const supported = await detectRecovery(url, credential.memoryOnly === true);
     if (!ownsCredential()) return null;
@@ -579,6 +617,7 @@ export function createElectronManagedRelayAuth(options: Options) {
         url,
         { kind: "refresh", refreshToken: credential.refresh },
         ownsCredential,
+        report,
         credential.recoverySecret,
         signal
       );
@@ -587,10 +626,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     try {
       await trackWrite(url, options.storage.delete(key(url)));
     } catch {
-      logRelayAccess(
-        { phase: "credential_unavailable", state: "erase_failed" },
-        now()
-      );
+      report({ phase: "credential_unavailable", state: "erase_failed" }, now());
       if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
       throw new RelayAccessError("credential_storage_unavailable");
     }
@@ -599,7 +635,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     let responseReceived = false;
     try {
       if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
-      logRelayAccess({ phase: "refresh_started" }, now());
+      report({ phase: "refresh_started" }, now());
       const token = await requestTokens(
         tokenEndpoint(url),
         new URLSearchParams({
@@ -610,14 +646,15 @@ export function createElectronManagedRelayAuth(options: Options) {
       );
       responseReceived = true;
       if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-      await acceptTokens(url, token, credential.recoverySecret);
+      report({ phase: "exchange_succeeded" }, now());
+      await acceptTokens(url, token, report, credential.recoverySecret);
       if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-      logRelayAccess({ phase: "refresh_succeeded" }, now());
+      report({ phase: "refresh_succeeded" }, now());
       return credentials.get(url)?.access ?? null;
     } catch (error) {
       if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
       const reason = renewalFailureReason(error);
-      logRelayAccess({ phase: "refresh_failed", reason }, now());
+      report({ phase: "refresh_failed", reason }, now());
       const notSent = responseReceived
         ? undefined
         : refreshNotSent(error, reason);
@@ -628,6 +665,7 @@ export function createElectronManagedRelayAuth(options: Options) {
           url,
           credential.refresh,
           generation,
+          report,
           credential.recoverySecret
         );
         if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
@@ -654,7 +692,8 @@ export function createElectronManagedRelayAuth(options: Options) {
 
   async function accessToken(
     url: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    diagnostics?: RelayIncidentContext
   ): Promise<string | null> {
     url = canonicalDiscoveryUrl(url);
     const credential = credentials.get(url);
@@ -671,7 +710,7 @@ export function createElectronManagedRelayAuth(options: Options) {
       logRelayAccess({ phase: "refresh_joined" }, now());
       return existing;
     }
-    const flight = readOrRefresh(url, signal);
+    const flight = readOrRefresh(url, relayAccessReporter(diagnostics), signal);
     refreshFlights.set(url, flight);
     try {
       return await flight;
@@ -693,7 +732,11 @@ export function createElectronManagedRelayAuth(options: Options) {
     await options.storage.delete(key(url));
   }
 
-  async function interactiveLogin(url: string): Promise<void> {
+  async function interactiveLogin(
+    url: string,
+    diagnostics?: RelayIncidentContext
+  ): Promise<void> {
+    const report = relayAccessReporter(diagnostics);
     url = canonicalDiscoveryUrl(url);
     const existing = logins.get(url);
     if (existing) return existing;
@@ -826,7 +869,7 @@ export function createElectronManagedRelayAuth(options: Options) {
           (loginGeneration.get(url) ?? 0) === generation &&
           (credentialGeneration.get(url) ?? 0) === credentialVersion;
         if (!owned()) throw new Error("authorization_cancelled");
-        await load(url);
+        await load(url, report);
         if (!owned()) throw new Error("authorization_cancelled");
         const priorExchange = exchanges.get(url);
         const supported = await detectRecovery(url, !priorExchange);
@@ -842,7 +885,8 @@ export function createElectronManagedRelayAuth(options: Options) {
                 redirectUri: code.redirect,
                 verifier,
               },
-              owned
+              owned,
+              report
             );
             if (!token) throw new Error("authorization_cancelled");
           } catch (error) {
@@ -871,7 +915,8 @@ export function createElectronManagedRelayAuth(options: Options) {
         );
         await Promise.allSettled([...(writes.get(url) ?? [])]);
         if (!owned()) throw new Error("authorization_cancelled");
-        await acceptTokens(url, token);
+        report({ phase: "exchange_succeeded" }, now());
+        await acceptTokens(url, token, report);
       } finally {
         if (timer) clearTimeout(timer);
         server?.close();
@@ -901,7 +946,8 @@ export function createElectronManagedRelayAuth(options: Options) {
 
   return {
     accessToken,
-    acceptTokens,
+    acceptTokens: (url: string, raw: unknown, recoverySecret?: string) =>
+      acceptTokens(url, raw, logRelayAccess, recoverySecret),
     interactiveLogin,
     erase,
     cancelAll,

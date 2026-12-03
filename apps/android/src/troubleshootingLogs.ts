@@ -1,4 +1,8 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import {
+  createRelaySignInIncidents,
+  withRelaySignInIncidents,
+} from "@core/network/relaySignInIncidents";
 import * as log from "@core/logger";
 import {
   createTroubleshootingLogForwarder,
@@ -24,6 +28,8 @@ type AndroidTroubleshootingNative = {
   readWebViewLog(): Promise<{ value: string | null }>;
   writeWebViewLog(options: { value: string }): Promise<void>;
   readContinuityLog(): Promise<NativeContinuityLog>;
+  readIncidents?(): Promise<{ value: string | null }>;
+  writeIncidents?(options: { value: string }): Promise<void>;
   shareTextReport(options: { text: string }): Promise<void>;
 };
 
@@ -104,6 +110,20 @@ export function createAndroidTroubleshootingLogs(
   bridge: AndroidTroubleshootingNative,
   now = Date.now
 ) {
+  const incidents =
+    bridge.readIncidents && bridge.writeIncidents
+      ? createRelaySignInIncidents(
+          {
+            async read() {
+              const { value } = await bridge.readIncidents!();
+              return value === null ? null : JSON.parse(value);
+            },
+            write: (value) =>
+              bridge.writeIncidents!({ value: JSON.stringify(value) }),
+          },
+          now
+        )
+      : undefined;
   const owner = boundedRead(() => bridge.packageVersion())
     .then(({ version }) => version)
     .catch(() => "unknown")
@@ -136,6 +156,7 @@ export function createAndroidTroubleshootingLogs(
 
   return {
     write: forwarder.write,
+    incidents,
     async exportReport(): Promise<TroubleshootingExportResult> {
       const [store, webviewReady, nativeSource] = await Promise.all([
         owner,
@@ -152,7 +173,9 @@ export function createAndroidTroubleshootingLogs(
           ],
           nativeSource ? [nativeSource] : []
         );
-        await bridge.shareTextReport({ text: report });
+        await bridge.shareTextReport({
+          text: await withRelaySignInIncidents(report, incidents),
+        });
         return "shared";
       } catch {
         return "unavailable";

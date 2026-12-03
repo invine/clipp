@@ -27,7 +27,8 @@ import java.nio.charset.StandardCharsets;
 public final class TroubleshootingLogsPlugin extends Plugin {
     // Reserve 256 KiB of the installation budget for the native continuity ring.
     private static final int WEBVIEW_BYTES = (5 * 1024 - 256) * 1024;
-    private static final int REPORT_BYTES = 6 * 1024 * 1024;
+    private static final int INCIDENT_BYTES = 2 * 1024 * 1024;
+    private static final int REPORT_BYTES = 8 * 1024 * 1024;
     private static final long SHARE_LIFETIME_MS = 15 * 60 * 1_000;
     private static final Object LOCK = new Object();
     private static volatile String version;
@@ -63,20 +64,33 @@ public final class TroubleshootingLogsPlugin extends Plugin {
         call.resolve(result);
     }
 
-    private AtomicFile webViewLog() {
-        return new AtomicFile(new File(getContext().getNoBackupFilesDir(), "troubleshooting-webview-v1.json"));
+    private AtomicFile localLog(String filename) {
+        return new AtomicFile(new File(getContext().getNoBackupFilesDir(), filename));
+    }
+
+    @PluginMethod
+    public void readIncidents(PluginCall call) {
+        readLog(call, localLog("troubleshooting-incidents-v1.json"), INCIDENT_BYTES);
+    }
+
+    @PluginMethod
+    public void writeIncidents(PluginCall call) {
+        writeLog(call, localLog("troubleshooting-incidents-v1.json"), INCIDENT_BYTES);
     }
 
     @PluginMethod
     public void readWebViewLog(PluginCall call) {
+        readLog(call, localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES);
+    }
+
+    private void readLog(PluginCall call, AtomicFile log, int maxBytes) {
         synchronized (LOCK) {
             try {
-                AtomicFile log = webViewLog();
-                if (log.getBaseFile().length() > WEBVIEW_BYTES) throw new IOException("diagnostic_record_too_large");
+                if (log.getBaseFile().length() > maxBytes) throw new IOException("diagnostic_record_too_large");
                 JSObject result = new JSObject();
                 try {
                     byte[] bytes = log.readFully();
-                    if (bytes.length > WEBVIEW_BYTES) throw new IOException("diagnostic_record_too_large");
+                    if (bytes.length > maxBytes) throw new IOException("diagnostic_record_too_large");
                     result.put("value", new String(bytes, StandardCharsets.UTF_8));
                 } catch (FileNotFoundException missing) {
                     if (log.getBaseFile().exists()) throw missing;
@@ -91,18 +105,21 @@ public final class TroubleshootingLogsPlugin extends Plugin {
 
     @PluginMethod
     public void writeWebViewLog(PluginCall call) {
+        writeLog(call, localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES);
+    }
+
+    private void writeLog(PluginCall call, AtomicFile log, int maxBytes) {
         String value = call.getString("value");
-        if (value == null || value.length() > WEBVIEW_BYTES) {
+        if (value == null || value.length() > maxBytes) {
             call.reject("invalid_diagnostic_record");
             return;
         }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > WEBVIEW_BYTES) {
+        if (bytes.length > maxBytes) {
             call.reject("invalid_diagnostic_record");
             return;
         }
         synchronized (LOCK) {
-            AtomicFile log = webViewLog();
             FileOutputStream stream = null;
             try {
                 stream = log.startWrite();

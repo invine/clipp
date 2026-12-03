@@ -1041,7 +1041,12 @@ export class AndroidClient {
         host,
         this.relayAuth,
         this.relaySecrets,
-        () => void this.emitState()
+        () => void this.emitState(),
+        {
+          onIncident: this.troubleshootingLogs?.incidents?.record,
+          onIncidentConfigurations:
+            this.troubleshootingLogs?.incidents?.setConfigurations,
+        }
       )
     );
     this.managedRelays = controller;
@@ -1570,6 +1575,7 @@ export class AndroidClient {
     },
     accept: (next) => {
       this.managedRelayConfigurations = next;
+      this.troubleshootingLogs?.incidents?.setConfigurations(next);
     },
     apply: async (next) => {
       const ordered = next.map((config) =>
@@ -1590,6 +1596,11 @@ export class AndroidClient {
     this.workFence.assertOpen();
     return this.relayMutationOwner.mutate(mutation);
   }
+  recordManagedRelaySignInAction(key: string, endpoint: string): void {
+    if (!this.workFence.isFenced())
+      this.managedRelays?.signInActionRendered(key, endpoint);
+  }
+
   async loginManagedRelay(key: string) {
     this.workFence.assertOpen();
     return performRelayAction(

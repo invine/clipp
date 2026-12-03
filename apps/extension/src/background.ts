@@ -1,3 +1,7 @@
+import {
+  isRelayIncidentReference,
+  type RelayIncidentContext,
+} from "../../../packages/core/network/relaySignInIncidents";
 import { startChromeTroubleshootingLogs } from "./troubleshootingLogs";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 import { prepareChromeIdentityRuntime } from "./identityRuntimeRecovery";
@@ -201,6 +205,40 @@ const troubleshooting = startChromeTroubleshootingLogs(chrome.runtime, {
   optionsUrl: OPTIONS_URL,
   offscreenUrl: OFFSCREEN_URL,
 });
+void managedConfigurationsReady
+  .then(() => {
+    troubleshooting.incidents.setConfigurations(managedConfigurations);
+  })
+  .catch(() => undefined);
+
+function ownsIncidentScope(key: string, url: string): boolean {
+  return managedConfigurations.some(
+    (entry) =>
+      entry.kind === "managed" &&
+      entry.key === key &&
+      entry.discoveryUrl === url
+  );
+}
+
+function incidentContext(
+  url: string,
+  key: string,
+  attempt: string,
+  runtimeGeneration: string | undefined
+): RelayIncidentContext {
+  return {
+    attempt,
+    record(event) {
+      if (
+        !identityWork.isFenced() &&
+        identityWork.generation() === runtimeGeneration &&
+        ownsIncidentScope(key, url)
+      )
+        troubleshooting.incidents.record(url, attempt, event);
+    },
+  };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const pending = troubleshooting.handle(message, sender);
   if (!pending) return;
@@ -253,7 +291,20 @@ chrome.runtime.onConnect.addListener((port) => {
           )
         )
           throw new Error("relay_configuration_unavailable");
-        return managedCredentials.accessToken(request.discoveryUrl);
+        const scope = request.incident;
+        const diagnostics = scope
+          ? incidentContext(
+              request.discoveryUrl,
+              scope.configurationKey,
+              scope.attempt,
+              request.runtimeGeneration
+            )
+          : undefined;
+        return diagnostics
+          ? managedCredentials.accessToken(request.discoveryUrl, {
+              diagnostics,
+            })
+          : managedCredentials.accessToken(request.discoveryUrl);
       })
       .then((accessToken) => {
         identityWork.assertOpen(request.runtimeGeneration);
@@ -1188,6 +1239,11 @@ const relayMutationOwner = createChromeRelayMutationOwner({
   write: (next) => managedConfigurationStore.writeNewModel(next),
   accept: (next) => {
     managedConfigurations = next;
+    try {
+      troubleshooting.incidents.setConfigurations(next);
+    } catch {
+      // A diagnostics observer cannot change the configuration result.
+    }
   },
   apply: async (next) => {
     await offscreenReady;
@@ -1341,6 +1397,20 @@ chrome.runtime.onMessage.addListener(
           (entry) => entry.key === msg.key
         );
         if (!config) throw new Error("relay_not_found");
+        if (msg.type === "managedRelaySignInActionRendered") {
+          if (
+            config.kind === "managed" &&
+            config.discoveryUrl === msg.endpoint &&
+            managedStates.some(
+              (state) =>
+                state.key === config.key && state.status === "login_needed"
+            )
+          )
+            troubleshooting.incidents.record(config.discoveryUrl, undefined, {
+              phase: "sign_in_action_rendered",
+            });
+          return { ok: true };
+        }
         if (
           msg.type === "managedRelayLogin" ||
           msg.type === "managedRelayAccount" ||
@@ -1362,11 +1432,26 @@ chrome.runtime.onMessage.addListener(
                 if (msg.type === "managedRelayLogin") {
                   if (config.kind !== "managed")
                     throw new Error("relay_login_not_supported");
+                  const diagnostics = incidentContext(
+                    config.discoveryUrl,
+                    config.key,
+                    globalThis.crypto.randomUUID(),
+                    identityWork.generation()
+                  );
+                  diagnostics.record({ phase: "trigger", trigger: "sign_in" });
                   try {
                     await managedCredentials.interactiveLogin(
-                      config.discoveryUrl
+                      config.discoveryUrl,
+                      diagnostics
                     );
                   } catch (error) {
+                    diagnostics.record({
+                      phase: "refresh_failed",
+                      reason:
+                        error instanceof RelayAccessError
+                          ? error.code
+                          : "unknown",
+                    });
                     if (
                       !(error instanceof RelayAccessError) ||
                       error.code !== "refresh_outcome_pending"
@@ -1873,6 +1958,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   } catch {
     sendResponse({ ok: false, error: "identity_runtime_retired" });
     return false;
+  }
+  if (msg?.action === "managedRelayIncident") {
+    if (
+      typeof msg.discoveryUrl === "string" &&
+      typeof msg.configurationKey === "string" &&
+      ownsIncidentScope(msg.configurationKey, msg.discoveryUrl) &&
+      (msg.attempt === undefined || isRelayIncidentReference(msg.attempt))
+    )
+      troubleshooting.incidents.record(
+        msg.discoveryUrl,
+        msg.attempt,
+        msg.event
+      );
+    return;
   }
   if (msg?.action === "managedRelayStates") {
     if (

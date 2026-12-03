@@ -1,3 +1,7 @@
+import {
+  parseRelayIncidentEvent,
+  type RelayIncidentContext,
+} from "./relaySignInIncidents.js";
 import { debug, info } from "../logger.js";
 import { RelayAccessError } from "./managedRelayTokens.js";
 import type { RelayRenewalDiagnostic } from "./managedRelays.js";
@@ -60,4 +64,36 @@ export function logRelayAccess(event: RelayAccessDiagnostic, at = Date.now()) {
 
 export function logRelayRenewal(event: RelayRenewalDiagnostic) {
   debug("relay.session_renewal", event);
+}
+
+export type RelayAccessReporter = typeof logRelayAccess;
+
+export function relayAccessReporter(
+  context?: RelayIncidentContext,
+  log: RelayAccessReporter = logRelayAccess
+): RelayAccessReporter {
+  if (!context) return log;
+  return (event, at) => {
+    log(event, at);
+    try {
+      const incident = parseRelayIncidentEvent(
+        event.phase === "credential_unavailable"
+          ? {
+              phase: "credential_read",
+              state:
+                event.state === "unreadable"
+                  ? "lost"
+                  : event.state === "refreshing"
+                    ? "pending"
+                    : event.state === "erase_failed"
+                      ? "unavailable"
+                      : "missing",
+            }
+          : event
+      );
+      if (incident) context.record(incident);
+    } catch {
+      // A diagnostic observer cannot fail credential handling.
+    }
+  };
 }

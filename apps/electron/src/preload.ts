@@ -208,6 +208,12 @@ const api = {
       "clipp:mutate-managed-relay",
       mutation
     ) as Promise<RelayMutationResult>,
+  managedRelaySignInActionRendered: (key: string, endpoint: string) =>
+    ipcRenderer.invoke(
+      "clipp:managed-relay-sign-in-action-rendered",
+      key,
+      endpoint
+    ) as Promise<void>,
   managedRelayLogin: (key: string): Promise<RelayActionResult> =>
     ipcRenderer.invoke(
       "clipp:managed-relay-login",
