@@ -10,6 +10,7 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
+import android.system.Os;
 import android.util.Base64;
 
 import androidx.test.core.app.ActivityScenario;
@@ -29,6 +30,7 @@ import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.util.Arrays;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -43,7 +45,9 @@ public final class ManagedRelayGrantRecoveryTest {
     @Test
     public void reconnectsWithProtectedGrant() throws Exception {
         String phase = InstrumentationRegistry.getArguments().getString("grantRecoveryPhase");
-        assumeTrue("prepare".equals(phase) || "resume-lost".equals(phase) || "resume".equals(phase));
+        boolean loseSuccessor = "prepare-write-loss".equals(phase);
+        boolean initial = "prepare".equals(phase) || loseSuccessor;
+        assumeTrue(initial || "resume-lost".equals(phase) || "resume".equals(phase));
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         NativeAcceptanceTarget.requireIsolated(context.getPackageName());
 
@@ -58,17 +62,21 @@ public final class ManagedRelayGrantRecoveryTest {
         installFixtureConfiguration(context, endpoint);
 
         ManagedRelayCredentialStore store = new ManagedRelayCredentialStore(context);
-        if ("prepare".equals(phase)) {
+        if (initial) {
             store.write(endpoint.toExternalForm(), fixture.getString("predecessor"));
         }
 
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
         SSLContext tls = fixtureTls(fixture.getString("certificate"));
         HttpsURLConnection.setDefaultSSLSocketFactory(tls.getSocketFactory());
+        long startedAt = System.currentTimeMillis();
         try (ActivityScenario<MainActivity> ignored = ActivityScenario.launch(MainActivity.class)) {
             boolean finished = "resume".equals(phase);
             String expected = finished ? "ready" : "pending";
-            awaitOwner(endpoint, store, expected, "prepare".equals(phase), finished);
+            awaitOwner(endpoint, store, expected, initial, finished);
+            if (loseSuccessor) {
+                awaitRejectedSuccessorWrite(context, endpoint, startedAt);
+            }
             Bundle receipt = new Bundle();
             receipt.putString("grantRecoveryReceipt", "phase=" + phase + " ownerPid=" + Process.myPid()
                 + " credentialState=" + expected + " discovery=" + finished);
@@ -76,6 +84,55 @@ public final class ManagedRelayGrantRecoveryTest {
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
         }
+    }
+
+    private static void awaitRejectedSuccessorWrite(Context context, URL endpoint, long startedAt) throws Exception {
+        File directory = new File(context.getApplicationInfo().dataDir, "shared_prefs");
+        File credentialFile = new File(directory, ManagedRelayCredentialStore.PREFERENCES + ".xml");
+        int directoryMode = Os.stat(directory.getPath()).st_mode & 0777;
+        int credentialMode = Os.stat(credentialFile.getPath()).st_mode & 0777;
+        byte[] pending = Files.readAllBytes(credentialFile.toPath());
+        File diagnostic = new File(context.getNoBackupFilesDir(), "troubleshooting-webview-v1.json");
+        try {
+            // Prevent both in-place writes and SharedPreferences' backup-rename path.
+            Os.chmod(credentialFile.getPath(), credentialMode & ~0222);
+            Os.chmod(directory.getPath(), directoryMode & ~0222);
+            HttpsURLConnection release = (HttpsURLConnection) new URL(endpoint, "/__fixture/release").openConnection();
+            try {
+                release.setConnectTimeout(1_000);
+                release.setReadTimeout(1_000);
+                assertEquals("release the committed reply after blocking the write", 204, release.getResponseCode());
+            } finally {
+                release.disconnect();
+            }
+            long deadline = SystemClock.elapsedRealtime() + 8_000;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (sawRejectedSuccessorWrite(diagnostic, startedAt)) {
+                    assertTrue("original encrypted pending file survived", Arrays.equals(pending, Files.readAllBytes(credentialFile.toPath())));
+                    return;
+                }
+                SystemClock.sleep(100);
+            }
+            fail("native owner did not record a rejected successor write");
+        } finally {
+            Os.chmod(directory.getPath(), directoryMode);
+            Os.chmod(credentialFile.getPath(), credentialMode);
+        }
+    }
+
+    private static boolean sawRejectedSuccessorWrite(File diagnostic, long startedAt) throws Exception {
+        if (!diagnostic.isFile()) return false;
+        JSONArray events = new JSONObject(new String(Files.readAllBytes(diagnostic.toPath()), StandardCharsets.UTF_8)).getJSONArray("entries");
+        for (int i = events.length() - 1; i >= 0; i--) {
+            JSONObject entry = events.getJSONObject(i);
+            if (entry.optLong("at") < startedAt || !"relay.access_token".equals(entry.optString("event"))) continue;
+            JSONObject details = entry.optJSONObject("details");
+            if (details != null && "credential_write".equals(details.optString("phase"))
+                && "ready".equals(details.optString("state")) && "failed".equals(details.optString("outcome"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void installFixtureConfiguration(Context context, URL endpoint) throws Exception {

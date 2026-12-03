@@ -18,6 +18,7 @@ import {
 } from "../../../packages/core/network/managedRelayTokens";
 import {
   executeLoginGrantExchange,
+  loginGrantSuccessor,
   parseLoginGrantRecoveryState,
   prepareLoginGrantExchange,
   probeLoginGrantRecovery,
@@ -231,12 +232,7 @@ export function createExtensionManagedRelayCredentials(
   ): Promise<string> {
     assertCurrent(runtimeGeneration);
     const value: StoredCredential = recoverySecret
-      ? {
-          version: 1,
-          kind: "ready",
-          refreshToken: token.refresh_token,
-          recoverySecret,
-        }
+      ? loginGrantSuccessor(token, recoverySecret)
       : { status: "ready", refreshToken: token.refresh_token };
     renewable.set(discoveryUrl, value);
     failedRefresh.delete(discoveryUrl);
@@ -294,17 +290,10 @@ export function createExtensionManagedRelayCredentials(
       token = await executeLoginGrantExchange(
         "extension",
         exchange,
-        (form) => {
+        (form, phase) => {
           if (!owned()) throw new Error("relay_recovery_superseded");
-          const grant = form.get("grant_type");
-          report({
-            phase:
-              grant === "clipp_recover_login_grant"
-                ? "recovery_started"
-                : grant === "authorization_code"
-                  ? "enrollment_started"
-                  : "refresh_started",
-          });
+          if (relayNetworkOffline()) throw new RelayAccessError("offline");
+          report({ phase });
           return requestToken(tokenEndpoint(url), form);
         },
         mode
@@ -331,12 +320,7 @@ export function createExtensionManagedRelayCredentials(
 
     if (!owned()) return null;
     report({ phase: "exchange_succeeded" });
-    const ready: LoginGrantRecoveryState = {
-      version: 1,
-      kind: "ready",
-      refreshToken: token.refresh_token,
-      recoverySecret: exchange.recoverySecret,
-    };
+    const ready = loginGrantSuccessor(token, exchange.recoverySecret);
     await writeRecovery(url, ready, report);
     if (!owned()) return null;
     renewable.set(url, ready);
@@ -402,7 +386,6 @@ export function createExtensionManagedRelayCredentials(
           throw new RelayAccessError(failure ?? "refresh_outcome_unknown");
         return null;
       }
-      if (relayNetworkOffline()) throw new RelayAccessError("offline");
       if ("kind" in credential && credential.kind === "pending") {
         report({
           phase: "credential_read",
@@ -416,6 +399,7 @@ export function createExtensionManagedRelayCredentials(
           report
         );
       }
+      if (relayNetworkOffline()) throw new RelayAccessError("offline");
       report({ phase: "credential_read", state: "ready" });
       const recoverySecret =
         "recoverySecret" in credential ? credential.recoverySecret : undefined;
@@ -670,7 +654,12 @@ export function createExtensionManagedRelayCredentials(
                 error instanceof RelayAccessError &&
                 !error.requiresLogin
               )
-                throw new RelayAccessError("refresh_outcome_pending");
+                throw new RelayAccessError(
+                  error.requestWasNotSent
+                    ? error.code
+                    : "refresh_outcome_pending",
+                  true
+                );
               throw error;
             }
             return;

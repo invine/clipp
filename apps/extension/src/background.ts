@@ -1454,7 +1454,7 @@ chrome.runtime.onMessage.addListener(
                     });
                     if (
                       !(error instanceof RelayAccessError) ||
-                      error.code !== "refresh_outcome_pending"
+                      !error.canResumeLoginGrantExchange
                     )
                       throw error;
                     loginPending = true;

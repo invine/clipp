@@ -3,6 +3,7 @@ import type { IdentityBoundWorkFence } from "../../../packages/core/runtime/iden
 import { canonicalDiscoveryUrl } from "@core/network/managedRelays";
 import {
   executeLoginGrantExchange,
+  loginGrantSuccessor,
   parseLoginGrantRecoveryState,
   prepareLoginGrantExchange,
   probeLoginGrantRecovery,
@@ -248,8 +249,6 @@ export class AndroidManagedRelayAuth {
       { phase: "credential_read", state: recovery?.kind ?? "ready" },
       this.now()
     );
-    if (signal.aborted) throw new RelayAccessError("refresh_not_sent");
-    if (relayNetworkOffline()) throw new RelayAccessError("offline");
     if (recovery?.kind === "pending") {
       this.renewable.set(endpoint, old);
       return this.finishRecovery(
@@ -262,6 +261,8 @@ export class AndroidManagedRelayAuth {
       );
     }
 
+    if (signal.aborted) throw new RelayAccessError("refresh_not_sent");
+    if (relayNetworkOffline()) throw new RelayAccessError("offline");
     const supporting = await this.supportsRecovery(endpoint);
     if (!owned()) return null;
     if (signal.aborted) throw new RelayAccessError("refresh_not_sent");
@@ -513,21 +514,11 @@ export class AndroidManagedRelayAuth {
       result = await executeLoginGrantExchange(
         "android",
         exchange,
-        async (form) => {
-          if (!owned() || signal?.aborted || relayNetworkOffline())
+        async (form, phase) => {
+          if (!owned() || signal?.aborted)
             throw new RelayAccessError("refresh_not_sent");
-          const grant = form.get("grant_type");
-          report(
-            {
-              phase:
-                grant === "clipp_recover_login_grant"
-                  ? "recovery_started"
-                  : grant === "authorization_code"
-                    ? "enrollment_started"
-                    : "refresh_started",
-            },
-            this.now()
-          );
+          if (relayNetworkOffline()) throw new RelayAccessError("offline");
+          report({ phase }, this.now());
           return tokenReply(
             await this.sendTokenForm(endpoint, form.toString(), signal)
           );
@@ -553,12 +544,7 @@ export class AndroidManagedRelayAuth {
     if (
       !(await this.persistRecovery(
         endpoint,
-        {
-          version: 1,
-          kind: "ready",
-          refreshToken: result.refresh_token,
-          recoverySecret: exchange.recoverySecret,
-        },
+        loginGrantSuccessor(result, exchange.recoverySecret),
         owned,
         report
       ))
@@ -805,7 +791,10 @@ export class AndroidManagedRelayAuth {
           error instanceof RelayAccessError &&
           !error.requiresLogin
         )
-          throw new RelayAccessError("refresh_outcome_pending");
+          throw new RelayAccessError(
+            error.requestWasNotSent ? error.code : "refresh_outcome_pending",
+            true
+          );
         throw error;
       }
       return;

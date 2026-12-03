@@ -22,12 +22,19 @@ export function isRelayAccessFailureCode(
 }
 
 export class RelayAccessError extends Error {
-  constructor(readonly code: RelayAccessFailureCode) {
+  constructor(
+    readonly code: RelayAccessFailureCode,
+    private readonly preparedLoginGrant = false
+  ) {
     super(code);
   }
 
   get requiresLogin(): boolean {
     return accessFailureActions[this.code] === "login";
+  }
+
+  get canResumeLoginGrantExchange(): boolean {
+    return this.preparedLoginGrant || this.code === "refresh_outcome_pending";
   }
 
   get requestWasNotSent(): boolean {

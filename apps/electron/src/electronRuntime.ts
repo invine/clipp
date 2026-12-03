@@ -8,7 +8,7 @@ import {
 import { cleanupNativeWebRtc } from "./nativeWebrtcCleanup.js";
 import {
   createRelaySignInIncidents,
-  withRelaySignInIncidents,
+  composeRelaySignInReport,
 } from "../../../packages/core/network/relaySignInIncidents.js";
 import { startElectronTroubleshootingLogs } from "./troubleshootingLogs.js";
 import { createElectronClipboardService as composeElectronClipboard } from "./clipboardFactory.js";
@@ -190,8 +190,9 @@ async function composeElectronRuntime(
     // A duplicate can arrive while the first owner is still composing.
     void runtime?.then((owner) => owner.activate()).catch(() => undefined);
   });
-  const troubleshooting = startElectronTroubleshootingLogs((report) =>
-    withRelaySignInIncidents(report, relayIncidents)
+  const troubleshooting = startElectronTroubleshootingLogs(
+    async (report) =>
+      (await composeRelaySignInReport(report, relayIncidents)).text
   );
   let quitting = false;
   let publishRuntimeState: (() => Promise<void>) | undefined;

@@ -97,7 +97,7 @@ describe("Android managed relay authorization", () => {
     try {
       await expect(
         reopened.accessToken(endpoint, signal)
-      ).rejects.toMatchObject({ code: "offline" });
+      ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
       expect(native.postToken).toHaveBeenCalledTimes(1);
     } finally {
       if (originalOnline)
@@ -159,6 +159,42 @@ describe("Android managed relay authorization", () => {
     ).resolves.toBe("accepted-access");
     expect(native.saved.get(endpoint)).toContain("enrolled-successor");
     expect(native.saved.get(endpoint)).not.toContain("native-code");
+    expect(native.openBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unsent enrollment ready to resume without opening another browser", async () => {
+    const native = supportingBridge();
+    native.postToken
+      .mockRejectedValueOnce(new Error("relay_request_not_sent"))
+      .mockResolvedValueOnce({
+        status: 404,
+        body: '{"error":"exchange_not_found"}',
+      })
+      .mockImplementationOnce(() => nativeReply());
+    const owner = new AndroidManagedRelayAuth(native);
+    const login = owner.login(endpoint);
+    const rejected = expect(login).rejects.toMatchObject({
+      code: "refresh_not_sent",
+      canResumeLoginGrantExchange: true,
+    });
+    while (native.openBrowser.mock.calls.length === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = new URL(native.openBrowser.mock.calls[0][0]).searchParams.get(
+      "state"
+    );
+    await owner.acceptCallback(
+      `${ANDROID_RELAY_REDIRECT}?code=native-code&state=${state}`
+    );
+    await rejected;
+
+    await expect(
+      owner.accessToken(endpoint, new AbortController().signal)
+    ).resolves.toBe("access-new");
+    const [initial, recovery, resumed] = native.postToken.mock.calls.map(
+      ([, body]) => new URLSearchParams(body)
+    );
+    expect(recovery.get("grant_type")).toBe("clipp_recover_login_grant");
+    expect(resumed.toString()).toBe(initial.toString());
     expect(native.openBrowser).toHaveBeenCalledTimes(1);
   });
 

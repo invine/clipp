@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import {
   executeLoginGrantExchange,
+  loginGrantSuccessor,
   parseLoginGrantRecoveryState,
   prepareLoginGrantExchange,
   probeLoginGrantRecovery,
@@ -501,21 +502,19 @@ export function createElectronManagedRelayAuth(options: Options) {
       token = await executeLoginGrantExchange(
         "electron",
         exchange,
-        (form) => {
+        async (form, phase) => {
           if (!owned() || signal?.aborted)
-            throw new Error("authorization_cancelled");
-          report(
-            {
-              phase:
-                form.get("grant_type") === "clipp_recover_login_grant"
-                  ? "recovery_started"
-                  : exchange.source.kind === "authorization_code"
-                    ? "enrollment_started"
-                    : "refresh_started",
-            },
-            now()
-          );
-          return fetchTokenReply(tokenEndpoint(url), form);
+            throw new RelayAccessError("refresh_not_sent");
+          if (options.isOnline?.() === false)
+            throw new RelayAccessError("offline");
+          report({ phase }, now());
+          try {
+            return await fetchTokenReply(tokenEndpoint(url), form);
+          } catch (error) {
+            const reason = refreshNotSent(error, renewalFailureReason(error));
+            if (reason) throw new RelayAccessError(reason);
+            throw error;
+          }
         },
         mode
       );
@@ -542,12 +541,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     report({ phase: "exchange_succeeded" }, now());
     await persistRecovery(
       url,
-      {
-        version: 1,
-        kind: "ready",
-        refreshToken: token.refresh_token,
-        recoverySecret: exchange.recoverySecret,
-      },
+      loginGrantSuccessor(token, exchange.recoverySecret),
       report
     );
     if (!owned()) return null;
@@ -597,8 +591,6 @@ export function createElectronManagedRelayAuth(options: Options) {
       report({ phase: "credential_unavailable", state: "missing" }, now());
       return null;
     }
-    if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
-    if (options.isOnline?.() === false) throw new RelayAccessError("offline");
     if (exchange)
       return finishRecovery(
         url,
@@ -609,6 +601,8 @@ export function createElectronManagedRelayAuth(options: Options) {
         signal
       );
     if (!credential) return null;
+    if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
+    if (options.isOnline?.() === false) throw new RelayAccessError("offline");
     const supported = await detectRecovery(url, credential.memoryOnly === true);
     if (!ownsCredential()) return null;
     if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
@@ -898,7 +892,12 @@ export function createElectronManagedRelayAuth(options: Options) {
               error instanceof RelayAccessError &&
               !error.requiresLogin
             )
-              throw new RelayAccessError("refresh_outcome_pending");
+              throw new RelayAccessError(
+                error.requestWasNotSent
+                  ? error.code
+                  : "refresh_outcome_pending",
+                true
+              );
             throw error;
           }
           return;

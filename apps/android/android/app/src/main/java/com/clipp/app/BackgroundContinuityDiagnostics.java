@@ -27,11 +27,14 @@ final class BackgroundContinuityDiagnostics {
     private static final int LIMITED_FAILURE_THRESHOLD = 3;
     private static final String PREFERENCES = "clipp_background_continuity_diagnostics";
     private static final String EVENTS = "events";
+    private static final String REPORT_EVENTS = "reportEvents";
     private static final int MAX_EVENT_BYTES = 128 * 1024;
+    // Both rings and their metadata share the native 256 KiB allocation.
+    private static final int MAX_REPORT_EVENT_BYTES = 126 * 1024;
     private static final long MAX_EVENT_AGE = 7L * 24 * 60 * 60 * 1_000;
-    private static final String AGED_OUT = "troubleshootingAgedOut";
-    private static final String ROTATED = "troubleshootingRotated";
-    private static final String DROPPED = "troubleshootingDropped";
+    private static final String AGED_OUT = "reportAgedOut";
+    private static final String ROTATED = "reportRotated";
+    private static final String DROPPED = "reportDropped";
     private static final String REPORT_ELIGIBLE = "reportEligible";
     private static final String VERSION = "version";
     private static final Set<String> EVENT_NAMES = new HashSet<>(Arrays.asList(
@@ -225,7 +228,7 @@ final class BackgroundContinuityDiagnostics {
             JSONObject status = statusJson();
             put(exported, "observedBackgroundFailureCount", status.optInt("observedBackgroundFailureCount"));
             put(exported, "supportState", status.optString("supportState"));
-            JSONArray legacyEvents = retainedEvents(null);
+            JSONArray legacyEvents = retainedEvents(EVENTS, null);
             for (int index = 0; index < legacyEvents.length(); index += 1) {
                 JSONObject row = legacyEvents.optJSONObject(index);
                 row.remove(REPORT_ELIGIBLE);
@@ -238,15 +241,8 @@ final class BackgroundContinuityDiagnostics {
 
     JSONObject troubleshootingSnapshot() {
         synchronized (LOCK) {
-            JSONArray retained = retainedEvents(null);
+            JSONArray entries = retainedEvents(REPORT_EVENTS, null);
             if (storageUnconfirmed) throw new IllegalStateException("diagnostics_unavailable");
-            JSONArray entries = new JSONArray();
-            for (int index = 0; index < retained.length(); index += 1) {
-                JSONObject row = retained.optJSONObject(index);
-                if (!row.optBoolean(REPORT_ELIGIBLE, true)) continue;
-                row.remove(REPORT_ELIGIBLE);
-                entries.put(row);
-            }
             JSONObject snapshot = new JSONObject();
             put(snapshot, "entries", entries);
             put(snapshot, "agedOut", preferences.getLong(AGED_OUT, 0));
@@ -313,11 +309,20 @@ final class BackgroundContinuityDiagnostics {
 
     private void appendLocked(JSONObject event) {
         try {
-            put(event, REPORT_ELIGIBLE, includeInTroubleshooting(event));
-            put(event, VERSION, TroubleshootingLogsPlugin.packageVersion(context));
-            retainedEvents(event);
+            if (includeInTroubleshooting(event)) {
+                JSONObject reportEvent = validatedEvent(event);
+                put(reportEvent, VERSION, TroubleshootingLogsPlugin.packageVersion(context));
+                retainedEvents(REPORT_EVENTS, reportEvent);
+            } else if (!preferences.contains(REPORT_EVENTS) || storageUnconfirmed) {
+                retainedEvents(REPORT_EVENTS, null);
+            }
         } catch (RuntimeException ignored) {
             storageUnconfirmed = true;
+        }
+        try {
+            retainedEvents(EVENTS, event);
+        } catch (RuntimeException ignored) {
+            // This local recorder remains best effort and independent of report storage.
         }
     }
 
@@ -334,34 +339,44 @@ final class BackgroundContinuityDiagnostics {
         return "\"debug\"".equals(selected) || !debug;
     }
 
-    private JSONArray retainedEvents(JSONObject next) {
+    private JSONArray retainedEvents(String key, JSONObject next) {
+        boolean report = key.equals(REPORT_EVENTS);
+        boolean migrate = report && !preferences.contains(REPORT_EVENTS);
         long now = System.currentTimeMillis();
         long agedOut = preferences.getLong(AGED_OUT, 0);
         long rotated = preferences.getLong(ROTATED, 0);
         long dropped = preferences.getLong(DROPPED, 0);
-        String raw = preferences.getString(EVENTS, "[]");
+        String raw = preferences.getString(migrate ? EVENTS : key, "[]");
         JSONArray current;
         try {
             if (raw.length() > 2 * MAX_EVENT_BYTES) throw new JSONException("diagnostic_record_too_large");
             current = new JSONArray(raw);
         } catch (JSONException ignored) {
             current = new JSONArray();
-            dropped++;
+            if (!migrate) dropped++;
         }
         ArrayList<JSONObject> events = new ArrayList<>();
         for (int index = 0; index < current.length(); index += 1) {
             JSONObject event = validatedEvent(current.optJSONObject(index));
-            if (event == null) dropped++;
-            else if (event.optLong("timestamp") <= now - MAX_EVENT_AGE) agedOut++;
+            if (event == null) {
+                if (!migrate) dropped++;
+                continue;
+            }
+            if (report) {
+                if (migrate && !event.optBoolean(REPORT_ELIGIBLE, true)) continue;
+                event.remove(REPORT_ELIGIBLE);
+            }
+            if (event.optLong("timestamp") <= now - MAX_EVENT_AGE) agedOut++;
             else events.add(event);
         }
         if (next != null) events.add(next);
         events.sort(Comparator.comparingLong(event -> event.optLong("timestamp")));
+        int limit = report ? MAX_REPORT_EVENT_BYTES : MAX_EVENT_BYTES;
         int bytes = 2;
         int first = events.size();
         while (first > 0 && events.size() - first < MAX_EVENTS) {
             int rowSize = events.get(first - 1).toString().getBytes(StandardCharsets.UTF_8).length;
-            if (bytes + rowSize + 1 > MAX_EVENT_BYTES) break;
+            if (bytes + rowSize + 1 > limit) break;
             first--;
             bytes += rowSize + 1;
         }
@@ -369,13 +384,15 @@ final class BackgroundContinuityDiagnostics {
         JSONArray bounded = new JSONArray();
         for (int index = first; index < events.size(); index++) bounded.put(events.get(index));
         String encoded = bounded.toString();
-        if (next != null || !encoded.equals(raw) || storageUnconfirmed) {
-            storageUnconfirmed = !preferences.edit()
-                .putString(EVENTS, encoded)
-                .putLong(AGED_OUT, agedOut)
-                .putLong(ROTATED, rotated)
-                .putLong(DROPPED, dropped)
-                .commit();
+        if (next != null || migrate || !encoded.equals(raw) || (report && storageUnconfirmed)) {
+            SharedPreferences.Editor write = preferences.edit().putString(key, encoded);
+            if (report) {
+                write.putLong(AGED_OUT, agedOut)
+                    .putLong(ROTATED, rotated)
+                    .putLong(DROPPED, dropped);
+            }
+            boolean committed = write.commit();
+            if (report) storageUnconfirmed = !committed;
         }
         return bounded;
     }

@@ -565,10 +565,14 @@ export type RelaySignInIncidents = ReturnType<
   typeof createRelaySignInIncidents
 >;
 
-export async function withRelaySignInIncidents(
+export async function composeRelaySignInReport(
   report: string,
   incidents?: RelaySignInIncidents
-): Promise<string> {
-  if (!incidents) return report;
-  return report + "\n" + (await incidents.exportSection()) + "\n";
+): Promise<{ text: string; incidentRelayCount: number }> {
+  if (!incidents) return { text: report, incidentRelayCount: 0 };
+  const section = await incidents.exportSectionWithCount();
+  return {
+    text: report + "\n" + section.text + "\n",
+    incidentRelayCount: section.incidentRelayCount,
+  };
 }

@@ -26,7 +26,12 @@ export type LoginGrantRecoveryState =
   | { version: 1; kind: "pending"; exchange: PendingLoginGrantExchange };
 
 export type LoginGrantTokenReply = { status: number; body: unknown };
-type SubmitForm = (form: URLSearchParams) => Promise<LoginGrantTokenReply>;
+type ExchangePhase =
+  "enrollment_started" | "refresh_started" | "recovery_started";
+type SubmitForm = (
+  form: URLSearchParams,
+  phase: ExchangePhase
+) => Promise<LoginGrantTokenReply>;
 
 function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -188,6 +193,18 @@ async function recoveryForm(
   });
 }
 
+export function loginGrantSuccessor(
+  token: ManagedRelayTokenResponse,
+  recoverySecret: string
+): Extract<LoginGrantRecoveryState, { kind: "ready" }> {
+  return {
+    version: 1,
+    kind: "ready",
+    refreshToken: token.refresh_token,
+    recoverySecret,
+  };
+}
+
 /** The owner must persist the exchange before executing and the successor before using it. */
 export async function executeLoginGrantExchange(
   clientId: LoginGrantClient,
@@ -196,9 +213,17 @@ export async function executeLoginGrantExchange(
   mode: "initial" | "recover"
 ): Promise<ManagedRelayTokenResponse> {
   let reply: LoginGrantTokenReply;
-  const recover = async () => post(await recoveryForm(clientId, exchange));
+  let firstSubmissionOutstanding = mode === "initial";
+  const recover = async () =>
+    post(await recoveryForm(clientId, exchange), "recovery_started");
   const submit = async () => {
-    const original = await post(originalForm(clientId, exchange));
+    const original = await post(
+      originalForm(clientId, exchange),
+      exchange.source.kind === "authorization_code"
+        ? "enrollment_started"
+        : "refresh_started"
+    );
+    firstSubmissionOutstanding = false;
     return original.status === 409 &&
       record(original.body)?.error === "recovery_required"
       ? recover()
@@ -215,7 +240,13 @@ export async function executeLoginGrantExchange(
     } else {
       reply = await submit();
     }
-  } catch {
+  } catch (error) {
+    if (
+      firstSubmissionOutstanding &&
+      error instanceof RelayAccessError &&
+      error.requestWasNotSent
+    )
+      throw error;
     throw new RelayAccessError("refresh_outcome_pending");
   }
   if (reply.status === 401) throw new RelayAccessError("relay_refused_refresh");

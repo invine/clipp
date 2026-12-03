@@ -1,5 +1,8 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import { createRelaySignInIncidents } from "@core/network/relaySignInIncidents";
+import {
+  composeRelaySignInReport,
+  createRelaySignInIncidents,
+} from "@core/network/relaySignInIncidents";
 import * as log from "@core/logger";
 import {
   createTroubleshootingLogForwarder,
@@ -173,11 +176,9 @@ export function createAndroidTroubleshootingLogs(
           ],
           nativeSource ? [nativeSource] : []
         );
-        const section = await incidents?.exportSectionWithCount();
-        await bridge.shareTextReport({
-          text: section ? report + "\n" + section.text + "\n" : report,
-          incidentRelayCount: section?.incidentRelayCount ?? 0,
-        });
+        await bridge.shareTextReport(
+          await composeRelaySignInReport(report, incidents)
+        );
         return "shared";
       } catch {
         return "unavailable";

@@ -812,7 +812,7 @@ export class ManagedRelayController {
       });
       if (
         !(error instanceof RelayAccessError) ||
-        error.code !== "refresh_outcome_pending"
+        !error.canResumeLoginGrantExchange
       )
         throw error;
       if (entry.connection)

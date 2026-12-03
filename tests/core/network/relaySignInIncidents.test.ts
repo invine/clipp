@@ -1,7 +1,7 @@
 import { createTroubleshootingLogStore } from "../../../packages/core/runtime/troubleshootingLogs";
 import {
   createRelaySignInIncidents,
-  withRelaySignInIncidents,
+  composeRelaySignInReport,
 } from "../../../packages/core/network/relaySignInIncidents";
 
 test("exports the first sign-in cause and later authenticated outcome after reopening the store", async () => {
@@ -208,7 +208,7 @@ test("keeps a sign-in incident after the general log ages out", async () => {
   ]);
   await Promise.all([general.flush(), incidents.flush()]);
   now += 8 * 24 * 60 * 60 * 1000;
-  const report = await withRelaySignInIncidents(
+  const { text: report } = await composeRelaySignInReport(
     await general.exportReport(),
     incidents
   );

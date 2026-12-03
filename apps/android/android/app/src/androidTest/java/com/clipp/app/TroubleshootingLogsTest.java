@@ -146,6 +146,38 @@ public final class TroubleshootingLogsTest {
     }
 
     @Test
+    public void excludedNativeRowsNeitherRotateReportEvidenceNorChangeReportCounters() throws Exception {
+        Context context = isolatedContext();
+        SharedPreferences settings = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        String previous = settings.getString(LEVEL_KEY, null);
+        BackgroundContinuityDiagnostics writer = new BackgroundContinuityDiagnostics(context);
+        writer.clearForTesting();
+        try {
+            settings.edit().putString(LEVEL_KEY, "\"warn\"").commit();
+            writer.recordHeartbeatTransition(BackgroundContinuityDiagnostics.HeartbeatTransition.EXPIRED);
+            for (int i = 0; i <= BackgroundContinuityDiagnostics.MAX_EVENTS; i++) {
+                writer.recordPendingActionCount(i);
+            }
+
+            JSONObject report = new BackgroundContinuityDiagnostics(context).troubleshootingSnapshot();
+            assertEquals(1, report.getJSONArray("entries").length());
+            assertEquals("expired", report.getJSONArray("entries").getJSONObject(0).getString("value"));
+            assertEquals(0, report.getLong("rotated"));
+            assertEquals(0, report.getLong("agedOut"));
+            assertEquals(0, report.getLong("dropped"));
+            JSONArray continuity = new JSONObject(writer.exportJson()).getJSONArray("events");
+            assertEquals(BackgroundContinuityDiagnostics.MAX_EVENTS, continuity.length());
+            assertEquals("pending_action_count", continuity.getJSONObject(0).getString("event"));
+        } finally {
+            writer.clearForTesting();
+            SharedPreferences.Editor restore = settings.edit();
+            if (previous == null) restore.remove(LEVEL_KEY);
+            else restore.putString(LEVEL_KEY, previous);
+            restore.commit();
+        }
+    }
+
+    @Test
     public void captureLevelAppliesAtRecordingAndPreservesEarlierNativeEvents() throws Exception {
         Context context = isolatedContext();
         SharedPreferences settings = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);

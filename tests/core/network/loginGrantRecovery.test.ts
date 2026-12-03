@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { executeLoginGrantExchange } from "../../../packages/core/network/loginGrantRecovery";
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 
 const existingGrant = {
   exchangeId: Buffer.alloc(32, 1).toString("base64url"),
@@ -102,3 +103,25 @@ test("reports authoritative refusal without presenting the predecessor", async (
   });
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+test.each(["offline", "refresh_not_sent", "dns_lookup_failed"] as const)(
+  "preserves a proven %s error only before the first submission",
+  async (code) => {
+    const error = new RelayAccessError(code);
+    const post = jest.fn().mockRejectedValue(error);
+    await expect(
+      executeLoginGrantExchange("android", existingGrant, post, "initial")
+    ).rejects.toBe(error);
+    await expect(
+      executeLoginGrantExchange("extension", existingGrant, post, "recover")
+    ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+
+    post.mockResolvedValueOnce({
+      status: 409,
+      body: { error: "recovery_required" },
+    });
+    await expect(
+      executeLoginGrantExchange("extension", existingGrant, post, "initial")
+    ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+  }
+);

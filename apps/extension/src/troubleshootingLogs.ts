@@ -1,7 +1,7 @@
 /// <reference types="chrome" />
 import {
   createRelaySignInIncidents,
-  withRelaySignInIncidents,
+  composeRelaySignInReport,
 } from "../../../packages/core/network/relaySignInIncidents";
 import * as log from "../../../packages/core/logger";
 import {
@@ -206,10 +206,12 @@ export function startChromeTroubleshootingLogs(
           ];
           return {
             ok: true,
-            report: await withRelaySignInIncidents(
-              await store.exportReport(unavailable),
-              incidents
-            ),
+            report: (
+              await composeRelaySignInReport(
+                await store.exportReport(unavailable),
+                incidents
+              )
+            ).text,
           };
         }
         return { ok: false };
