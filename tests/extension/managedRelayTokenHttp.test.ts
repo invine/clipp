@@ -1,4 +1,7 @@
-import { postManagedRelayToken } from "../../apps/extension/src/managedRelayTokenHttp";
+import {
+  postManagedRelayToken,
+  requestManagedRelayToken,
+} from "../../apps/extension/src/managedRelayTokenHttp";
 
 describe("Chrome relay token exchange", () => {
   it("accepts a bounded token response", async () => {
@@ -61,4 +64,33 @@ describe("Chrome relay token exchange", () => {
       )
     ).rejects.toThrow(/too_large/);
   });
+});
+
+it("uses a credential-free capability request and preserves a typed recovery reply", async () => {
+  const url = "https://relay.example/oauth/token";
+  const send = jest.fn(async (_url, init) =>
+    init?.method === "GET"
+      ? new Response('{"login_grant_recovery":1}')
+      : new Response('{"error":"exchange_not_found"}', { status: 404 })
+  );
+  await expect(
+    requestManagedRelayToken(url, undefined, { fetch: send })
+  ).resolves.toEqual({ status: 200, body: { login_grant_recovery: 1 } });
+  await expect(
+    requestManagedRelayToken(
+      url,
+      new URLSearchParams({
+        grant_type: "clipp_recover_login_grant",
+      }),
+      { fetch: send }
+    )
+  ).resolves.toEqual({ status: 404, body: { error: "exchange_not_found" } });
+  expect(send.mock.calls[0][1]).toMatchObject({
+    method: "GET",
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+  });
+  expect(send.mock.calls[0][1]?.body).toBeUndefined();
+  expect(send.mock.calls[0][1]?.headers).toBeUndefined();
 });

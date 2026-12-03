@@ -1346,6 +1346,7 @@ chrome.runtime.onMessage.addListener(
           msg.type === "managedRelayAccount" ||
           msg.type === "managedRelayRetry"
         ) {
+          let loginPending = false;
           const result = await performRelayAction(
             msg.type === "managedRelayAccount"
               ? "portal-opened"
@@ -1361,9 +1362,18 @@ chrome.runtime.onMessage.addListener(
                 if (msg.type === "managedRelayLogin") {
                   if (config.kind !== "managed")
                     throw new Error("relay_login_not_supported");
-                  await managedCredentials.interactiveLogin(
-                    config.discoveryUrl
-                  );
+                  try {
+                    await managedCredentials.interactiveLogin(
+                      config.discoveryUrl
+                    );
+                  } catch (error) {
+                    if (
+                      !(error instanceof RelayAccessError) ||
+                      error.code !== "refresh_outcome_pending"
+                    )
+                      throw error;
+                    loginPending = true;
+                  }
                 }
                 // The configuration may have been removed while the auth browser was open.
                 if (
@@ -1388,7 +1398,13 @@ chrome.runtime.onMessage.addListener(
               await sharedRuntime.publishState();
             }
           );
-          return { ok: true, result };
+          return {
+            ok: true,
+            result:
+              loginPending && result.status === "authenticated"
+                ? { ...result, status: "retry-requested" }
+                : result,
+          };
         }
         throw new Error("unknown_relay_action");
       })()

@@ -2,22 +2,58 @@ import {
   RelayAccessError,
   relayNetworkOffline,
   relayRefreshWasRefused,
+  type ManagedRelayTokenResponse,
 } from "../../../packages/core/network/managedRelayTokens";
+import type { LoginGrantTokenReply } from "../../../packages/core/network/loginGrantRecovery";
 
-type TokenResponse = {
-  access_token: string;
-  refresh_token: string;
-  token_type: string;
-  expires_in: number;
-};
+type RequestOptions = { fetch?: typeof fetch; timeoutMs?: number };
 
 const MAX_TOKEN_RESPONSE_BYTES = 16_384;
 
 export async function postManagedRelayToken(
   url: string,
   form: URLSearchParams,
-  options: { fetch?: typeof fetch; timeoutMs?: number } = {}
-): Promise<TokenResponse> {
+  options: RequestOptions = {}
+): Promise<ManagedRelayTokenResponse> {
+  const result = await tokenReply(url, form, options, (response) => {
+    if (
+      form.get("grant_type") === "refresh_token" &&
+      relayRefreshWasRefused(response.status)
+    )
+      throw new RelayAccessError("relay_refused_refresh");
+    if (!response.ok)
+      throw new Error(
+        response.status === 400 || response.status === 401
+          ? "relay_login_needed"
+          : "relay_token_unavailable"
+      );
+    return true;
+  });
+  return result.body as ManagedRelayTokenResponse;
+}
+
+export function requestManagedRelayToken(
+  url: string,
+  form?: URLSearchParams,
+  options: RequestOptions = {}
+): Promise<LoginGrantTokenReply> {
+  return tokenReply(
+    url,
+    form,
+    options,
+    (response) =>
+      response.status === 200 ||
+      (form !== undefined &&
+        (response.status === 404 || response.status === 409))
+  );
+}
+
+async function tokenReply(
+  url: string,
+  form: URLSearchParams | undefined,
+  options: RequestOptions,
+  readBody: (response: Response) => boolean
+): Promise<LoginGrantTokenReply> {
   if (relayNetworkOffline()) throw new RelayAccessError("offline");
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 10_000;
@@ -30,25 +66,20 @@ export async function postManagedRelayToken(
   });
   const request = (async () => {
     const response = await (options.fetch ?? fetch)(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString(),
+      ...(form
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: form.toString(),
+          }
+        : { method: "GET" }),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
       signal: controller.signal,
     });
-    if (
-      form.get("grant_type") === "refresh_token" &&
-      relayRefreshWasRefused(response.status)
-    )
-      throw new RelayAccessError("relay_refused_refresh");
-    if (!response.ok)
-      throw new Error(
-        response.status === 400 || response.status === 401
-          ? "relay_login_needed"
-          : "relay_token_unavailable"
-      );
+    if (!readBody(response))
+      return { status: response.status, body: undefined };
     const contentLength = Number(response.headers.get("Content-Length"));
     if (contentLength > MAX_TOKEN_RESPONSE_BYTES)
       throw new Error("relay_token_response_too_large");
@@ -79,9 +110,19 @@ export async function postManagedRelayToken(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-    ) as TokenResponse;
+    try {
+      return {
+        status: response.status,
+        body: JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+        ),
+      };
+    } catch (error) {
+      // An older endpoint can respond to the capability probe with an unrelated page.
+      // Only a parsed positive capability selects the recovery protocol.
+      if (!form) return { status: response.status, body: undefined };
+      throw error;
+    }
   })();
   try {
     return await Promise.race([request, deadline]);
