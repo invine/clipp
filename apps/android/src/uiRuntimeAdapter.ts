@@ -322,6 +322,7 @@ export function createAndroidUiRuntimeAdapter(
       await settings.save(patch);
     },
     onRefreshAppearanceSettings: () => settings.refresh(),
+    onExportTroubleshootingLogs: client.troubleshootingLogs?.exportReport,
     onSetAutoSync: (enabled) => client.setAutoSync(enabled),
     onRetryAutoSync: () => client.refreshAutoSync(),
     backgroundContinuity: state.backgroundContinuity,
