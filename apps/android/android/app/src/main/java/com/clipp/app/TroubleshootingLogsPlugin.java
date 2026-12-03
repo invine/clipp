@@ -15,6 +15,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -22,13 +24,21 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "TroubleshootingLogs")
 public final class TroubleshootingLogsPlugin extends Plugin {
     // Reserve 256 KiB of the installation budget for the native continuity ring.
     private static final int WEBVIEW_BYTES = (5 * 1024 - 256) * 1024;
-    private static final int INCIDENT_BYTES = 2 * 1024 * 1024;
-    private static final int REPORT_BYTES = 8 * 1024 * 1024;
+    // Three incident windows plus the lead buffer contain at most 156 bounded rows
+    // per relay. 48 KiB covers their worst-case JSON and formatted report sizes.
+    private static final int INCIDENT_RELAY_BYTES = 48 * 1024;
+    private static final int GENERAL_REPORT_BYTES = 8 * 1024 * 1024;
+    private static final Pattern LOCAL_REFERENCE = Pattern.compile(
+        "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}");
+    private static final Pattern LOCATOR = Pattern.compile("[a-f0-9]{64}");
     private static final long SHARE_LIFETIME_MS = 15 * 60 * 1_000;
     private static final Object LOCK = new Object();
     private static volatile String version;
@@ -70,55 +80,105 @@ public final class TroubleshootingLogsPlugin extends Plugin {
 
     @PluginMethod
     public void readIncidents(PluginCall call) {
-        readLog(call, localLog("troubleshooting-incidents-v1.json"), INCIDENT_BYTES);
+        try {
+            respondWithSnapshot(call, readIncidentSnapshot(localLog("troubleshooting-incidents-v1.json")));
+        } catch (IOException | RuntimeException error) {
+            call.reject("diagnostic_storage_unavailable");
+        }
     }
 
     @PluginMethod
     public void writeIncidents(PluginCall call) {
-        writeLog(call, localLog("troubleshooting-incidents-v1.json"), INCIDENT_BYTES);
+        try {
+            writeIncidentSnapshot(localLog("troubleshooting-incidents-v1.json"), call.getString("value"));
+            call.resolve();
+        } catch (IOException | RuntimeException error) {
+            call.reject("diagnostic_storage_unavailable");
+        }
+    }
+
+    static String readIncidentSnapshot(AtomicFile log) throws IOException {
+        // The private version-1 file contains individually bounded relay records.
+        // Its aggregate size grows with the number retained, including after restart.
+        return readSnapshot(log, Long.MAX_VALUE);
+    }
+
+    static void writeIncidentSnapshot(AtomicFile log, String snapshot) throws IOException {
+        if (snapshot == null) throw new IOException("invalid_incident_snapshot");
+        try {
+            JSONObject root = new JSONObject(snapshot);
+            if (root.length() != 2 || !LOCAL_REFERENCE.matcher(root.getString("salt")).matches())
+                throw new IOException("invalid_incident_snapshot");
+            JSONArray relays = root.getJSONArray("relays");
+            Set<String> locators = new HashSet<>();
+            for (int i = 0; i < relays.length(); i++) {
+                JSONObject relay = relays.getJSONObject(i);
+                String locator = relay.getString("locator");
+                if (!LOCATOR.matcher(locator).matches() || !locators.add(locator)
+                    || !LOCAL_REFERENCE.matcher(relay.getString("reference")).matches())
+                    throw new IOException("invalid_incident_relay");
+                if (relay.toString().getBytes(StandardCharsets.UTF_8).length > INCIDENT_RELAY_BYTES)
+                    throw new IOException("incident_relay_too_large");
+            }
+            byte[] bytes = snapshot.getBytes(StandardCharsets.UTF_8);
+            long allowance = 128L + (INCIDENT_RELAY_BYTES + 1L) * relays.length();
+            if (bytes.length > allowance) throw new IOException("invalid_incident_snapshot");
+            writeSnapshot(log, bytes);
+        } catch (JSONException error) {
+            throw new IOException("invalid_incident_snapshot", error);
+        }
     }
 
     @PluginMethod
     public void readWebViewLog(PluginCall call) {
-        readLog(call, localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES);
+        try {
+            respondWithSnapshot(call, readSnapshot(localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES));
+        } catch (IOException | RuntimeException error) {
+            call.reject("diagnostic_storage_unavailable");
+        }
     }
 
-    private void readLog(PluginCall call, AtomicFile log, int maxBytes) {
+    private static void respondWithSnapshot(PluginCall call, String value) {
+        JSObject result = new JSObject();
+        result.put("value", value == null ? JSONObject.NULL : value);
+        call.resolve(result);
+    }
+
+    private static String readSnapshot(AtomicFile log, long maxBytes) throws IOException {
         synchronized (LOCK) {
+            if (log.getBaseFile().length() > maxBytes) throw new IOException("diagnostic_record_too_large");
             try {
-                if (log.getBaseFile().length() > maxBytes) throw new IOException("diagnostic_record_too_large");
-                JSObject result = new JSObject();
-                try {
-                    byte[] bytes = log.readFully();
-                    if (bytes.length > maxBytes) throw new IOException("diagnostic_record_too_large");
-                    result.put("value", new String(bytes, StandardCharsets.UTF_8));
-                } catch (FileNotFoundException missing) {
-                    if (log.getBaseFile().exists()) throw missing;
-                    result.put("value", JSONObject.NULL);
-                }
-                call.resolve(result);
-            } catch (IOException | RuntimeException error) {
-                call.reject("diagnostic_storage_unavailable");
+                byte[] bytes = log.readFully();
+                if (bytes.length > maxBytes) throw new IOException("diagnostic_record_too_large");
+                return new String(bytes, StandardCharsets.UTF_8);
+            } catch (FileNotFoundException missing) {
+                if (log.getBaseFile().exists()) throw missing;
+                return null;
             }
         }
     }
 
     @PluginMethod
     public void writeWebViewLog(PluginCall call) {
-        writeLog(call, localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES);
-    }
-
-    private void writeLog(PluginCall call, AtomicFile log, int maxBytes) {
         String value = call.getString("value");
-        if (value == null || value.length() > maxBytes) {
+        if (value == null || value.length() > WEBVIEW_BYTES) {
             call.reject("invalid_diagnostic_record");
             return;
         }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > maxBytes) {
+        if (bytes.length > WEBVIEW_BYTES) {
             call.reject("invalid_diagnostic_record");
             return;
         }
+        try {
+            writeSnapshot(localLog("troubleshooting-webview-v1.json"), bytes);
+            call.resolve();
+        } catch (IOException | RuntimeException error) {
+            call.reject("diagnostic_storage_unavailable");
+        }
+    }
+
+    private static void writeSnapshot(AtomicFile log, byte[] bytes) throws IOException {
         synchronized (LOCK) {
             FileOutputStream stream = null;
             try {
@@ -126,10 +186,9 @@ public final class TroubleshootingLogsPlugin extends Plugin {
                 stream.write(bytes);
                 stream.getFD().sync();
                 log.finishWrite(stream);
-                call.resolve();
             } catch (IOException | RuntimeException error) {
                 log.failWrite(stream);
-                call.reject("diagnostic_storage_unavailable");
+                throw error;
             }
         }
     }
@@ -151,12 +210,12 @@ public final class TroubleshootingLogsPlugin extends Plugin {
             return;
         }
         String text = call.getString("text");
-        if (text == null || text.isEmpty() || text.length() > REPORT_BYTES) {
+        if (text == null || text.isEmpty()) {
             call.reject("invalid_diagnostic_report");
             return;
         }
         try {
-            Uri uri = writeShare(getContext(), text);
+            Uri uri = writeShare(getContext(), text, call.getInt("incidentRelayCount", 0));
             Intent chooser = Intent.createChooser(reportShareIntent(uri), "Share Clipp troubleshooting logs");
             getActivity().startActivity(chooser);
             call.resolve();
@@ -174,9 +233,12 @@ public final class TroubleshootingLogsPlugin extends Plugin {
         return share;
     }
 
-    static Uri writeShare(Context context, String text) throws IOException {
+    static Uri writeShare(Context context, String text, int incidentRelayCount) throws IOException {
+        long allowance = GENERAL_REPORT_BYTES + (long) INCIDENT_RELAY_BYTES * incidentRelayCount;
+        if (incidentRelayCount < 0 || text.isEmpty() || text.length() > allowance)
+            throw new IOException("diagnostic_report_too_large");
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length == 0 || bytes.length > REPORT_BYTES) throw new IOException("diagnostic_report_too_large");
+        if (bytes.length > allowance) throw new IOException("diagnostic_report_too_large");
         synchronized (LOCK) {
             pruneShares(context, Long.MAX_VALUE);
             File directory = shareDirectory(context);

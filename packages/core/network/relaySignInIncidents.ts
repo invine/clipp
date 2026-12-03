@@ -454,6 +454,54 @@ export function createRelaySignInIncidents(
     }));
   }
 
+  async function exportSectionWithCount() {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const collected = await Promise.race([
+      flush().then(async () => {
+        if (changed && !unavailable) await flush();
+        return true;
+      }),
+      new Promise<false>((resolve) => {
+        deadline = setTimeout(() => resolve(false), IO_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(deadline));
+    const lines = [
+      "Relay sign-in incidents (latest three per relay, up to 30 days)",
+    ];
+    if (!collected || unavailable)
+      lines.push("Incident storage unavailable or incomplete.");
+    const cutoff = now() - MAX_AGE_MS;
+    let incidentRelayCount = 0;
+    for (const scope of scopes.values()) {
+      if (!scope.history) continue;
+      const incidents = scope.history.incidents.filter(
+        (incident) => incident.onset > cutoff
+      );
+      if (!incidents.length) continue;
+      incidentRelayCount++;
+      for (const incident of incidents) {
+        lines.push(
+          "Relay " +
+            scope.history.reference +
+            (incident.resolution
+              ? " — recovered"
+              : " — awaiting sign-in or recovery")
+        );
+        lines.push(...incident.lead.map(format), format(incident.prompt));
+        const later = [
+          ...incident.later,
+          ...(incident.rendered ? [incident.rendered] : []),
+          ...(incident.resolution ? [incident.resolution] : []),
+        ];
+        lines.push(
+          ...later.sort((left, right) => left.at - right.at).map(format)
+        );
+      }
+    }
+    if (lines.length === 1) lines.push("No retained sign-in incidents.");
+    return { text: lines.join("\n"), incidentRelayCount };
+  }
+
   return {
     flush,
     setConfigurations(configurations: readonly RelayConfiguration[]) {
@@ -508,48 +556,8 @@ export function createRelaySignInIncidents(
         void flush();
       else schedule();
     },
-    async exportSection() {
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      const collected = await Promise.race([
-        flush().then(async () => {
-          if (changed && !unavailable) await flush();
-          return true;
-        }),
-        new Promise<false>((resolve) => {
-          deadline = setTimeout(() => resolve(false), IO_WAIT_MS);
-        }),
-      ]).finally(() => clearTimeout(deadline));
-      const lines = [
-        "Relay sign-in incidents (latest three per relay, up to 30 days)",
-      ];
-      if (!collected || unavailable)
-        lines.push("Incident storage unavailable or incomplete.");
-      const cutoff = now() - MAX_AGE_MS;
-      for (const scope of scopes.values()) {
-        if (!scope.history) continue;
-        for (const incident of scope.history.incidents) {
-          if (incident.onset <= cutoff) continue;
-          lines.push(
-            "Relay " +
-              scope.history.reference +
-              (incident.resolution
-                ? " — recovered"
-                : " — awaiting sign-in or recovery")
-          );
-          lines.push(...incident.lead.map(format), format(incident.prompt));
-          const later = [
-            ...incident.later,
-            ...(incident.rendered ? [incident.rendered] : []),
-            ...(incident.resolution ? [incident.resolution] : []),
-          ];
-          lines.push(
-            ...later.sort((left, right) => left.at - right.at).map(format)
-          );
-        }
-      }
-      if (lines.length === 1) lines.push("No retained sign-in incidents.");
-      return lines.join("\n");
-    },
+    exportSection: async () => (await exportSectionWithCount()).text,
+    exportSectionWithCount,
   };
 }
 

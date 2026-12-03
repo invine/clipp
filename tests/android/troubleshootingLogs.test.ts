@@ -159,3 +159,38 @@ test("shares incident evidence in the same Settings report after process recreat
     /private-config|private-relay|Private relay/
   );
 });
+
+test("allows extra native report capacity only for relay scopes rendered in the incident section", async () => {
+  const shared = jest.fn(
+    async (_value: { text: string; incidentRelayCount?: number }) => undefined
+  );
+  const app = fixture();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readIncidents: async () => ({ value: null }),
+      writeIncidents: async () => undefined,
+      shareTextReport: shared,
+    },
+    () => now
+  );
+  const relays = Array.from({ length: 150 }, (_, index) => ({
+    key: String(index),
+    kind: "managed" as const,
+    discoveryUrl: `https://synthetic-${index}.invalid/v1/relay`,
+    name: "Synthetic",
+  }));
+  logs.incidents?.setConfigurations(relays);
+  await logs.incidents?.flush();
+  for (const { discoveryUrl } of relays.slice(0, 100)) {
+    logs.incidents?.record(discoveryUrl, undefined, {
+      phase: "sign_in_required",
+      reason: "relay_refused_refresh",
+    });
+  }
+  expect(await logs.exportReport()).toBe("shared");
+  expect(shared).toHaveBeenCalledWith({
+    text: expect.stringContaining("Sign-in required: Relay refused refresh"),
+    incidentRelayCount: 100,
+  });
+});

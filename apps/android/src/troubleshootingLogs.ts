@@ -1,8 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import {
-  createRelaySignInIncidents,
-  withRelaySignInIncidents,
-} from "@core/network/relaySignInIncidents";
+import { createRelaySignInIncidents } from "@core/network/relaySignInIncidents";
 import * as log from "@core/logger";
 import {
   createTroubleshootingLogForwarder,
@@ -30,7 +27,10 @@ type AndroidTroubleshootingNative = {
   readContinuityLog(): Promise<NativeContinuityLog>;
   readIncidents?(): Promise<{ value: string | null }>;
   writeIncidents?(options: { value: string }): Promise<void>;
-  shareTextReport(options: { text: string }): Promise<void>;
+  shareTextReport(options: {
+    text: string;
+    incidentRelayCount?: number;
+  }): Promise<void>;
 };
 
 const native = registerPlugin<AndroidTroubleshootingNative>(
@@ -173,8 +173,10 @@ export function createAndroidTroubleshootingLogs(
           ],
           nativeSource ? [nativeSource] : []
         );
+        const section = await incidents?.exportSectionWithCount();
         await bridge.shareTextReport({
-          text: await withRelaySignInIncidents(report, incidents),
+          text: section ? report + "\n" + section.text + "\n" : report,
+          incidentRelayCount: section?.incidentRelayCount ?? 0,
         });
         return "shared";
       } catch {
