@@ -3,7 +3,7 @@ import type { TroubleshootingExportResult } from "../../core/runtime/troubleshoo
 
 const feedback = {
   saved: "Troubleshooting logs saved.",
-  downloaded: "Troubleshooting logs downloaded.",
+  downloaded: "Troubleshooting log download started.",
   shared: "Android share chooser opened.",
   cancelled: "Troubleshooting log export cancelled.",
   unavailable: "Could not export troubleshooting logs. Try again.",

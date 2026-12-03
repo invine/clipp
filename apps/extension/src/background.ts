@@ -1,3 +1,4 @@
+import { startChromeTroubleshootingLogs } from "./troubleshootingLogs";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 import { prepareChromeIdentityRuntime } from "./identityRuntimeRecovery";
 import {
@@ -195,6 +196,17 @@ const identitySvc = createRuntimeIdentityManager({
 const OFFSCREEN_URL = chrome.runtime.getURL("offscreen.html");
 const POPUP_URL = chrome.runtime.getURL("src/popup.html");
 const OPTIONS_URL = chrome.runtime.getURL("src/options.html");
+const troubleshooting = startChromeTroubleshootingLogs(chrome.runtime, {
+  popupUrl: POPUP_URL,
+  optionsUrl: OPTIONS_URL,
+  offscreenUrl: OFFSCREEN_URL,
+});
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  const pending = troubleshooting.handle(message, sender);
+  if (!pending) return;
+  void pending.then(reply, () => reply({ ok: false }));
+  return true;
+});
 function publishIdentityResetState(state: IdentityResetState) {
   chrome.runtime.sendMessage(
     { type: "identityResetStateChanged", state: copyIdentityResetState(state) },
@@ -377,6 +389,7 @@ async function initializeOffscreen(): Promise<void> {
   if (!offscreenInitFlight) {
     offscreenInitFlight = (async () => {
       await managedConfigurationsReady;
+      await troubleshooting.synchronizeOffscreen();
       const transportOwner = (offscreenTransportOwner ??= crypto.randomUUID());
       await sendOffscreen({
         action: "init",
@@ -419,6 +432,7 @@ async function stopOffscreenDocument(retire = false): Promise<void> {
       );
     });
   }
+  await troubleshooting.flushOffscreen();
   offscreenInitialized = false;
   offscreenOwned = false;
   await offscreen.closeDocument?.();
@@ -560,7 +574,7 @@ const settingsHandler = createSettingsHandler({
     autoSync = enabled;
     clipExchange.setAutoSync(enabled);
   },
-  applyLogLevel: (level) => log.setLogLevel(level),
+  applyLogLevel: troubleshooting.applyLogLevel,
   applySharingLifetime: (value) => {
     sharingLifetimeMs = value;
   },
@@ -1185,6 +1199,7 @@ const relayMutationOwner = createChromeRelayMutationOwner({
 });
 chrome.runtime.onMessage.addListener(
   function handleRuntimeMessage(msg, sender, sendResponse) {
+    if (typeof msg?.type !== "string") return;
     // The management installer owns these callbacks, including reset-time status.
     if (
       [
@@ -1505,6 +1520,7 @@ chrome.runtime.onMessage.addListener(
       Promise.all([historyPolicyReady, autoSyncReady])
         .then(() => clipboard.clearHistory(() => history.clearAll()))
         .then(() => {
+          log.info("Clipboard History cleared");
           sendResponse({ ok: true });
         })
         .catch((err) => {

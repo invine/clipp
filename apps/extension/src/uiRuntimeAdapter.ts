@@ -1,4 +1,9 @@
 /// <reference types="chrome" />
+import * as log from "../../../packages/core/logger";
+import {
+  createChromeLogProducer,
+  requestChromeLogReport,
+} from "./troubleshootingLogs";
 import type {
   UiRuntimeAdapter,
   UiRuntimeSnapshot,
@@ -80,6 +85,7 @@ export type ExtensionUiOptions = {
   focus: { hasFocus(): boolean; subscribe(listener: () => void): () => void };
   subscribeReturn?: (listener: () => void) => () => void;
   poll?: (listener: () => void) => () => void;
+  downloadTroubleshootingReport?(report: string): void;
 };
 function pollRuntime(listener: () => void) {
   const timer = setInterval(listener, 5000);
@@ -102,7 +108,13 @@ export function createExtensionUiAdapter(
   readonly navigation: ReturnType<typeof createManagementNavigationConsumer>;
   importPairing(text: string): Promise<void>;
 } {
-  const { runtime, surface, session, clipboard } = options;
+  const {
+    runtime,
+    surface,
+    session,
+    clipboard,
+    downloadTroubleshootingReport,
+  } = options;
   let active = false;
   let generation = 0;
   let cleanup: (() => void)[] = [];
@@ -158,6 +170,11 @@ export function createExtensionUiAdapter(
       }
     });
   }
+  const troubleshooting = downloadTroubleshootingReport
+    ? createChromeLogProducer(request)
+    : undefined;
+  let recordedWorkspace = false;
+  let workspaceAvailable: boolean | undefined;
   const messagePort = {
     send: (message: unknown) => request(message),
     subscribe: (listener: (message: unknown) => void) => {
@@ -263,6 +280,27 @@ export function createExtensionUiAdapter(
   function publish() {
     if (!active) return;
     snapshot = project();
+    const level = snapshot.appearanceSettings?.snapshot?.state.logLevel;
+    if (troubleshooting && level) {
+      log.setLogLevel(level);
+      if (!recordedWorkspace) {
+        recordedWorkspace = true;
+        log.info("Workspace opened");
+      }
+      if (
+        recovery.unavailable ||
+        recovery.initializationError ||
+        (!recovery.loading && identity)
+      ) {
+        const available =
+          !recovery.unavailable && !recovery.initializationError;
+        if (available !== workspaceAvailable) {
+          workspaceAvailable = available;
+          if (available) log.info("Workspace state restored");
+          else log.warn("Workspace state unavailable");
+        }
+      }
+    }
     listeners.forEach((listener) => listener());
     authorityListeners.forEach((listener) => listener());
   }
@@ -551,6 +589,24 @@ export function createExtensionUiAdapter(
       await controls.settings.save(patch);
     },
     onRefreshAppearanceSettings: () => controls.settings.refresh(),
+    onExportTroubleshootingLogs:
+      troubleshooting && downloadTroubleshootingReport
+        ? async () => {
+            const ready = await troubleshooting.flush();
+            const response = await requestChromeLogReport(request, ready);
+            if (
+              !response ||
+              typeof response !== "object" ||
+              !("ok" in response) ||
+              response.ok !== true ||
+              !("report" in response) ||
+              typeof response.report !== "string"
+            )
+              return "unavailable";
+            downloadTroubleshootingReport(response.report);
+            return "downloaded";
+          }
+        : undefined,
     onSetAutoSync: async (enabled) => {
       await controls.settings.save({ autoSync: enabled });
     },
@@ -601,6 +657,11 @@ export function createExtensionUiAdapter(
     start() {
       if (active) return;
       active = true;
+      if (troubleshooting) {
+        recordedWorkspace = false;
+        workspaceAvailable = undefined;
+        cleanup.push(log.setTroubleshootingLogSink(troubleshooting.write));
+      }
       const expected = ++generation;
       recovery = initialRuntimeUiRecovery;
       const owner = createRuntimeUiRecovery<ExtensionRecoveryState>({
@@ -705,6 +766,21 @@ export function createExtensionBrowserUiAdapter(
 ) {
   return createExtensionUiAdapter({
     runtime: chrome.runtime,
+    downloadTroubleshootingReport(report) {
+      const url = URL.createObjectURL(
+        new Blob([report], { type: "text/plain;charset=utf-8" })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "clipp-troubleshooting.txt";
+      document.body.append(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      }
+    },
     surface,
     session,
     clipboard: {
