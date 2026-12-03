@@ -131,6 +131,12 @@ const __dirnameFallback =
 const isDev = !app.isPackaged;
 const preloadPath = path.join(__dirnameFallback, "preload.js");
 
+function showAndFocusWindow(window: BrowserWindow) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
 let runtime: ReturnType<typeof composeElectronRuntime> | undefined;
 
 export type ElectronStartupTransportOptions = Readonly<
@@ -174,6 +180,16 @@ async function composeElectronRuntime(
       throw new Error("acceptance_requires_development_build");
     app.setPath("userData", acceptance.profile);
   }
+  // Electron scopes ownership to userData. Select the final profile before
+  // granting any process access to its logs, credentials, or database.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    throw new Error("electron_profile_already_owned");
+  }
+  app.on("second-instance", () => {
+    // A duplicate can arrive while the first owner is still composing.
+    void runtime?.then((owner) => owner.activate()).catch(() => undefined);
+  });
   const troubleshooting = startElectronTroubleshootingLogs((report) =>
     withRelaySignInIncidents(report, relayIncidents)
   );
@@ -444,6 +460,7 @@ async function composeElectronRuntime(
     void ready.catch(() => undefined);
     return {
       ready,
+      activate: () => showAndFocusWindow(window),
       identityReset,
       publicState: async () => {
         throw error;
@@ -1038,6 +1055,7 @@ async function composeElectronRuntime(
   }
 
   async function showWindow() {
+    if (quitting) return;
     if (process.platform === "darwin") {
       try {
         await app.dock?.show();
@@ -1045,11 +1063,11 @@ async function composeElectronRuntime(
         log.warn("Dock icon could not be shown", error);
       }
     }
+    if (quitting) return;
     if (!mainWindow) {
       createWindow();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      showAndFocusWindow(mainWindow);
       taskActivation.activate();
     }
   }
@@ -1769,6 +1787,7 @@ async function composeElectronRuntime(
   });
   return {
     ready,
+    activate: showWindow,
     publicState: getState,
     identityReset,
     stop: () =>
