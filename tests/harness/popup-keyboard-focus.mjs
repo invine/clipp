@@ -764,10 +764,16 @@ try {
         assert.equal(returned.active.name, "Rename this device");
         assert.equal(returned.task, null);
       }
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("button", {
+        name: "Settings",
+        exact: true,
+      });
+      if (!(await settings.isVisible()))
+        await page.getByRole("button", { name: "Open navigation" }).click();
+      await settings.click();
       await page
         .getByRole("navigation", { name: "Settings categories" })
-        .getByRole("button", { name: "Advanced", exact: true })
+        .getByRole("button", { name: "General", exact: true })
         .click();
       const log = page.getByLabel("Log level", { exact: true });
       await log.waitFor();

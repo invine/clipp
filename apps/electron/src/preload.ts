@@ -1,4 +1,8 @@
 import type {
+  TroubleshootingEvent,
+  TroubleshootingExportResult,
+} from "../../../packages/core/runtime/troubleshootingLogs.js";
+import type {
   SettingsSnapshot,
   SettingsWriteResult,
 } from "../../../packages/core/runtime/settingsAuthority.js";
@@ -36,7 +40,10 @@ import type {
   RelayConfiguration,
   RelayState,
 } from "../../../packages/core/network/managedRelays.js";
-import type { IdentityResetResult, IdentityResetState } from "../../../packages/core/trust/manualIdentityReset.js";
+import type {
+  IdentityResetResult,
+  IdentityResetState,
+} from "../../../packages/core/trust/manualIdentityReset.js";
 
 type AppState = {
   clips: Clip[];
@@ -117,15 +124,29 @@ const api = {
   getState: () => ipcRenderer.invoke("clipp:get-state") as Promise<AppState>,
   identityReset: {
     begin: (request: { operationId: string; reviewedPeerId: string }) =>
-      ipcRenderer.invoke("clipp:identity-reset", { action: "begin", ...request }) as Promise<IdentityResetResult>,
+      ipcRenderer.invoke("clipp:identity-reset", {
+        action: "begin",
+        ...request,
+      }) as Promise<IdentityResetResult>,
     reconcile: () =>
-      ipcRenderer.invoke("clipp:identity-reset", { action: "reconcile" }) as Promise<IdentityResetState>,
+      ipcRenderer.invoke("clipp:identity-reset", {
+        action: "reconcile",
+      }) as Promise<IdentityResetState>,
     resume: (request: { operationId: string }) =>
-      ipcRenderer.invoke("clipp:identity-reset", { action: "resume", ...request }) as Promise<IdentityResetResult>,
+      ipcRenderer.invoke("clipp:identity-reset", {
+        action: "resume",
+        ...request,
+      }) as Promise<IdentityResetResult>,
     dismiss: (receiptId: string) =>
-      ipcRenderer.invoke("clipp:identity-reset", { action: "dismiss", receiptId }) as Promise<IdentityResetState>,
+      ipcRenderer.invoke("clipp:identity-reset", {
+        action: "dismiss",
+        receiptId,
+      }) as Promise<IdentityResetState>,
     copyFormerPeerId: (receiptId: string) =>
-      ipcRenderer.invoke("clipp:identity-reset", { action: "copyFormerPeerId", receiptId }) as Promise<PayloadCopyResult>,
+      ipcRenderer.invoke("clipp:identity-reset", {
+        action: "copyFormerPeerId",
+        receiptId,
+      }) as Promise<PayloadCopyResult>,
   },
   getIdentity: () =>
     ipcRenderer.invoke("clipp:get-identity") as Promise<Identity | null>,
@@ -217,13 +238,15 @@ const api = {
     ipcRenderer.on("clipp:update", listener);
     return () => ipcRenderer.removeListener("clipp:update", listener);
   },
-  onLog: (
-    cb: (payload: { level: string; message: string; data?: any }) => void
-  ) => {
-    const listener = (_event: any, payload: any) => cb(payload);
-    ipcRenderer.on("clipp:log", listener);
-    return () => ipcRenderer.removeListener("clipp:log", listener);
-  },
+  recordTroubleshootingEvents: (
+    events: readonly TroubleshootingEvent[],
+    dropped = 0
+  ): Promise<boolean> =>
+    ipcRenderer.invoke("clipp:troubleshooting-events", events, dropped),
+  exportTroubleshootingLogs: (
+    rendererAvailable: boolean
+  ): Promise<TroubleshootingExportResult> =>
+    ipcRenderer.invoke("clipp:export-troubleshooting-logs", rendererAvailable),
 };
 
 contextBridge.exposeInMainWorld("clipp", api);

@@ -51,6 +51,7 @@ let onProcessQuit = () => {
 Object.assign(app, {
   isPackaged: false,
   getPath: () => directory,
+  getVersion: () => "0.0.0",
   setPath() {},
   whenReady: async () => {},
   dock: {
@@ -160,6 +161,7 @@ const handlers = new Map();
 globalThis.windowBoundary = {
   app,
   BrowserWindow: Window,
+  dialog: {},
   Tray,
   Menu: { buildFromTemplate: (value) => value },
   nativeImage: { createFromPath: () => image, createEmpty: () => image },
@@ -233,7 +235,7 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() { globalThis.nativeWebRtcCleanups++; }"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,clipboard,safeStorage,shell,Notification}=globalThis.windowBoundary;"
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,shell,Notification}=globalThis.windowBoundary;"
                   : "export default {};",
             loader: "js",
           }));

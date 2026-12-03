@@ -1,3 +1,5 @@
+/// <reference types="chrome" />
+
 import {
   ManagedRelayController,
   normalizeDiscoveryResponse,
