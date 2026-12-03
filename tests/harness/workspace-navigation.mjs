@@ -1545,7 +1545,7 @@ try {
         "Advanced",
         "clip-settings",
       ],
-      ["logLevel", "Log level", "debug", "Advanced", "settings"],
+      ["logLevel", "Log level", "debug", "General", "settings"],
       ["theme", "Appearance", "dark", "General", "settings"],
       [
         "localRetentionMs",

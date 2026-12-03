@@ -711,3 +711,18 @@ it("shows only incoming pending requests on Devices in the drawer", () => {
     "<span>Devices</span><span> (1)</span>"
   );
 });
+
+it("offers troubleshooting export in General Settings before relay or settings state loads", () => {
+  const session = createUiSession();
+  session.update({ destination: "settings" });
+  const output = renderToStaticMarkup(
+    React.createElement(ClipboardApp, {
+      ...props,
+      session,
+      onExportTroubleshootingLogs: async () => "saved" as const,
+    })
+  );
+  const general = output.split('data-settings-panel="connections"')[0];
+  expect(general).toContain("Diagnostics</h4>");
+  expect(general).toMatch(/<button[^>]*>Export troubleshooting logs<\/button>/);
+});

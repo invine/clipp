@@ -426,11 +426,11 @@ try {
   await page
     .getByLabel("Keep unpinned history", { exact: true })
     .selectOption("604800000");
+  await page.getByLabel("Log level", { exact: true }).selectOption("debug");
   await page
     .getByRole("navigation", { name: "Settings categories" })
     .getByRole("button", { name: "Advanced", exact: true })
     .click();
-  await page.getByLabel("Log level", { exact: true }).selectOption("debug");
   await page
     .getByLabel("Clip Sharing Lifetime", { exact: true })
     .selectOption("3600000");

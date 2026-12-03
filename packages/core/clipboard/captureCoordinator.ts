@@ -108,11 +108,14 @@ export function createClipCaptureCoordinator(options: {
     clip: Clip,
     captureOptions?: ClipCaptureOptions
   ): Promise<HistoryAcceptance | null> => {
+    log.debug("Clipboard History capture attempted");
     try {
-      return await options.history.accept(clip, {
+      const accepted = await options.history.accept(clip, {
         liveHandled: true,
         shareNowPending: captureOptions?.shareNow === true,
       });
+      if (accepted.kind === "newly-stored") log.info("Local Clip stored");
+      return accepted;
     } catch (error) {
       if (
         error instanceof HistoryPolicyError &&
@@ -149,6 +152,8 @@ export function createClipCaptureCoordinator(options: {
         log.warn("Pending clipboard capture evicted", details);
         options.onDiagnostic?.("pending_capture_dropped", details);
       }
+      if (pending.length === 0)
+        log.warn("Clipboard History capture queued after storage failure");
       pending.push({ clip, bytes, options: captureOptions });
       pendingBytes += bytes;
       options.onDiagnostic?.("pending_capture_storage_error");
@@ -209,8 +214,10 @@ export function createClipCaptureCoordinator(options: {
     }
     if (pending.length === 0) {
       retryDelayMs = 1_000;
-      if (hadPendingCaptures)
+      if (hadPendingCaptures) {
+        log.info("Pending Clipboard History capture processing finished");
         options.onDiagnostic?.("pending_capture_storage_recovered");
+      }
     }
     for (const details of capacityRejected) {
       options.onDiagnostic?.("clip_too_large", {

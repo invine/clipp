@@ -2,6 +2,7 @@
  * libp2p node initialization/config for clipboard network.
  */
 import "./promiseCompat.js";
+import { warn } from "../logger.js";
 import "./abortSignalCompat.js";
 import { createLibp2p } from "libp2p";
 import { circuitRelayTransport } from "@libp2p/circuit-relay-v2";
@@ -119,10 +120,10 @@ export async function createClipboardNode(
         if (!options.relayOnly)
           listenAddrs.push(multiaddr(`/ip4/${listenInterface}/tcp/0`));
       } else {
-        console.warn("TCP transport missing or invalid; skipping");
+        warn("TCP transport missing or invalid; skipping");
       }
     } catch (err) {
-      console.warn("TCP transport unavailable; continuing without", err);
+      warn("TCP transport unavailable; continuing without", err);
     }
   }
 
@@ -159,7 +160,7 @@ export async function createClipboardNode(
           );
         }
       } else if (enableWebRTCDirect) {
-        console.warn("WebRTC Direct transport missing or invalid; skipping");
+        warn("WebRTC Direct transport missing or invalid; skipping");
       }
 
       // The Node transport supplies its own RTCPeerConnection through
@@ -181,7 +182,7 @@ export async function createClipboardNode(
                     typeof m?.protoNames === "function"
                   );
                 } catch (err) {
-                  console.warn("[wrtc] filter proto check failed", {
+                  warn("[wrtc] filter proto check failed", {
                     addr: String(ma),
                     error: (err as any)?.message,
                   });
@@ -189,7 +190,7 @@ export async function createClipboardNode(
                 }
               });
               if (filtered.length !== list.length) {
-                console.warn("[wrtc] filtered out invalid addrs", {
+                warn("[wrtc] filtered out invalid addrs", {
                   provided: list.map((a: any) => String(a)),
                   kept: filtered.map((a: any) => String(a)),
                 });
@@ -199,14 +200,14 @@ export async function createClipboardNode(
             transports.unshift(withTransportFilters(factory));
             listenAddrs.push(multiaddr("/webrtc"));
           } else {
-            console.warn("WebRTC transport factory invalid; skipping");
+            warn("WebRTC transport factory invalid; skipping");
           }
         } else {
-          console.warn("WebRTC transport missing; skipping");
+          warn("WebRTC transport missing; skipping");
         }
       }
     } catch (err) {
-      console.warn("WebRTC transports unavailable; continuing without", err);
+      warn("WebRTC transports unavailable; continuing without", err);
     }
   }
 
@@ -216,7 +217,7 @@ export async function createClipboardNode(
       try {
         listenAddrs.push(multiaddr(`${addr}/p2p-circuit`));
       } catch (err) {
-        console.warn("Invalid relay circuit listen addr skipped", addr, err);
+        warn("Invalid relay circuit listen addr skipped", addr, err);
       }
     });
   }
@@ -269,10 +270,10 @@ export async function createClipboardNode(
           return service;
         };
       } else {
-        console.warn("DCUtR service missing or invalid; skipping");
+        warn("DCUtR service missing or invalid; skipping");
       }
     } catch (err) {
-      console.warn("DCUtR service unavailable; continuing without", err);
+      warn("DCUtR service unavailable; continuing without", err);
     }
   }
 

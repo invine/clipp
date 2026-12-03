@@ -6,6 +6,7 @@ import {
   trayIconCandidates,
 } from "./trayIcon.js";
 import { cleanupNativeWebRtc } from "./nativeWebrtcCleanup.js";
+import { startElectronTroubleshootingLogs } from "./troubleshootingLogs.js";
 import { createElectronClipboardService as composeElectronClipboard } from "./clipboardFactory.js";
 import { createLocalRetentionPreference } from "../../../packages/core/runtime/localRetentionPreference.js";
 import { DEFAULT_CLIP_SHARING_LIFETIME_MS } from "../../../packages/core/models/Clip.js";
@@ -169,11 +170,19 @@ async function composeElectronRuntime(
       throw new Error("acceptance_requires_development_build");
     app.setPath("userData", acceptance.profile);
   }
-  const logLevel = process.env.CLIPP_LOG_LEVEL || "debug";
-  // const logLevel = process.env.CLIPP_LOG_LEVEL || "info";
-  (log as any).setLogLevel?.(logLevel);
-  (log as any).info?.("Clipp Electron bootstrap", { logLevel });
-
+  const troubleshooting = startElectronTroubleshootingLogs();
+  let quitting = false;
+  let publishRuntimeState: (() => Promise<void>) | undefined;
+  let appliedLogLevel: log.LogLevel = "info";
+  const launchLogLevel = process.env.CLIPP_LOG_LEVEL;
+  if (
+    launchLogLevel === "debug" ||
+    launchLogLevel === "info" ||
+    launchLogLevel === "warn" ||
+    launchLogLevel === "error"
+  )
+    log.setConsoleLogLevel(launchLogLevel);
+  log.setLogLevel(appliedLogLevel);
   const dbPath = path.join(app.getPath("userData"), "clipp.sqlite");
   const db = openDatabase(dbPath);
   const identityWork = createIdentityBoundWorkFence();
@@ -331,7 +340,12 @@ async function composeElectronRuntime(
       autoSync = enabled;
       applyLiveAutoSync?.(enabled);
     },
-    applyLogLevel: () => {},
+    applyLogLevel: (level) => {
+      if (level === appliedLogLevel) return;
+      appliedLogLevel = level;
+      log.setLogLevel(level);
+      log.info("Log level changed", { logLevel: level });
+    },
     applySharingLifetime: (value) => {
       sharingLifetimeMs = value;
     },
@@ -344,6 +358,7 @@ async function composeElectronRuntime(
     },
   });
   if (!identityWork.isFenced()) await settingsHandler.read();
+  log.info("Clipp Electron bootstrap", { logLevel: appliedLogLevel });
   handleRuntime("clipp:set-settings", (_event, patch: unknown) =>
     settingsHandler.write(patch)
   );
@@ -700,7 +715,6 @@ async function composeElectronRuntime(
   let mainWindow: BrowserWindow | null = null;
   let relayWindow: BrowserWindow | null = null;
   let tray: Tray | null = null;
-  let quitting = false;
   let shutdownStarted = false;
   let shutdownComplete = false;
   let runtimeShutdownHandler: (() => void | Promise<void>) | null = null;
@@ -771,7 +785,8 @@ async function composeElectronRuntime(
     await emitState();
   };
   async function emitState() {
-    await sharedRuntime.publishState();
+    if (quitting) return;
+    await publishRuntimeState?.();
   }
 
   function scheduleSelfPeerUpdate(multiaddrs: string[]) {
@@ -1079,7 +1094,9 @@ async function composeElectronRuntime(
                   textarea.value = (state?.relayAddresses || []).join("\\n");
                   setStatus("");
                 } catch (err) {
-                  console.error(err);
+                  void window.clipp.recordTroubleshootingEvents([{
+                    at: Date.now(), level: "error", event: "Relay addresses could not load"
+                  }]).catch(() => {});
                   setStatus("Failed to load current relays", "error");
                 }
               }
@@ -1092,7 +1109,9 @@ async function composeElectronRuntime(
                   await window.clipp.setRelayAddresses(addrs);
                   setStatus("Saved", "ok");
                 } catch (err) {
-                  console.error(err);
+                  void window.clipp.recordTroubleshootingEvents([{
+                    at: Date.now(), level: "error", event: "Relay addresses could not save"
+                  }]).catch(() => {});
                   setStatus("Failed to save relay addresses", "error");
                 } finally {
                   saveBtn.disabled = false;
@@ -1225,6 +1244,16 @@ async function composeElectronRuntime(
     if (pendingSelfPeerUpdates.size > 0) {
       await Promise.allSettled(Array.from(pendingSelfPeerUpdates));
     }
+    // Flush before closing the database so already-queued state reads can
+    // finish with the storage owner still open. A stalled profile may time out.
+    let logFlushDeadline: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      troubleshooting.flush(),
+      new Promise<void>((resolve) => {
+        logFlushDeadline = setTimeout(resolve, 250);
+      }),
+    ]);
+    clearTimeout(logFlushDeadline);
     try {
       db.close();
     } catch (err) {
@@ -1382,6 +1411,7 @@ async function composeElectronRuntime(
       }),
     stop: shutdownServices,
   });
+  publishRuntimeState = sharedRuntime.publishState;
 
   const ready = app.whenReady().then(async () => {
     createWindow();
@@ -1596,6 +1626,7 @@ async function composeElectronRuntime(
   handleRuntime("clipp:clear-history", async () => {
     try {
       await clipboardSvc.clearHistory(() => history.clearAll());
+      log.info("Clipboard History cleared");
     } catch (err) {
       (log as any).error?.("Failed to clear history", err);
       throw err;
