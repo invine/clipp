@@ -180,6 +180,51 @@ describe("Android managed relay authorization", () => {
     ).toBe(false);
   });
 
+  it("retains a credential when its protected store is temporarily unavailable", async () => {
+    const native = bridge();
+    native.saved.set(endpoint, "refresh-old");
+    native.readCredential.mockRejectedValueOnce(
+      new Error("credential_read_failed")
+    );
+    const request = jest.fn(async () => tokens());
+    const auth = new AndroidManagedRelayAuth(native, request);
+    const { signal } = new AbortController();
+
+    await expect(auth.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(native.saved.get(endpoint)).toBe("refresh-old");
+    expect(request).not.toHaveBeenCalled();
+    await expect(auth.accessToken(endpoint, signal)).resolves.toBe(
+      "access-new"
+    );
+  });
+
+  it("retries with the same credential after the native transport confirms no form was sent", async () => {
+    const native = bridge();
+    native.saved.set(endpoint, "refresh-old");
+    const postToken = jest
+      .fn(async () => {
+        const response = tokens();
+        return { status: response.status, body: await response.text() };
+      })
+      .mockRejectedValueOnce(new Error("relay_request_not_sent"));
+    const auth = new AndroidManagedRelayAuth({ ...native, postToken });
+    const { signal } = new AbortController();
+
+    await expect(auth.accessToken(endpoint, signal)).rejects.toMatchObject({
+      code: "refresh_not_sent",
+    });
+    expect(native.saved.get(endpoint)).toBe("refresh-old");
+    await expect(auth.accessToken(endpoint, signal)).resolves.toBe(
+      "access-new"
+    );
+    expect(postToken).toHaveBeenLastCalledWith(
+      endpoint,
+      expect.stringContaining("refresh_token=refresh-old")
+    );
+  });
+
   it("uses endpoint-scoped refresh and erases the old credential before rotation", async () => {
     const native = bridge();
     native.saved.set(endpoint, "refresh-old");

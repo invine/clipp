@@ -20,10 +20,14 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
   let clock = 1_000_000;
   let failSave = false;
   let failRead = false;
+  let encryptionAvailable = secure;
+  let online = true;
   let saveGate: Promise<void> | null = null;
   let releaseSave: (() => void) | null = null;
   let tokenGate: Promise<void> | null = null;
   let releaseToken: (() => void) | null = null;
+  let enteredToken: (() => void) | undefined;
+  let tokenStarted: Promise<void> | undefined;
   let tokenFailure: unknown;
   const auth = createElectronManagedRelayAuth({
     storage: {
@@ -44,7 +48,7 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
       },
     },
     protection: {
-      isEncryptionAvailable: () => secure,
+      isEncryptionAvailable: () => encryptionAvailable,
       // Linux treats an unknown backend as memory-only even when encryption is available.
       getSelectedStorageBackend: () =>
         secure ? "gnome_libsecret" : "basic_text",
@@ -58,11 +62,14 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
     openExternal: async (url) => {
       opened.push(url);
     },
+    isOnline: () => online,
     postToken: useFetch
       ? undefined
       : async (_url, params) => {
-          if (tokenGate && params.get("grant_type") === "refresh_token")
+          if (tokenGate && params.get("grant_type") === "refresh_token") {
+            enteredToken?.();
             await tokenGate;
+          }
           posts.push(params);
           if (tokenFailure) throw tokenFailure;
           return (
@@ -90,6 +97,12 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
     failNextSave: () => {
       failSave = true;
     },
+    setOnline: (available: boolean) => {
+      online = available;
+    },
+    setEncryptionAvailable: (available: boolean) => {
+      encryptionAvailable = available;
+    },
     failNextRead: () => {
       failRead = true;
     },
@@ -102,7 +115,11 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
         saveGate = null;
       };
     },
+    waitForRefreshRequest: () => tokenStarted,
     holdToken: () => {
+      tokenStarted = new Promise<void>((resolve) => {
+        enteredToken = resolve;
+      });
       tokenGate = new Promise<void>((resolve) => {
         releaseToken = resolve;
       });
@@ -139,7 +156,9 @@ describe("Electron managed relay authorization", () => {
       expect(await auth.accessToken(endpoint)).toBe("private-access");
       advance(900_000);
       failToken(new Error("private account and token canary"));
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code: "refresh_outcome_unknown",
+      });
       expect(debug.mock.calls).toEqual([
         [
           "relay.access_token",
@@ -376,7 +395,7 @@ describe("Electron managed relay authorization", () => {
     ],
     [new Error("PRIVATE_TOKEN"), "token_exchange_failed"],
   ])(
-    "preserves a safe renewal reason without replaying an ambiguous refresh (%s)",
+    "preserves the outcome reason without replaying the predecessor (%s)",
     async (error, reason) => {
       const { auth, data, posts, advance, failToken } = fixture();
       await auth.acceptTokens(endpoint, {
@@ -387,13 +406,23 @@ describe("Electron managed relay authorization", () => {
       });
       advance(1_100);
       failToken(error);
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code:
+          reason === "HTTP 401"
+            ? "relay_refused_refresh"
+            : "refresh_outcome_unknown",
+      });
       expect(auth.warning(endpoint)).toBe(
         `Credential renewal failed (${reason}); sign in again.`
       );
       expect(auth.warning(endpoint)).not.toContain("PRIVATE_TOKEN");
       expect(data.size).toBe(0);
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code:
+          reason === "HTTP 401"
+            ? "relay_refused_refresh"
+            : "refresh_outcome_unknown",
+      });
       expect(posts).toHaveLength(1);
     }
   );
@@ -518,8 +547,16 @@ describe("Electron managed relay authorization", () => {
   it.each([false, true])(
     "does not let an older refresh overwrite a newer interactive login (DNS failure: %s)",
     async (dnsFailure) => {
-      const { auth, opened, data, posts, advance, holdToken, failToken } =
-        fixture();
+      const {
+        auth,
+        opened,
+        data,
+        posts,
+        advance,
+        holdToken,
+        failToken,
+        waitForRefreshRequest,
+      } = fixture();
       await auth.acceptTokens(endpoint, {
         access_token: "old-access",
         refresh_token: "old-refresh",
@@ -529,7 +566,7 @@ describe("Electron managed relay authorization", () => {
       advance(1_100);
       const releaseRefresh = holdToken();
       const refresh = auth.accessToken(endpoint);
-      await Promise.resolve();
+      await waitForRefreshRequest();
       const login = auth.interactiveLogin(endpoint);
       await new Promise((resolve) => setTimeout(resolve, 10));
       const authorize = new URL(opened[0]);
@@ -596,7 +633,9 @@ describe("Electron managed relay authorization", () => {
       `managedRelayRefresh:${encodeURIComponent(endpoint)}`,
       "not-a-valid-ciphertext"
     );
-    expect(await auth.accessToken(endpoint)).toBeNull();
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_lost",
+    });
     expect(data.size).toBe(0);
     expect(auth.warning(endpoint)).toMatch(/sign in again/i);
   });
@@ -649,6 +688,42 @@ describe("Electron managed relay authorization", () => {
     expect(data.size).toBe(0);
   });
 
+  it("does not send or discard an expired credential while the computer is offline", async () => {
+    const { auth, data, posts, advance, setOnline } = fixture();
+    await auth.acceptTokens(endpoint, {
+      access_token: "access",
+      refresh_token: "refresh-old",
+      token_type: "Bearer",
+      expires_in: 1,
+    });
+    const stored = [...data.values()][0];
+    advance(6 * 60 * 60 * 1_000);
+    setOnline(false);
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "offline",
+    });
+    expect(posts).toHaveLength(0);
+    expect([...data.values()]).toEqual([stored]);
+    setOnline(true);
+    await expect(auth.accessToken(endpoint)).resolves.toBe("access-1");
+    expect(posts[0].get("refresh_token")).toBe("refresh-old");
+  });
+
+  it("keeps a protected refresh credential while the OS credential store is temporarily locked", async () => {
+    const { auth, data, posts, setEncryptionAvailable } = fixture();
+    const key = `managedRelayRefresh:${encodeURIComponent(endpoint)}`;
+    const stored = Buffer.from("encrypted:refresh-old").toString("base64");
+    data.set(key, stored);
+    setEncryptionAvailable(false);
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(data.get(key)).toBe(stored);
+    expect(posts).toHaveLength(0);
+    setEncryptionAvailable(true);
+    expect(await auth.accessToken(endpoint)).toBe("access-1");
+  });
+
   it("retries a transient credential read failure instead of treating it as no credential", async () => {
     const { auth, data, posts, failNextRead } = fixture();
     const refresh = "ory_rt_reloaded.PreserveThisCase";
@@ -657,7 +732,9 @@ describe("Electron managed relay authorization", () => {
       Buffer.from(`encrypted:${refresh}`).toString("base64")
     );
     failNextRead();
-    await expect(auth.accessToken(endpoint)).rejects.toThrow("read_failed");
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
     expect(await auth.accessToken(endpoint)).toBe("access-1");
     expect(posts[0].get("refresh_token")).toBe(refresh);
   });

@@ -2,7 +2,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { logRelayAccess } from "../../../packages/core/network/managedRelayDiagnostics.js";
 import { canonicalDiscoveryUrl } from "../../../packages/core/network/managedRelays.js";
-import { parseManagedRelayTokenResponse } from "../../../packages/core/network/managedRelayTokens.js";
+import {
+  RelayAccessError,
+  parseManagedRelayTokenResponse,
+  relayRefreshWasRefused,
+  type RelayAccessFailureCode,
+} from "../../../packages/core/network/managedRelayTokens.js";
 
 type CredentialStorage = {
   get(key: string): Promise<string | null>;
@@ -22,6 +27,7 @@ type Options = {
   protection: Protection;
   openExternal(url: string): Promise<void>;
   postToken?(url: string, params: URLSearchParams): Promise<unknown>;
+  isOnline?(): boolean;
   now?(): number;
 };
 
@@ -85,6 +91,22 @@ function renewalFailureReason(error: unknown): string {
   return "token_exchange_failed";
 }
 
+function refreshNotSent(
+  error: unknown,
+  reason: string
+): RelayAccessFailureCode | undefined {
+  if (error instanceof RelayAccessError && error.requestWasNotSent)
+    return error.code;
+  if (reason === "dns_lookup_failed") return reason;
+  if (reason === "connection_refused" || reason === "tls_verification_failed")
+    return "refresh_not_sent";
+  const cause = (
+    error as { cause?: { code?: unknown; syscall?: unknown } } | null
+  )?.cause;
+  if (cause?.syscall === "connect" || cause?.code === "UND_ERR_CONNECT_TIMEOUT")
+    return "refresh_not_sent";
+}
+
 function tokenEndpoint(discoveryUrl: string): string {
   return new URL("/oauth/token", discoveryUrl).href;
 }
@@ -115,6 +137,7 @@ export function createElectronManagedRelayAuth(options: Options) {
   const now = options.now ?? Date.now;
   const credentials = new Map<string, Credential>();
   const loaded = new Set<string>();
+  const lost = new Map<string, RelayAccessFailureCode>();
   const credentialGeneration = new Map<string, number>();
   const writes = new Map<string, Set<Promise<void>>>();
   const warnings = new Map<string, string>();
@@ -158,25 +181,43 @@ export function createElectronManagedRelayAuth(options: Options) {
     url = canonicalDiscoveryUrl(url);
     if (loaded.has(url)) return;
     const generation = credentialGeneration.get(url) ?? 0;
-    const stored = await options.storage.get(key(url));
+    let stored: string | null;
+    try {
+      stored = await options.storage.get(key(url));
+    } catch {
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
     if ((credentialGeneration.get(url) ?? 0) !== generation) return;
-    loaded.add(url);
-    if (!stored) return;
-    if (!canPersist()) {
-      await options.storage.delete(key(url));
-      warnings.set(url, warning);
+    if (!stored) {
+      loaded.add(url);
       return;
     }
-    try {
-      const refresh = options.protection.decryptString(
-        Buffer.from(stored, "base64")
-      );
-      if (!refresh) throw new Error("empty_credential");
-      credentials.set(url, { refresh, access: "", accessExpiresAt: 0 });
-    } catch {
-      await options.storage.delete(key(url));
-      warnings.set(url, "Saved credential could not be read; sign in again.");
+    const ciphertext = Buffer.from(stored, "base64");
+    if (ciphertext.length && ciphertext.toString("base64") === stored) {
+      // A locked or inaccessible keychain can fail even when the ciphertext is intact.
+      if (!canPersist())
+        throw new RelayAccessError("credential_storage_unavailable");
+      let refresh: string;
+      try {
+        refresh = options.protection.decryptString(ciphertext);
+      } catch {
+        throw new RelayAccessError("credential_storage_unavailable");
+      }
+      if (refresh) {
+        credentials.set(url, { refresh, access: "", accessExpiresAt: 0 });
+        loaded.add(url);
+        return;
+      }
     }
+    try {
+      await trackWrite(url, options.storage.delete(key(url)));
+    } catch {
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
+    if ((credentialGeneration.get(url) ?? 0) !== generation) return;
+    lost.set(url, "credential_lost");
+    warnings.set(url, "Saved credential could not be read; sign in again.");
+    loaded.add(url);
   }
 
   async function acceptTokens(url: string, raw: unknown): Promise<void> {
@@ -189,6 +230,7 @@ export function createElectronManagedRelayAuth(options: Options) {
       accessExpiresAt: now() + token.expires_in * 1_000,
     });
     loaded.add(url);
+    lost.delete(url);
     await saveRefresh(url, token.refresh_token, generation);
   }
 
@@ -220,9 +262,94 @@ export function createElectronManagedRelayAuth(options: Options) {
     await trackWrite(url, write);
   }
 
-  async function accessToken(url: string): Promise<string | null> {
-    url = canonicalDiscoveryUrl(url);
+  async function readOrRefresh(
+    url: string,
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    const generation = credentialGeneration.get(url) ?? 0;
     await load(url);
+    if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+    const credential = credentials.get(url);
+    if (!credential) {
+      const failure = lost.get(url);
+      if (failure) throw new RelayAccessError(failure);
+      logRelayAccess(
+        { phase: "credential_unavailable", state: "missing" },
+        now()
+      );
+      return null;
+    }
+    if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
+    if (options.isOnline?.() === false) throw new RelayAccessError("offline");
+    // A refresh is single-use. Remove the old generation before any ambiguous network outcome.
+    try {
+      await trackWrite(url, options.storage.delete(key(url)));
+    } catch {
+      logRelayAccess(
+        { phase: "credential_unavailable", state: "erase_failed" },
+        now()
+      );
+      if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
+    if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+    credentials.delete(url);
+    let responseReceived = false;
+    try {
+      if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
+      logRelayAccess({ phase: "refresh_started" }, now());
+      const token = await requestTokens(
+        tokenEndpoint(url),
+        new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: "electron",
+          refresh_token: credential.refresh,
+        })
+      );
+      responseReceived = true;
+      if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+      await acceptTokens(url, token);
+      if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+      logRelayAccess({ phase: "refresh_succeeded" }, now());
+      return credentials.get(url)?.access ?? null;
+    } catch (error) {
+      if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+      const reason = renewalFailureReason(error);
+      logRelayAccess({ phase: "refresh_failed", reason }, now());
+      const notSent = responseReceived
+        ? undefined
+        : refreshNotSent(error, reason);
+      if (notSent) {
+        // Restore the predecessor only when this attempt could not reach the relay.
+        credentials.set(url, credential);
+        await saveRefresh(url, credential.refresh, generation);
+        if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
+        const storageWarning = warnings.get(url);
+        warnings.set(
+          url,
+          `Credential renewal failed (${reason}); retrying automatically.${storageWarning ? ` ${storageWarning}` : ""}`
+        );
+        throw new RelayAccessError(notSent);
+      }
+      const httpStatus = (error as { httpStatus?: unknown } | null)?.httpStatus;
+      const failure =
+        typeof httpStatus === "number" && relayRefreshWasRefused(httpStatus)
+          ? "relay_refused_refresh"
+          : "refresh_outcome_unknown";
+      lost.set(url, failure);
+      warnings.set(
+        url,
+        `Credential renewal failed (${reason}); sign in again.`
+      );
+      throw new RelayAccessError(failure);
+    }
+  }
+
+  async function accessToken(
+    url: string,
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    url = canonicalDiscoveryUrl(url);
     const credential = credentials.get(url);
     if (credential?.access && credential.accessExpiresAt > now() + 30_000) {
       logRelayAccess(
@@ -236,74 +363,12 @@ export function createElectronManagedRelayAuth(options: Options) {
       logRelayAccess({ phase: "refresh_joined" }, now());
       return existing;
     }
-    if (!credential) {
-      logRelayAccess(
-        { phase: "credential_unavailable", state: "missing" },
-        now()
-      );
-      return null;
-    }
-    const generation = credentialGeneration.get(url) ?? 0;
-    const flight = (async () => {
-      // A refresh is single-use. Remove the old generation before any ambiguous network outcome.
-      credentials.delete(url);
-      try {
-        await trackWrite(url, options.storage.delete(key(url)));
-      } catch {
-        logRelayAccess(
-          { phase: "credential_unavailable", state: "erase_failed" },
-          now()
-        );
-        warnings.set(url, "Could not erase old credential; sign in again.");
-        return null;
-      }
-      let responseReceived = false;
-      try {
-        logRelayAccess({ phase: "refresh_started" }, now());
-        const token = await requestTokens(
-          tokenEndpoint(url),
-          new URLSearchParams({
-            grant_type: "refresh_token",
-            client_id: "electron",
-            refresh_token: credential.refresh,
-          })
-        );
-        responseReceived = true;
-        if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-        await acceptTokens(url, token);
-        if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-        logRelayAccess({ phase: "refresh_succeeded" }, now());
-        return credentials.get(url)?.access ?? null;
-      } catch (error) {
-        if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-        const reason = renewalFailureReason(error);
-        logRelayAccess({ phase: "refresh_failed", reason }, now());
-        if (!responseReceived && reason === "dns_lookup_failed") {
-          // DNS failed before the token POST could reach the relay. This
-          // generation is still unused; retain it for the controller's backoff.
-          // Timeouts, resets and HTTP errors remain ambiguous and are not replayed.
-          credentials.set(url, credential);
-          await saveRefresh(url, credential.refresh, generation);
-          if ((credentialGeneration.get(url) ?? 0) !== generation) return null;
-          const storageWarning = warnings.get(url);
-          warnings.set(
-            url,
-            `Credential renewal failed (${reason}); retrying automatically.${storageWarning ? ` ${storageWarning}` : ""}`
-          );
-          throw new Error(reason);
-        }
-        warnings.set(
-          url,
-          `Credential renewal failed (${reason}); sign in again.`
-        );
-        return null;
-      }
-    })();
+    const flight = readOrRefresh(url, signal);
     refreshFlights.set(url, flight);
     try {
       return await flight;
     } finally {
-      refreshFlights.delete(url);
+      if (refreshFlights.get(url) === flight) refreshFlights.delete(url);
     }
   }
 
@@ -313,6 +378,7 @@ export function createElectronManagedRelayAuth(options: Options) {
     cancel(url);
     credentials.delete(url);
     warnings.delete(url);
+    lost.delete(url);
     loaded.add(url);
     await Promise.allSettled([...(writes.get(url) ?? [])]);
     await options.storage.delete(key(url));

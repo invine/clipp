@@ -1,3 +1,51 @@
+const accessFailureActions = {
+  credential_missing: "login",
+  credential_lost: "login",
+  credential_storage_unavailable: "retry",
+  dns_lookup_failed: "retry",
+  offline: "retry",
+  refresh_not_sent: "retry",
+  refresh_outcome_unknown: "login",
+  relay_refused_refresh: "login",
+} as const;
+
+export type RelayAccessFailureCode = keyof typeof accessFailureActions;
+
+export function isRelayAccessFailureCode(
+  value: unknown
+): value is RelayAccessFailureCode {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(accessFailureActions, value)
+  );
+}
+
+export class RelayAccessError extends Error {
+  constructor(readonly code: RelayAccessFailureCode) {
+    super(code);
+  }
+
+  get requiresLogin(): boolean {
+    return accessFailureActions[this.code] === "login";
+  }
+
+  get requestWasNotSent(): boolean {
+    return (
+      this.code === "offline" ||
+      this.code === "dns_lookup_failed" ||
+      this.code === "refresh_not_sent"
+    );
+  }
+}
+
+export function relayRefreshWasRefused(status: number): boolean {
+  return status === 401;
+}
+
+export function relayNetworkOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 export type ManagedRelayTokenResponse = {
   access_token: string;
   refresh_token: string;

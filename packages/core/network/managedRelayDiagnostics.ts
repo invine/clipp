@@ -1,4 +1,5 @@
 import { debug } from "../logger.js";
+import { RelayAccessError } from "./managedRelayTokens.js";
 import type { RelayRenewalDiagnostic } from "./managedRelays.js";
 
 export type RelayAccessDiagnostic =
@@ -26,6 +27,7 @@ const SAFE_REFRESH_REASONS = new Set([
 ]);
 
 export function relayRefreshFailureReason(error: unknown): string {
+  if (error instanceof RelayAccessError) return error.code;
   if (error instanceof SyntaxError) return "invalid_token_response";
   const code = error instanceof Error ? error.message : "";
   return SAFE_REFRESH_REASONS.has(code) ? code : "unexpected_failure";

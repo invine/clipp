@@ -29,6 +29,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
   shell,
@@ -294,6 +295,7 @@ async function composeElectronRuntime(
       delete: (key) => kvStore.remove(key),
     },
     protection: safeStorage,
+    isOnline: () => net?.isOnline() ?? true,
     openExternal: (url) => shell.openExternal(url),
   });
   const initialTheme = normalizeThemePreference(

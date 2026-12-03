@@ -4,7 +4,13 @@ import {
   logRelayAccess,
   relayRefreshFailureReason,
 } from "@core/network/managedRelayDiagnostics";
-import { parseManagedRelayTokenResponse } from "@core/network/managedRelayTokens";
+import {
+  parseManagedRelayTokenResponse,
+  RelayAccessError,
+  relayNetworkOffline,
+  relayRefreshWasRefused,
+  type RelayAccessFailureCode,
+} from "@core/network/managedRelayTokens";
 
 /** This value is also pinned by AndroidManifest.xml and the relay public-client configuration. */
 export const ANDROID_RELAY_REDIRECT = "clipp-relay://oauth/callback";
@@ -88,6 +94,7 @@ export class AndroidManagedRelayAuth {
   private readonly generations = new Map<string, number>();
   private readonly credentialTurns = new Map<string, Promise<void>>();
   private readonly warnings = new Map<string, string>();
+  private readonly failedRefresh = new Map<string, RelayAccessFailureCode>();
 
   constructor(
     private readonly bridge: AndroidRelaySecretBridge,
@@ -172,19 +179,12 @@ export class AndroidManagedRelayAuth {
           { phase: "credential_unavailable", state: "unreadable" },
           this.now()
         );
-        await this.serializedCredential(endpoint, async () => {
-          if (
-            !this.runtimeCurrent(runtimeGeneration) ||
-            (this.generations.get(endpoint) ?? 0) !== generation
-          )
-            return;
-          await this.bridge.eraseCredential(endpoint);
-          this.warnings.set(
-            endpoint,
-            "Stored relay credentials could not be read. Log in again."
-          );
-        });
-        return null;
+        if (
+          !this.runtimeCurrent(runtimeGeneration) ||
+          (this.generations.get(endpoint) ?? 0) !== generation
+        )
+          return null;
+        throw new RelayAccessError("credential_storage_unavailable");
       }
     }
     if (
@@ -193,12 +193,19 @@ export class AndroidManagedRelayAuth {
     )
       return null;
     if (!old) {
+      const failure = this.failedRefresh.get(endpoint);
+      if (failure) throw new RelayAccessError(failure);
       logRelayAccess(
         { phase: "credential_unavailable", state: "missing" },
         this.now()
       );
       return null;
     }
+    if (signal.aborted) throw new RelayAccessError("refresh_not_sent");
+    if (relayNetworkOffline()) throw new RelayAccessError("offline");
+
+    const refreshToken = old;
+    this.renewable.set(endpoint, refreshToken);
     // A refresh can consume its input even when the response or later save fails.
     // Remove the durable old token before sending it, so restart cannot replay it.
     const erased = await this.serializedCredential(endpoint, async () => {
@@ -209,12 +216,12 @@ export class AndroidManagedRelayAuth {
         return false;
       try {
         await this.bridge.eraseCredential(endpoint);
-      } catch (error) {
+      } catch {
         logRelayAccess(
           { phase: "credential_unavailable", state: "erase_failed" },
           this.now()
         );
-        throw error;
+        throw new RelayAccessError("credential_storage_unavailable");
       }
       return true;
     });
@@ -233,7 +240,7 @@ export class AndroidManagedRelayAuth {
         {
           grant_type: "refresh_token",
           client_id: "android",
-          refresh_token: old,
+          refresh_token: refreshToken,
         },
         signal
       );
@@ -247,16 +254,49 @@ export class AndroidManagedRelayAuth {
         { phase: "refresh_failed", reason: relayRefreshFailureReason(error) },
         this.now()
       );
+      if (error instanceof RelayAccessError && error.requestWasNotSent) {
+        this.renewable.set(endpoint, refreshToken);
+        try {
+          await this.serializedCredential(endpoint, async () => {
+            if (
+              !this.runtimeCurrent(runtimeGeneration) ||
+              (this.generations.get(endpoint) ?? 0) !== generation
+            )
+              return;
+            await this.bridge.writeCredential(endpoint, refreshToken);
+          });
+        } catch {
+          if (
+            this.runtimeCurrent(runtimeGeneration) &&
+            (this.generations.get(endpoint) ?? 0) === generation
+          )
+            this.warnings.set(
+              endpoint,
+              "Relay credential is held only in memory. Log in again after restart."
+            );
+        }
+        if (
+          !this.runtimeCurrent(runtimeGeneration) ||
+          (this.generations.get(endpoint) ?? 0) !== generation
+        )
+          return null;
+        throw error;
+      }
       this.access.delete(endpoint);
-      if (error instanceof Error && error.message === "invalid_credentials")
-        return null;
-      throw error;
+      const failure =
+        error instanceof RelayAccessError &&
+        error.code === "relay_refused_refresh"
+          ? error.code
+          : "refresh_outcome_unknown";
+      this.failedRefresh.set(endpoint, failure);
+      throw new RelayAccessError(failure);
     }
     if (
       !this.runtimeCurrent(runtimeGeneration) ||
       (this.generations.get(endpoint) ?? 0) !== generation
     )
       return null;
+    this.failedRefresh.delete(endpoint);
     this.renewable.set(endpoint, result.refresh_token);
     this.access.set(endpoint, {
       token: result.access_token,
@@ -301,11 +341,18 @@ export class AndroidManagedRelayAuth {
     signal?: AbortSignal
   ) {
     const form = new URLSearchParams(fields).toString();
-    if (signal?.aborted) throw new Error("aborted");
-    const nativeResponse = this.bridge.postToken
-      ? await this.bridge.postToken(endpoint, form)
-      : null;
-    if (signal?.aborted) throw new Error("aborted");
+    if (signal?.aborted) throw new RelayAccessError("refresh_not_sent");
+    if (relayNetworkOffline()) throw new RelayAccessError("offline");
+    const nativeResponse = await this.bridge
+      .postToken?.(endpoint, form)
+      .catch((error: unknown) => {
+        if (
+          (error as { message?: unknown } | null)?.message ===
+          "relay_request_not_sent"
+        )
+          throw new RelayAccessError("refresh_not_sent");
+        throw error;
+      });
     const response = nativeResponse
       ? new Response(nativeResponse.body, { status: nativeResponse.status })
       : await this.fetcher(oauthUrl(endpoint, "/oauth/token"), {
@@ -316,6 +363,11 @@ export class AndroidManagedRelayAuth {
           body: form,
           signal,
         });
+    if (
+      fields.grant_type === "refresh_token" &&
+      relayRefreshWasRefused(response.status)
+    )
+      throw new RelayAccessError("relay_refused_refresh");
     return tokenResponse(response);
   }
 
@@ -486,6 +538,7 @@ export class AndroidManagedRelayAuth {
       (this.generations.get(pending.endpoint) ?? 0) !== generation
     )
       throw new Error("login_cancelled");
+    this.failedRefresh.delete(pending.endpoint);
     this.renewable.set(pending.endpoint, result.refresh_token);
     this.access.set(pending.endpoint, {
       token: result.access_token,
@@ -550,6 +603,7 @@ export class AndroidManagedRelayAuth {
     this.workFence?.assertOpen(runtimeGeneration);
     this.access.delete(endpoint);
     this.renewable.delete(endpoint);
+    this.failedRefresh.delete(endpoint);
     this.warnings.delete(endpoint);
     await this.bridge.eraseCredential(endpoint);
   }

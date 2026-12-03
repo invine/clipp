@@ -1,3 +1,7 @@
+import {
+  isRelayAccessFailureCode,
+  type RelayAccessFailureCode,
+} from "../../../packages/core/network/managedRelayTokens";
 import { canonicalDiscoveryUrl } from "../../../packages/core/network/managedRelays";
 
 export const MANAGED_RELAY_PORT = "managed-relay-access-v1";
@@ -8,7 +12,9 @@ export type AccessRequest = {
   runtimeGeneration?: string;
 };
 export type AccessReply =
-  { accessToken: string | null; warning?: string } | { error: string };
+  | { accessToken: string | null; warning?: string }
+  | { failure: RelayAccessFailureCode }
+  | { error: string };
 
 export function parseAccessRequest(value: unknown): AccessRequest | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -53,16 +59,20 @@ export function parseAccessReply(value: unknown): AccessReply | null {
   const reply = value as Record<string, unknown>;
   if (
     Object.keys(reply).some(
-      (key) => !["accessToken", "warning", "error"].includes(key)
+      (key) => !["accessToken", "warning", "failure", "error"].includes(key)
     )
   )
     return null;
-  if (typeof reply.error === "string" && Object.keys(reply).length === 1)
-    return { error: reply.error };
+  if (Object.keys(reply).length === 1) {
+    if (typeof reply.error === "string") return { error: reply.error };
+    if (isRelayAccessFailureCode(reply.failure))
+      return { failure: reply.failure };
+  }
   if (
     (typeof reply.accessToken === "string" || reply.accessToken === null) &&
     (reply.warning === undefined || typeof reply.warning === "string") &&
-    !Object.prototype.hasOwnProperty.call(reply, "error")
+    !Object.prototype.hasOwnProperty.call(reply, "error") &&
+    !Object.prototype.hasOwnProperty.call(reply, "failure")
   ) {
     return {
       accessToken: reply.accessToken as string | null,
