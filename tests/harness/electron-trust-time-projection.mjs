@@ -54,6 +54,7 @@ Object.assign(app, {
   getVersion: () => "0.0.0",
   setPath() {},
   whenReady: async () => {},
+  requestSingleInstanceLock: () => true,
   dock: {
     hide() {
       dockVisible = false;
@@ -126,6 +127,12 @@ class Window extends EventEmitter {
   minimize() {
     this.minimized = true;
     this.emit("minimize");
+  }
+  isMinimized() {
+    return this.minimized;
+  }
+  restore() {
+    this.minimized = false;
   }
   close() {
     let prevented = false;
