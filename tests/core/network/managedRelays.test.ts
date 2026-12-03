@@ -1,3 +1,4 @@
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 jest.mock(
   "@multiformats/multiaddr",
   () => ({
@@ -2037,3 +2038,94 @@ it.each([20, 100])(
     }
   }
 );
+
+it("reports confirmed credential absence only after the pending read finishes", async () => {
+  const { adapter } = adapterHarness();
+  let completeRead!: (token: null) => void;
+  adapter.accessToken = jest.fn(
+    () =>
+      new Promise((resolve) => {
+        completeRead = resolve;
+      })
+  );
+  const states: string[] = [];
+  adapter.onStateChange = (entries) => {
+    states.push(...entries.map(({ status }) => status));
+  };
+  const controller = new ManagedRelayController(adapter);
+  const starting = controller.setConfigurations([
+    {
+      key: "a",
+      name: "Relay",
+      kind: "managed",
+      discoveryUrl: "https://relay.example/v1/relay",
+    },
+  ]);
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(controller.states()[0].status).toBe("connecting");
+    expect(states).not.toContain("login_needed");
+    completeRead(null);
+    await starting;
+    expect(controller.states()[0]).toMatchObject({
+      status: "login_needed",
+      reason: "credential_missing",
+    });
+  } finally {
+    completeRead(null);
+    await controller.stop();
+  }
+});
+
+it("reconnects after a late renewal finds the prior session expired", async () => {
+  jest.useFakeTimers();
+  const { adapter, connection } = adapterHarness();
+  const seen: string[] = [];
+  adapter.onStateChange = (entries) => {
+    seen.push(...entries.map(({ status }) => status));
+  };
+  const controller = new ManagedRelayController(adapter, () => 0);
+  try {
+    const resumedConnection = { ...connection, close: jest.fn(async () => {}) };
+    (adapter.dial as jest.Mock)
+      .mockResolvedValueOnce(connection)
+      .mockResolvedValueOnce(resumedConnection);
+    await controller.setConfigurations([
+      {
+        key: "a",
+        name: "Relay",
+        kind: "managed",
+        discoveryUrl: "https://relay.example/v1/relay",
+      },
+    ]);
+    expect(controller.states()[0].status).toBe("ready");
+    let offline = true;
+    (adapter.accessToken as jest.Mock).mockImplementation(async () => {
+      if (offline) throw new RelayAccessError("offline");
+      return "secret";
+    });
+
+    jest.setSystemTime(Date.now() + 6 * 60 * 60_000);
+    await jest.advanceTimersByTimeAsync(40_500);
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+    expect(controller.states()[0]).toMatchObject({
+      status: "retrying",
+      reason: "offline",
+    });
+    expect(seen).not.toContain("login_needed");
+
+    offline = false;
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(controller.states()[0].status).toBe("ready");
+    expect(adapter.authenticate).toHaveBeenLastCalledWith(
+      resumedConnection,
+      "secret",
+      expect.any(AbortSignal)
+    );
+    expect(adapter.interactiveLogin).not.toHaveBeenCalled();
+  } finally {
+    await controller.stop();
+    jest.useRealTimers();
+  }
+});

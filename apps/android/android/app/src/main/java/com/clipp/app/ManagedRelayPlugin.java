@@ -37,7 +37,7 @@ public final class ManagedRelayPlugin extends Plugin {
             result.put("credential", credentials.read(endpoint));
             call.resolve(result);
         } catch (Exception error) {
-            call.reject("credential_read_failed", error);
+            call.reject("credential_read_failed");
         }
     }
 
@@ -104,6 +104,7 @@ public final class ManagedRelayPlugin extends Plugin {
 
     private void exchange(PluginCall call, String endpoint, String path, String method, String form, String token) {
         HttpURLConnection connection = null;
+        boolean formWriteStarted = false;
         try {
             Uri original = Uri.parse(endpoint);
             URL url = new URL("https", original.getHost(), original.getPort(), path);
@@ -121,7 +122,10 @@ public final class ManagedRelayPlugin extends Plugin {
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                 byte[] bytes = form.getBytes(StandardCharsets.UTF_8);
                 connection.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+                try (OutputStream output = connection.getOutputStream()) {
+                    formWriteStarted = true;
+                    output.write(bytes);
+                }
             }
             int status = connection.getResponseCode();
             if (status >= 300 && status < 400) throw new IllegalStateException("redirect_refused");
@@ -142,7 +146,7 @@ public final class ManagedRelayPlugin extends Plugin {
             result.put("body", bounded.toString(StandardCharsets.UTF_8.name()));
             call.resolve(result);
         } catch (Exception error) {
-            call.reject("relay_http_failed", error);
+            call.reject(form != null && !formWriteStarted ? "relay_request_not_sent" : "relay_http_failed");
         } finally {
             if (connection != null) connection.disconnect();
         }

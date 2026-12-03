@@ -33,9 +33,20 @@ const statusText: Record<RelayState["status"], string> = {
   ready: "Ready",
   degraded: "Degraded: Rendezvous unavailable",
   refused: "Relay limit reached",
-  retrying: "Retrying",
+  retrying: "Reconnecting",
   conflict: "Peer ID conflict",
 };
+
+const credentialStatusText = new Map([
+  ["credential_missing", "No saved sign-in"],
+  ["credential_lost", "Saved sign-in is unreadable"],
+  ["credential_storage_unavailable", "Waiting for credential storage"],
+  ["dns_lookup_failed", "Waiting for relay network access"],
+  ["offline", "Waiting for network access"],
+  ["refresh_not_sent", "Waiting for relay network access"],
+  ["refresh_outcome_unknown", "Sign-in could not be renewed"],
+  ["relay_refused_refresh", "Relay declined renewal"],
+]);
 
 export function ManagedRelaySettings({
   configurations,
@@ -263,6 +274,11 @@ export function ManagedRelaySettings({
         ))}
       {configurations.map((config) => {
         const state = states.find((item) => item.key === config.key);
+        const credentialStatus = credentialStatusText.get(state?.reason ?? "");
+        const status =
+          state?.status === "ready" && state.retryAt && credentialStatus
+            ? "retrying"
+            : state?.status;
         return (
           <div className="managed-relay-item" key={config.key}>
             <div className="relay-identity">
@@ -291,19 +307,19 @@ export function ManagedRelaySettings({
                 : "Unauthenticated Peer ID"}
             </span>
             <div
-              className={`relay-status relay-status-${state?.status ?? "unknown"}`}
+              className={`relay-status relay-status-${status ?? "unknown"}`}
               role="status"
               title={state?.warning || undefined}
             >
               <span className="relay-status-dot" aria-hidden="true" />
-              {state ? statusText[state.status] : "Status unknown"}
-              {state?.reason ? `: ${state.reason}` : ""}
+              {status ? statusText[status] : "Checking relay connection"}
+              {state?.reason ? `: ${credentialStatus ?? state.reason}` : ""}
             </div>
             <div className="relay-row-actions">
               {taskPresentation &&
                 config.kind === "managed" &&
                 onLogin &&
-                (!state || state.status === "login_needed") && (
+                state?.status === "login_needed" && (
                   <button
                     className="text-button relay-quick-login"
                     type="button"
@@ -369,7 +385,7 @@ export function ManagedRelaySettings({
                 >
                   {config.kind === "managed" &&
                     onLogin &&
-                    (!state || state.status === "login_needed") && (
+                    state?.status === "login_needed" && (
                       <button
                         type="button"
                         onClick={() =>

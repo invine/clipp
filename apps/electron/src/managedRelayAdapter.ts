@@ -32,7 +32,7 @@ export function createElectronManagedRelayAdapter(options: {
   onStateChange(states: RelayState[]): void;
 }): ManagedRelayAdapter {
   return {
-    accessToken: (url) => options.auth.accessToken(url),
+    accessToken: (url, signal) => options.auth.accessToken(url, signal),
     async discover(url, token, signal) {
       url = canonicalDiscoveryUrl(url);
       const response = await fetch(url, {

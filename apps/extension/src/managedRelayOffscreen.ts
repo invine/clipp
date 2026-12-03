@@ -4,6 +4,7 @@ import {
   type ManagedRelayAdapter,
   type RelayState,
 } from "../../../packages/core/network/managedRelays";
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 import { logRelayRenewal } from "../../../packages/core/network/managedRelayDiagnostics";
 import { MANAGED_RELAY_PORT, parseAccessReply } from "./managedRelayBridge";
 import {
@@ -34,13 +35,15 @@ function shortAccessToken(
     }, 10_000);
     port.onMessage.addListener((value: unknown) => {
       clearTimeout(timeout);
-      port.disconnect();
       const reply = parseAccessReply(value);
       if (!reply || "error" in reply) {
         reject(new Error("relay_access_unavailable"));
-        return;
+      } else if ("failure" in reply) {
+        reject(new RelayAccessError(reply.failure));
+      } else {
+        resolve(reply);
       }
-      resolve(reply);
+      port.disconnect();
     });
     port.onDisconnect.addListener(() => {
       clearTimeout(timeout);

@@ -6,6 +6,9 @@ import {
 } from "../../../packages/core/network/managedRelayDiagnostics";
 import {
   parseManagedRelayTokenResponse,
+  RelayAccessError,
+  relayNetworkOffline,
+  type RelayAccessFailureCode,
   type ManagedRelayTokenResponse,
 } from "../../../packages/core/network/managedRelayTokens";
 import { MANAGED_RELAY_CREDENTIAL_PREFIX } from "./managedRelayConstants";
@@ -101,12 +104,13 @@ export function createExtensionManagedRelayCredentials(
       new Uint8Array(
         await crypto.subtle.digest("SHA-256", bytes as BufferSource)
       ));
-  const restricted = storage.restrict();
+  let restricted: Promise<void> | undefined;
   const access = new Map<string, { token: string; expiresAt: number }>();
   const renewable = new Map<string, StoredCredential>();
   const flights = new Map<string, Promise<string | null>>();
   const loginFlights = new Map<string, Promise<void>>();
   const warnings = new Set<string>();
+  const failedRefresh = new Map<string, RelayAccessFailureCode>();
   const erasing = new Set<string>();
   const locks = new Map<string, Promise<void>>();
   const generations = new Map<string, number>();
@@ -154,13 +158,31 @@ export function createExtensionManagedRelayCredentials(
     return redirect;
   }
 
+  function restrictStorage(): Promise<void> {
+    return (restricted ??= (async () => {
+      await storage.restrict();
+    })().catch(() => {
+      restricted = undefined;
+      throw new RelayAccessError("credential_storage_unavailable");
+    }));
+  }
+
+  // Restrict the storage area on worker startup before any content script can read it.
+  void restrictStorage().catch(() => undefined);
+
   async function read(discoveryUrl: string): Promise<StoredCredential | null> {
-    await restricted;
+    await restrictStorage();
     const cached = renewable.get(discoveryUrl);
     if (cached) return cached;
-    const stored = await storage.read(key(discoveryUrl));
+    let stored: unknown;
+    try {
+      stored = await storage.read(key(discoveryUrl));
+    } catch {
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
     const parsed = loadedCredential(stored);
-    if (stored != null && !parsed) await storage.remove(key(discoveryUrl));
+    if (stored != null && !parsed)
+      throw new RelayAccessError("credential_lost");
     return parsed;
   }
 
@@ -175,6 +197,7 @@ export function createExtensionManagedRelayCredentials(
       refreshToken: token.refresh_token,
     };
     renewable.set(discoveryUrl, value);
+    failedRefresh.delete(discoveryUrl);
     access.set(discoveryUrl, {
       token: token.access_token,
       expiresAt: now() + token.expires_in * 1000,
@@ -197,18 +220,30 @@ export function createExtensionManagedRelayCredentials(
       assertCurrent(runtimeGeneration);
       const credential = await read(discoveryUrl);
       assertCurrent(runtimeGeneration);
+      if (erasing.has(discoveryUrl)) return null;
       if (!credential || credential.status !== "ready") {
         options.onAccessDiagnostic?.({
           phase: "credential_unavailable",
           state: credential?.status ?? "missing",
         });
+        if (credential?.status === "refreshing")
+          throw new RelayAccessError(
+            failedRefresh.get(discoveryUrl) ?? "refresh_outcome_unknown"
+          );
         return null;
       }
+      if (relayNetworkOffline()) throw new RelayAccessError("offline");
+      renewable.set(discoveryUrl, credential);
       // Durable marker makes a service-worker crash or uncertain HTTP response fail closed.
-      await storage.write(key(discoveryUrl), {
-        status: "refreshing",
-      } satisfies StoredCredential);
+      try {
+        await storage.write(key(discoveryUrl), {
+          status: "refreshing",
+        } satisfies StoredCredential);
+      } catch {
+        throw new RelayAccessError("credential_storage_unavailable");
+      }
       assertCurrent(runtimeGeneration);
+      if (erasing.has(discoveryUrl)) return null;
       renewable.set(discoveryUrl, { status: "refreshing" });
       const form = new URLSearchParams({
         grant_type: "refresh_token",
@@ -217,21 +252,46 @@ export function createExtensionManagedRelayCredentials(
       });
       options.onAccessDiagnostic?.({ phase: "refresh_started" });
       try {
+        const response = await options.fetchToken(
+          tokenEndpoint(discoveryUrl),
+          form
+        );
+        assertCurrent(runtimeGeneration);
+        if (erasing.has(discoveryUrl)) return null;
         const token = await save(
           discoveryUrl,
-          requireToken(
-            await options.fetchToken(tokenEndpoint(discoveryUrl), form)
-          ),
+          requireToken(response),
           runtimeGeneration
         );
         options.onAccessDiagnostic?.({ phase: "refresh_succeeded" });
         return token;
       } catch (error) {
+        assertCurrent(runtimeGeneration);
+        if (erasing.has(discoveryUrl)) return null;
         options.onAccessDiagnostic?.({
           phase: "refresh_failed",
           reason: relayRefreshFailureReason(error),
         });
-        return null;
+        if (error instanceof RelayAccessError && error.requestWasNotSent) {
+          // The HTTP client can report an offline check before it starts the request.
+          renewable.set(discoveryUrl, credential);
+          try {
+            await storage.write(key(discoveryUrl), credential);
+            warnings.delete(discoveryUrl);
+          } catch {
+            warnings.add(discoveryUrl);
+          }
+          assertCurrent(runtimeGeneration);
+          if (erasing.has(discoveryUrl)) return null;
+          throw error;
+        }
+        const failure =
+          error instanceof RelayAccessError &&
+          error.code === "relay_refused_refresh"
+            ? error.code
+            : "refresh_outcome_unknown";
+        failedRefresh.set(discoveryUrl, failure);
+        throw new RelayAccessError(failure);
       }
     });
   }
@@ -292,7 +352,7 @@ export function createExtensionManagedRelayCredentials(
       if (pending) return pending;
       const login = (async () => {
         const redirect = requireRegisteredRedirect();
-        await restricted;
+        await restrictStorage();
         assertCurrent(runtimeGeneration);
         const generation = nextGeneration(url);
         const state = encodeBase64Url(randomBytes(32));
@@ -394,11 +454,12 @@ export function createExtensionManagedRelayCredentials(
       const url = canonicalDiscoveryUrl(discoveryUrl);
       nextGeneration(url);
       erasing.add(url);
-      await restricted;
+      await restrictStorage();
       access.delete(url);
       await withEndpointLock(url, async () => {
         renewable.delete(url);
         warnings.delete(url);
+        failedRefresh.delete(url);
         await storage.remove(key(url));
       });
     },

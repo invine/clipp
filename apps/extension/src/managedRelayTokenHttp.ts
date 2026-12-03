@@ -1,3 +1,9 @@
+import {
+  RelayAccessError,
+  relayNetworkOffline,
+  relayRefreshWasRefused,
+} from "../../../packages/core/network/managedRelayTokens";
+
 type TokenResponse = {
   access_token: string;
   refresh_token: string;
@@ -12,6 +18,7 @@ export async function postManagedRelayToken(
   form: URLSearchParams,
   options: { fetch?: typeof fetch; timeoutMs?: number } = {}
 ): Promise<TokenResponse> {
+  if (relayNetworkOffline()) throw new RelayAccessError("offline");
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 10_000;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -31,6 +38,11 @@ export async function postManagedRelayToken(
       redirect: "error",
       signal: controller.signal,
     });
+    if (
+      form.get("grant_type") === "refresh_token" &&
+      relayRefreshWasRefused(response.status)
+    )
+      throw new RelayAccessError("relay_refused_refresh");
     if (!response.ok)
       throw new Error(
         response.status === 400 || response.status === 401

@@ -174,6 +174,7 @@ globalThis.windowBoundary = {
     },
   },
   safeStorage: { isEncryptionAvailable: () => false },
+  net: { isOnline: () => true },
   shell: { openExternal: denyNetwork },
   Notification: class {
     static isSupported() {
@@ -233,7 +234,7 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() { globalThis.nativeWebRtcCleanups++; }"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,clipboard,safeStorage,shell,Notification}=globalThis.windowBoundary;"
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,clipboard,safeStorage,net,shell,Notification}=globalThis.windowBoundary;"
                   : "export default {};",
             loader: "js",
           }));

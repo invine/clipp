@@ -60,3 +60,18 @@ describe("managed relay offscreen port", () => {
     ).toBeNull();
   });
 });
+
+it("forwards only bounded credential failures from the worker", () => {
+  expect(
+    parseAccessReply({ failure: "credential_storage_unavailable" })
+  ).toEqual({
+    failure: "credential_storage_unavailable",
+  });
+  expect(parseAccessReply({ failure: "relay_refused_refresh" })).toEqual({
+    failure: "relay_refused_refresh",
+  });
+  expect(parseAccessReply({ failure: "private response details" })).toBeNull();
+  expect(
+    parseAccessReply({ failure: "offline", accessToken: null })
+  ).toBeNull();
+});

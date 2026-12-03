@@ -85,14 +85,37 @@ describe("Chrome managed relay credentials", () => {
     fetchToken.mockRejectedValueOnce(
       new Error("private response with token canary")
     );
-    expect(
-      await service.accessToken(endpoint, { forceRefresh: true })
-    ).toBeNull();
+    await expect(
+      service.accessToken(endpoint, { forceRefresh: true })
+    ).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(reportAccess.mock.calls.map(([event]) => event)).toEqual([
       { phase: "cached", expiresAt: 901_000 },
       { phase: "refresh_started" },
       { phase: "refresh_failed", reason: "unexpected_failure" },
     ]);
+  });
+
+  it("retries a temporary local storage read error without losing the existing credential", async () => {
+    const { service, fetchToken, records, identity, storage } = harness();
+    await service.interactiveLogin(endpoint);
+    const read = storage.read.bind(storage);
+    storage.read = jest
+      .fn(read)
+      .mockRejectedValueOnce(new Error("storage temporarily unavailable"));
+    const reopened = createExtensionManagedRelayCredentials({
+      storage,
+      identity,
+      fetchToken,
+      registeredExtensionId: extensionId,
+    });
+    await expect(reopened.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(JSON.stringify([...records.values()])).toContain("refresh-1");
+    expect(fetchToken).toHaveBeenCalledTimes(1);
+    await expect(reopened.accessToken(endpoint)).resolves.toBe("access-1");
   });
 
   it("restricts local storage before credential reads and keeps first adoption empty", async () => {
@@ -195,9 +218,11 @@ describe("Chrome managed relay credentials", () => {
     fetchToken.mockImplementationOnce(async () => {
       throw new Error("response_lost");
     });
-    expect(
-      await service.accessToken(endpoint, { forceRefresh: true })
-    ).toBeNull();
+    await expect(
+      service.accessToken(endpoint, { forceRefresh: true })
+    ).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(JSON.stringify([...records.values()])).toContain("refreshing");
     const restarted = createExtensionManagedRelayCredentials({
       storage,
@@ -205,7 +230,9 @@ describe("Chrome managed relay credentials", () => {
       fetchToken,
       registeredExtensionId: extensionId,
     });
-    expect(await restarted.accessToken(endpoint)).toBeNull();
+    await expect(restarted.accessToken(endpoint)).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(fetchToken).toHaveBeenCalledTimes(2);
   });
 

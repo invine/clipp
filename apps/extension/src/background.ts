@@ -1,3 +1,4 @@
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 import { prepareChromeIdentityRuntime } from "./identityRuntimeRecovery";
 import {
   copyIdentityResetState,
@@ -233,21 +234,49 @@ chrome.runtime.onConnect.addListener((port) => {
       .then(() => managedConfigurationsReady)
       .then(() => {
         identityWork.assertOpen(request.runtimeGeneration);
-        return isConfiguredManagedEndpoint(
-          managedConfigurations,
-          request.discoveryUrl
+        if (
+          !isConfiguredManagedEndpoint(
+            managedConfigurations,
+            request.discoveryUrl
+          )
         )
-          ? managedCredentials.accessToken(request.discoveryUrl)
-          : null;
+          throw new Error("relay_configuration_unavailable");
+        return managedCredentials.accessToken(request.discoveryUrl);
       })
       .then((accessToken) => {
         identityWork.assertOpen(request.runtimeGeneration);
+        if (
+          !isConfiguredManagedEndpoint(
+            managedConfigurations,
+            request.discoveryUrl
+          )
+        ) {
+          port.postMessage({ error: "relay_access_unavailable" });
+          return;
+        }
         port.postMessage({
           accessToken,
           warning: managedCredentials.warning(request.discoveryUrl),
         });
       })
-      .catch(() => port.postMessage({ accessToken: null }));
+      .catch((error) => {
+        try {
+          const current =
+            !identityWork.isFenced() &&
+            identityWork.generation() === request.runtimeGeneration &&
+            isConfiguredManagedEndpoint(
+              managedConfigurations,
+              request.discoveryUrl
+            );
+          port.postMessage(
+            current && error instanceof RelayAccessError
+              ? { failure: error.code }
+              : { error: "relay_access_unavailable" }
+          );
+        } catch {
+          // The offscreen client can retire its request before the owner settles.
+        }
+      });
   });
 });
 

@@ -1,3 +1,4 @@
+import { RelayAccessError } from "./managedRelayTokens.js";
 import { multiaddr } from "@multiformats/multiaddr";
 
 export type RelayConfiguration =
@@ -779,7 +780,7 @@ export class ManagedRelayController {
         accessToken = await this.token(entry);
         if (!this.current(entry, generation)) return;
         if (!accessToken) {
-          this.emit(entry, { status: "login_needed" });
+          this.loginNeeded(entry, "credential_missing");
           return;
         }
         let document = entry.document;
@@ -895,11 +896,7 @@ export class ManagedRelayController {
       const token = await this.token(entry);
       if (!this.current(entry, generation)) return;
       if (!token) {
-        this.emit(entry, {
-          status: "login_needed",
-          reason: "invalid_credentials",
-        });
-        return;
+        throw new RelayAccessError("credential_missing");
       }
       let document = await this.deadline(
         DEADLINES.discovery,
@@ -926,6 +923,10 @@ export class ManagedRelayController {
         });
     } catch (error) {
       if (!this.current(entry, generation)) return;
+      if (error instanceof RelayAccessError && error.requiresLogin) {
+        this.loginNeeded(entry, error.code);
+        return;
+      }
       const code = error instanceof Error ? error.message : "discovery_failed";
       this.emit(entry, { warning: `Discovery refresh failed: ${code}` });
       this.scheduleDiscoveryRefresh(entry, this.now() + 5_000);
@@ -1079,9 +1080,7 @@ export class ManagedRelayController {
     this.emit(entry, {
       status:
         entry.authFailure?.status ?? entry.rendezvousStatus ?? "connecting",
-      reason: entry.authFailure?.status
-        ? entry.authFailure.reason
-        : entry.rendezvousReason,
+      reason: entry.authFailure?.reason ?? entry.rendezvousReason,
       warning: entry.authFailure?.warning,
       retryAt: entry.authFailure
         ? entry.authRetry.retryAt || undefined
@@ -1151,12 +1150,21 @@ export class ManagedRelayController {
     entry.authExpiresAt = result.sessionExpiresAt;
     if (entry.renewTimer) clearTimeout(entry.renewTimer);
     if (entry.authExpiryTimer) clearTimeout(entry.authExpiryTimer);
-    entry.authExpiryTimer = setTimeout(
-      () => {
-        void this.connectionLost(entry.config.key, entry.connection);
-      },
-      Math.max(0, result.sessionExpiresAt - this.now())
-    );
+    const generation = entry.generation;
+    const ownsSession = () =>
+      this.current(entry, generation) && entry.connection === connection;
+    const armExpiry = () => {
+      const timer = setTimeout(
+        () => {
+          if (entry.authExpiryTimer !== timer || !ownsSession()) return;
+          if (this.now() < result.sessionExpiresAt) armExpiry();
+          else void this.connectionLost(entry.config.key, connection);
+        },
+        Math.max(0, result.sessionExpiresAt - this.now())
+      );
+      entry.authExpiryTimer = timer;
+    };
+    armExpiry();
     const now = this.now();
     const delay = Math.max(
       0,
@@ -1166,10 +1174,14 @@ export class ManagedRelayController {
       scheduledAt: now + delay,
       sessionExpiresAt: result.sessionExpiresAt,
     };
-    entry.renewTimer = setTimeout(() => {
+    const timer = setTimeout(() => {
+      if (entry.renewTimer !== timer || !ownsSession()) return;
       this.reportRenewal(connection, { phase: "timer_fired", ...timing });
-      void this.renew(entry);
+      if (this.now() >= result.sessionExpiresAt)
+        void this.connectionLost(entry.config.key, connection);
+      else void this.renew(entry);
     }, delay);
+    entry.renewTimer = timer;
     this.reportRenewal(connection, { phase: "scheduled", ...timing });
   }
   private async renew(entry: Entry): Promise<void> {
@@ -1186,8 +1198,7 @@ export class ManagedRelayController {
           return;
         if (!token) {
           this.reportRenewal(connection, { phase: "token_unavailable" });
-          entry.authFailure = { status: "login_needed" };
-          this.publishSessionState(entry);
+          this.loginNeeded(entry, "credential_missing");
           return;
         }
         stage = "authentication";
@@ -1239,20 +1250,18 @@ export class ManagedRelayController {
     this.reportRenewal(connection, {
       phase: "failed",
       stage,
-      reason: RENEWAL_DIAGNOSTIC_REASONS.has(code)
-        ? code
-        : "unexpected_failure",
+      reason:
+        error instanceof RelayAccessError ||
+        RENEWAL_DIAGNOSTIC_REASONS.has(code)
+          ? code
+          : "unexpected_failure",
     });
-    if (code === "invalid_credentials" || code === "authentication_failed") {
-      if (entry.authRetry.retryTimer) clearTimeout(entry.authRetry.retryTimer);
-      entry.authRetry.retryTimer = undefined;
-      entry.authRetry.retryAt = 0;
-      entry.authFailure = {
-        status: "login_needed",
-        reason: code,
-        warning: "Existing session remains valid until expiry",
-      };
-      this.publishSessionState(entry);
+    if (
+      (error instanceof RelayAccessError && error.requiresLogin) ||
+      code === "invalid_credentials" ||
+      code === "authentication_failed"
+    ) {
+      this.loginNeeded(entry, code);
       return;
     }
     const refusal =
@@ -1267,7 +1276,7 @@ export class ManagedRelayController {
     entry.authRetry.retryAt = this.now() + delay;
     entry.authFailure = {
       status: refusal ? "refused" : undefined,
-      reason: refusal ? code : undefined,
+      reason: refusal || error instanceof RelayAccessError ? code : undefined,
       warning: refusal
         ? undefined
         : "Renewal failed; retrying while the current session remains valid",
@@ -1279,6 +1288,22 @@ export class ManagedRelayController {
       entry.authRetry
     );
   }
+  private loginNeeded(entry: Entry, reason: string): void {
+    if (!entry.connection) {
+      this.emit(entry, { status: "login_needed", reason, retryAt: undefined });
+      return;
+    }
+    if (entry.authRetry.retryTimer) clearTimeout(entry.authRetry.retryTimer);
+    entry.authRetry.retryTimer = undefined;
+    entry.authRetry.retryAt = 0;
+    entry.authFailure = {
+      status: "login_needed",
+      reason,
+      warning: "Existing session remains valid until expiry",
+    };
+    this.publishSessionState(entry);
+  }
+
   private scheduleRetry(
     entry: Entry,
     retry: () => Promise<void>,
@@ -1317,11 +1342,12 @@ export class ManagedRelayController {
       entry.rendezvousStatus = "degraded";
       entry.rendezvousReason = code;
     }
-    if (code === "invalid_credentials" || code === "authentication_failed") {
-      if (repairingRendezvous) {
-        entry.authFailure = { status: "login_needed", reason: code };
-        this.publishSessionState(entry);
-      } else this.emit(entry, { status: "login_needed", reason: code });
+    if (
+      (error instanceof RelayAccessError && error.requiresLogin) ||
+      code === "invalid_credentials" ||
+      code === "authentication_failed"
+    ) {
+      this.loginNeeded(entry, code);
       return;
     }
     const refusal =
