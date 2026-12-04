@@ -100,6 +100,7 @@ import {
   peerIdFromPrivateKeyBase64,
 } from "@core/network/peerId";
 import { LocalStorageBackend } from "./storage";
+import type { AndroidTroubleshootingLogs } from "./troubleshootingLogs";
 import { createAndroidIdentityRotationOwner } from "./identityResetStorage";
 import {
   createAndroidIdentityResetRuntime,
@@ -243,8 +244,8 @@ function logPairing(
 
 export class AndroidClient {
   /** The constructing host owns reset controls; App receives only the client. */
-  static createRuntime() {
-    const client = new AndroidClient();
+  static createRuntime(troubleshootingLogs?: AndroidTroubleshootingLogs) {
+    const client = new AndroidClient(undefined, troubleshootingLogs);
     let stopped: Promise<void> | undefined;
     let starting: Promise<void> | undefined;
     return {
@@ -343,7 +344,9 @@ export class AndroidClient {
       this.autoSync = enabled;
       this.clipExchange.setAutoSync(enabled);
     },
-    applyLogLevel: () => {},
+    applyLogLevel: (level) => {
+      if (this.troubleshootingLogs) log.setLogLevel(level);
+    },
     applySharingLifetime: (value) => {
       this.sharingLifetimeMs = value;
     },
@@ -503,7 +506,8 @@ export class AndroidClient {
   > | null = null;
 
   constructor(
-    private readonly rawStorage: KVStorageBackend = new LocalStorageBackend()
+    private readonly rawStorage: KVStorageBackend = new LocalStorageBackend(),
+    readonly troubleshootingLogs?: AndroidTroubleshootingLogs
   ) {
     this.identityRotation.onStatusChanged((status) => {
       if (status.kind === "manual-reset") {
@@ -1037,7 +1041,12 @@ export class AndroidClient {
         host,
         this.relayAuth,
         this.relaySecrets,
-        () => void this.emitState()
+        () => void this.emitState(),
+        {
+          onIncident: this.troubleshootingLogs?.incidents?.record,
+          onIncidentConfigurations:
+            this.troubleshootingLogs?.incidents?.setConfigurations,
+        }
       )
     );
     this.managedRelays = controller;
@@ -1202,6 +1211,7 @@ export class AndroidClient {
           await this.backgroundContinuity.setEnabledFromUser(true);
         }
         await this.settingsHandler.read();
+        log.info("Android runtime opened");
         this.managedRelayConfigurations = await loadManagedRelayConfigurations(
           this.relayConfigurationStore()
         );
@@ -1455,6 +1465,7 @@ export class AndroidClient {
     this.assertIdentityWorkReady();
     try {
       await this.backgroundContinuity.clearHistory();
+      log.info("Android clipboard history cleared");
     } finally {
       await this.emitState();
     }
@@ -1564,6 +1575,7 @@ export class AndroidClient {
     },
     accept: (next) => {
       this.managedRelayConfigurations = next;
+      this.troubleshootingLogs?.incidents?.setConfigurations(next);
     },
     apply: async (next) => {
       const ordered = next.map((config) =>
@@ -1584,6 +1596,11 @@ export class AndroidClient {
     this.workFence.assertOpen();
     return this.relayMutationOwner.mutate(mutation);
   }
+  recordManagedRelaySignInAction(key: string, endpoint: string): void {
+    if (!this.workFence.isFenced())
+      this.managedRelays?.signInActionRendered(key, endpoint);
+  }
+
   async loginManagedRelay(key: string) {
     this.workFence.assertOpen();
     return performRelayAction(
@@ -1828,8 +1845,10 @@ export class AndroidClient {
   }
 }
 
-export function createAndroidRuntime() {
-  return AndroidClient.createRuntime();
+export function createAndroidRuntime(
+  troubleshootingLogs?: AndroidTroubleshootingLogs
+) {
+  return AndroidClient.createRuntime(troubleshootingLogs);
 }
 
 export function createAndroidClient() {

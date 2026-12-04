@@ -51,8 +51,10 @@ let onProcessQuit = () => {
 Object.assign(app, {
   isPackaged: false,
   getPath: () => directory,
+  getVersion: () => "0.0.0",
   setPath() {},
   whenReady: async () => {},
+  requestSingleInstanceLock: () => true,
   dock: {
     hide() {
       dockVisible = false;
@@ -126,6 +128,12 @@ class Window extends EventEmitter {
     this.minimized = true;
     this.emit("minimize");
   }
+  isMinimized() {
+    return this.minimized;
+  }
+  restore() {
+    this.minimized = false;
+  }
   close() {
     let prevented = false;
     this.emit("close", {
@@ -160,6 +168,7 @@ const handlers = new Map();
 globalThis.windowBoundary = {
   app,
   BrowserWindow: Window,
+  dialog: {},
   Tray,
   Menu: { buildFromTemplate: (value) => value },
   nativeImage: { createFromPath: () => image, createEmpty: () => image },
@@ -174,6 +183,7 @@ globalThis.windowBoundary = {
     },
   },
   safeStorage: { isEncryptionAvailable: () => false },
+  net: { isOnline: () => true },
   shell: { openExternal: denyNetwork },
   Notification: class {
     static isSupported() {
@@ -228,7 +238,7 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() {}"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,clipboard,safeStorage,shell,Notification}=globalThis.windowBoundary;"
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,shell,Notification}=globalThis.windowBoundary;"
                   : "export default {};",
             loader: "js",
           }));

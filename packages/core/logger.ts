@@ -1,6 +1,24 @@
+import {
+  isTroubleshootingEventName,
+  safeTroubleshootingDetails,
+} from "./runtime/troubleshootingEvents.js";
+import type { TroubleshootingEvent } from "./runtime/troubleshootingLogs.js";
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-let currentLevel: LogLevel = "debug";
+let currentLevel: LogLevel | undefined;
+let consoleLevel: LogLevel | undefined;
+let troubleshootingSink: ((event: TroubleshootingEvent) => void) | undefined;
+
+/** A runtime attaches its component-local producer before starting its services. */
+export function setTroubleshootingLogSink(
+  sink: (event: TroubleshootingEvent) => void
+) {
+  troubleshootingSink = sink;
+  return () => {
+    if (troubleshootingSink === sink) troubleshootingSink = undefined;
+  };
+}
 const MAX_LOG_STRING_LENGTH = 256;
 const MAX_LOG_ARRAY_LENGTH = 50;
 // Only fixed classifications may survive redaction; never emit arbitrary text
@@ -83,8 +101,8 @@ export function setLogLevel(level: LogLevel) {
   currentLevel = level;
 }
 
-function shouldLog(level: LogLevel) {
-  return order[level] >= order[currentLevel];
+export function setConsoleLogLevel(level: LogLevel) {
+  consoleLevel = level;
 }
 
 function isBrowserDocumentRuntime() {
@@ -100,14 +118,20 @@ function boundLogString(value: string): string {
 function sanitizeLogArg(
   arg: unknown,
   key?: string,
-  seen = new WeakSet<object>(),
+  seen = new WeakSet<object>()
 ): unknown {
   const normalizedKey = key?.replace(/[^a-z0-9]/gi, "").toLowerCase();
-  if (normalizedKey && REDACTED_LOG_KEYS.has(normalizedKey)) return "[REDACTED]";
+  if (normalizedKey && REDACTED_LOG_KEYS.has(normalizedKey))
+    return "[REDACTED]";
   if (typeof arg === "string") {
     return boundLogString(arg);
   }
-  if (typeof arg === "undefined" || typeof arg === "number" || typeof arg === "boolean" || arg === null) {
+  if (
+    typeof arg === "undefined" ||
+    typeof arg === "number" ||
+    typeof arg === "boolean" ||
+    arg === null
+  ) {
     return arg;
   }
   if (typeof arg === "bigint") return arg.toString();
@@ -116,8 +140,9 @@ function sanitizeLogArg(
     return `[binary ${arg.byteLength} bytes]`;
   }
   if (arg instanceof Error) {
-    const reason = SAFE_ERROR_NAMES.get(arg.name)
-      ?? (SAFE_ERROR_MESSAGES.has(arg.message) ? arg.message : undefined);
+    const reason =
+      SAFE_ERROR_NAMES.get(arg.name) ??
+      (SAFE_ERROR_MESSAGES.has(arg.message) ? arg.message : undefined);
     return {
       name: boundLogString(arg.name),
       message: "[REDACTED]",
@@ -131,7 +156,8 @@ function sanitizeLogArg(
     const sanitized = arg
       .slice(0, MAX_LOG_ARRAY_LENGTH)
       .map((value) => sanitizeLogArg(value, undefined, seen));
-    if (arg.length > MAX_LOG_ARRAY_LENGTH) sanitized.push(`[${arg.length - MAX_LOG_ARRAY_LENGTH} more items]`);
+    if (arg.length > MAX_LOG_ARRAY_LENGTH)
+      sanitized.push(`[${arg.length - MAX_LOG_ARRAY_LENGTH} more items]`);
     seen.delete(arg);
     return sanitized;
   }
@@ -145,7 +171,7 @@ function sanitizeLogArg(
     Object.entries(arg).map(([entryKey, value]) => [
       entryKey,
       sanitizeLogArg(value, entryKey, seen),
-    ]),
+    ])
   );
   seen.delete(arg);
   return sanitized;
@@ -163,25 +189,50 @@ function serializeLogArg(arg: unknown): string {
 }
 
 function consoleArgs(message: string, details: unknown[]): unknown[] {
-  const sanitized = [boundLogString(message), ...details.map((detail) => (
-    typeof detail === "string" ? "[REDACTED]" : sanitizeLogArg(detail)
-  ))];
+  const sanitized = [
+    boundLogString(message),
+    ...details.map((detail) =>
+      typeof detail === "string" ? "[REDACTED]" : sanitizeLogArg(detail)
+    ),
+  ];
   if (!isBrowserDocumentRuntime()) return sanitized;
   return [sanitized.map(serializeLogArg).join(" ")];
 }
 
+function emit(level: LogLevel, message: string, details: unknown[]) {
+  if (
+    order[level] >= order[currentLevel ?? "info"] &&
+    troubleshootingSink &&
+    isTroubleshootingEventName(message)
+  ) {
+    try {
+      const safeDetails = safeTroubleshootingDetails(details[0]);
+      troubleshootingSink({
+        at: Date.now(),
+        level,
+        event: message,
+        ...(safeDetails && { details: safeDetails }),
+      });
+    } catch {
+      // Troubleshooting evidence must never prevent the underlying operation.
+    }
+  }
+  if (order[level] >= order[consoleLevel ?? currentLevel ?? "debug"])
+    console[level](...consoleArgs(message, details));
+}
+
 export function debug(message: string, ...details: unknown[]) {
-  if (shouldLog("debug")) console.debug(...consoleArgs(message, details));
+  emit("debug", message, details);
 }
 
 export function info(message: string, ...details: unknown[]) {
-  if (shouldLog("info")) console.info(...consoleArgs(message, details));
+  emit("info", message, details);
 }
 
 export function warn(message: string, ...details: unknown[]) {
-  if (shouldLog("warn")) console.warn(...consoleArgs(message, details));
+  emit("warn", message, details);
 }
 
 export function error(message: string, ...details: unknown[]) {
-  if (shouldLog("error")) console.error(...consoleArgs(message, details));
+  emit("error", message, details);
 }

@@ -1,3 +1,9 @@
+import {
+  isRelayIncidentReference,
+  type RelayIncidentContext,
+} from "../../../packages/core/network/relaySignInIncidents";
+import { startChromeTroubleshootingLogs } from "./troubleshootingLogs";
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 import { prepareChromeIdentityRuntime } from "./identityRuntimeRecovery";
 import {
   copyIdentityResetState,
@@ -194,6 +200,51 @@ const identitySvc = createRuntimeIdentityManager({
 const OFFSCREEN_URL = chrome.runtime.getURL("offscreen.html");
 const POPUP_URL = chrome.runtime.getURL("src/popup.html");
 const OPTIONS_URL = chrome.runtime.getURL("src/options.html");
+const troubleshooting = startChromeTroubleshootingLogs(chrome.runtime, {
+  popupUrl: POPUP_URL,
+  optionsUrl: OPTIONS_URL,
+  offscreenUrl: OFFSCREEN_URL,
+});
+void managedConfigurationsReady
+  .then(() => {
+    troubleshooting.incidents.setConfigurations(managedConfigurations);
+  })
+  .catch(() => undefined);
+
+function ownsIncidentScope(key: string, url: string): boolean {
+  return managedConfigurations.some(
+    (entry) =>
+      entry.kind === "managed" &&
+      entry.key === key &&
+      entry.discoveryUrl === url
+  );
+}
+
+function incidentContext(
+  url: string,
+  key: string,
+  attempt: string,
+  runtimeGeneration: string | undefined
+): RelayIncidentContext {
+  return {
+    attempt,
+    record(event) {
+      if (
+        !identityWork.isFenced() &&
+        identityWork.generation() === runtimeGeneration &&
+        ownsIncidentScope(key, url)
+      )
+        troubleshooting.incidents.record(url, attempt, event);
+    },
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  const pending = troubleshooting.handle(message, sender);
+  if (!pending) return;
+  void pending.then(reply, () => reply({ ok: false }));
+  return true;
+});
 function publishIdentityResetState(state: IdentityResetState) {
   chrome.runtime.sendMessage(
     { type: "identityResetStateChanged", state: copyIdentityResetState(state) },
@@ -233,21 +284,62 @@ chrome.runtime.onConnect.addListener((port) => {
       .then(() => managedConfigurationsReady)
       .then(() => {
         identityWork.assertOpen(request.runtimeGeneration);
-        return isConfiguredManagedEndpoint(
-          managedConfigurations,
-          request.discoveryUrl
+        if (
+          !isConfiguredManagedEndpoint(
+            managedConfigurations,
+            request.discoveryUrl
+          )
         )
-          ? managedCredentials.accessToken(request.discoveryUrl)
-          : null;
+          throw new Error("relay_configuration_unavailable");
+        const scope = request.incident;
+        const diagnostics = scope
+          ? incidentContext(
+              request.discoveryUrl,
+              scope.configurationKey,
+              scope.attempt,
+              request.runtimeGeneration
+            )
+          : undefined;
+        return diagnostics
+          ? managedCredentials.accessToken(request.discoveryUrl, {
+              diagnostics,
+            })
+          : managedCredentials.accessToken(request.discoveryUrl);
       })
       .then((accessToken) => {
         identityWork.assertOpen(request.runtimeGeneration);
+        if (
+          !isConfiguredManagedEndpoint(
+            managedConfigurations,
+            request.discoveryUrl
+          )
+        ) {
+          port.postMessage({ error: "relay_access_unavailable" });
+          return;
+        }
         port.postMessage({
           accessToken,
           warning: managedCredentials.warning(request.discoveryUrl),
         });
       })
-      .catch(() => port.postMessage({ accessToken: null }));
+      .catch((error) => {
+        try {
+          const current =
+            !identityWork.isFenced() &&
+            identityWork.generation() === request.runtimeGeneration &&
+            isConfiguredManagedEndpoint(
+              managedConfigurations,
+              request.discoveryUrl
+            );
+          port.postMessage(
+            current && error instanceof RelayAccessError
+              ? { failure: error.code }
+              : { error: "relay_access_unavailable" }
+          );
+        } catch {
+          // The offscreen client can retire its request before the owner settles.
+        }
+      });
   });
 });
 
@@ -348,6 +440,7 @@ async function initializeOffscreen(): Promise<void> {
   if (!offscreenInitFlight) {
     offscreenInitFlight = (async () => {
       await managedConfigurationsReady;
+      await troubleshooting.synchronizeOffscreen();
       const transportOwner = (offscreenTransportOwner ??= crypto.randomUUID());
       await sendOffscreen({
         action: "init",
@@ -390,6 +483,7 @@ async function stopOffscreenDocument(retire = false): Promise<void> {
       );
     });
   }
+  await troubleshooting.flushOffscreen();
   offscreenInitialized = false;
   offscreenOwned = false;
   await offscreen.closeDocument?.();
@@ -531,7 +625,7 @@ const settingsHandler = createSettingsHandler({
     autoSync = enabled;
     clipExchange.setAutoSync(enabled);
   },
-  applyLogLevel: (level) => log.setLogLevel(level),
+  applyLogLevel: troubleshooting.applyLogLevel,
   applySharingLifetime: (value) => {
     sharingLifetimeMs = value;
   },
@@ -1145,6 +1239,11 @@ const relayMutationOwner = createChromeRelayMutationOwner({
   write: (next) => managedConfigurationStore.writeNewModel(next),
   accept: (next) => {
     managedConfigurations = next;
+    try {
+      troubleshooting.incidents.setConfigurations(next);
+    } catch {
+      // A diagnostics observer cannot change the configuration result.
+    }
   },
   apply: async (next) => {
     await offscreenReady;
@@ -1156,6 +1255,7 @@ const relayMutationOwner = createChromeRelayMutationOwner({
 });
 chrome.runtime.onMessage.addListener(
   function handleRuntimeMessage(msg, sender, sendResponse) {
+    if (typeof msg?.type !== "string") return;
     // The management installer owns these callbacks, including reset-time status.
     if (
       [
@@ -1297,11 +1397,26 @@ chrome.runtime.onMessage.addListener(
           (entry) => entry.key === msg.key
         );
         if (!config) throw new Error("relay_not_found");
+        if (msg.type === "managedRelaySignInActionRendered") {
+          if (
+            config.kind === "managed" &&
+            config.discoveryUrl === msg.endpoint &&
+            managedStates.some(
+              (state) =>
+                state.key === config.key && state.status === "login_needed"
+            )
+          )
+            troubleshooting.incidents.record(config.discoveryUrl, undefined, {
+              phase: "sign_in_action_rendered",
+            });
+          return { ok: true };
+        }
         if (
           msg.type === "managedRelayLogin" ||
           msg.type === "managedRelayAccount" ||
           msg.type === "managedRelayRetry"
         ) {
+          let loginPending = false;
           const result = await performRelayAction(
             msg.type === "managedRelayAccount"
               ? "portal-opened"
@@ -1317,9 +1432,33 @@ chrome.runtime.onMessage.addListener(
                 if (msg.type === "managedRelayLogin") {
                   if (config.kind !== "managed")
                     throw new Error("relay_login_not_supported");
-                  await managedCredentials.interactiveLogin(
-                    config.discoveryUrl
+                  const diagnostics = incidentContext(
+                    config.discoveryUrl,
+                    config.key,
+                    globalThis.crypto.randomUUID(),
+                    identityWork.generation()
                   );
+                  diagnostics.record({ phase: "trigger", trigger: "sign_in" });
+                  try {
+                    await managedCredentials.interactiveLogin(
+                      config.discoveryUrl,
+                      diagnostics
+                    );
+                  } catch (error) {
+                    diagnostics.record({
+                      phase: "refresh_failed",
+                      reason:
+                        error instanceof RelayAccessError
+                          ? error.code
+                          : "unknown",
+                    });
+                    if (
+                      !(error instanceof RelayAccessError) ||
+                      !error.canResumeLoginGrantExchange
+                    )
+                      throw error;
+                    loginPending = true;
+                  }
                 }
                 // The configuration may have been removed while the auth browser was open.
                 if (
@@ -1344,7 +1483,13 @@ chrome.runtime.onMessage.addListener(
               await sharedRuntime.publishState();
             }
           );
-          return { ok: true, result };
+          return {
+            ok: true,
+            result:
+              loginPending && result.status === "authenticated"
+                ? { ...result, status: "retry-requested" }
+                : result,
+          };
         }
         throw new Error("unknown_relay_action");
       })()
@@ -1476,6 +1621,7 @@ chrome.runtime.onMessage.addListener(
       Promise.all([historyPolicyReady, autoSyncReady])
         .then(() => clipboard.clearHistory(() => history.clearAll()))
         .then(() => {
+          log.info("Clipboard History cleared");
           sendResponse({ ok: true });
         })
         .catch((err) => {
@@ -1812,6 +1958,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   } catch {
     sendResponse({ ok: false, error: "identity_runtime_retired" });
     return false;
+  }
+  if (msg?.action === "managedRelayIncident") {
+    if (
+      typeof msg.discoveryUrl === "string" &&
+      typeof msg.configurationKey === "string" &&
+      ownsIncidentScope(msg.configurationKey, msg.discoveryUrl) &&
+      (msg.attempt === undefined || isRelayIncidentReference(msg.attempt))
+    )
+      troubleshooting.incidents.record(
+        msg.discoveryUrl,
+        msg.attempt,
+        msg.event
+      );
+    return;
   }
   if (msg?.action === "managedRelayStates") {
     if (

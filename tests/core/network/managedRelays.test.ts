@@ -1,3 +1,4 @@
+import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 jest.mock(
   "@multiformats/multiaddr",
   () => ({
@@ -110,6 +111,41 @@ function adapterHarness() {
 }
 
 describe("managed relay controller", () => {
+  it("retries an interrupted sign-in enrollment without reopening the browser", async () => {
+    jest.useFakeTimers();
+    const { adapter } = adapterHarness();
+    const getToken = jest
+      .fn(async (): Promise<string | null> => "same-grant-access")
+      .mockResolvedValueOnce(null);
+    adapter.accessToken = getToken;
+    const authorize = jest.fn(async () => {
+      throw new RelayAccessError("refresh_outcome_pending");
+    });
+    adapter.interactiveLogin = authorize;
+    const controller = new ManagedRelayController(adapter, () => 0);
+    try {
+      await controller.setConfigurations([
+        {
+          key: "a",
+          name: "Alpha",
+          kind: "managed",
+          discoveryUrl: "https://relay.example/v1/relay",
+        },
+      ]);
+      expect(controller.states()[0].status).toBe("login_needed");
+      await expect(controller.requestLogin("a")).resolves.toMatchObject({
+        status: "retrying",
+        reason: "refresh_outcome_pending",
+      });
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(controller.states()[0].status).toBe("ready");
+      expect(authorize).toHaveBeenCalledTimes(1);
+    } finally {
+      await controller.stop();
+      jest.useRealTimers();
+    }
+  });
+
   it("establishes a managed relay only after verified dial and authentication", async () => {
     const { adapter, calls } = adapterHarness();
     const controller = new ManagedRelayController(adapter);
@@ -2037,3 +2073,133 @@ it.each([20, 100])(
     }
   }
 );
+
+it("reports confirmed credential absence only after the pending read finishes", async () => {
+  const { adapter } = adapterHarness();
+  let completeRead!: (token: null) => void;
+  adapter.accessToken = jest.fn(
+    () =>
+      new Promise((resolve) => {
+        completeRead = resolve;
+      })
+  );
+  const states: string[] = [];
+  adapter.onStateChange = (entries) => {
+    states.push(...entries.map(({ status }) => status));
+  };
+  const controller = new ManagedRelayController(adapter);
+  const starting = controller.setConfigurations([
+    {
+      key: "a",
+      name: "Relay",
+      kind: "managed",
+      discoveryUrl: "https://relay.example/v1/relay",
+    },
+  ]);
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(controller.states()[0].status).toBe("connecting");
+    expect(states).not.toContain("login_needed");
+    completeRead(null);
+    await starting;
+    expect(controller.states()[0]).toMatchObject({
+      status: "login_needed",
+      reason: "credential_missing",
+    });
+  } finally {
+    completeRead(null);
+    await controller.stop();
+  }
+});
+
+it("reconnects after a late renewal finds the prior session expired", async () => {
+  jest.useFakeTimers();
+  const { adapter, connection } = adapterHarness();
+  const seen: string[] = [];
+  adapter.onStateChange = (entries) => {
+    seen.push(...entries.map(({ status }) => status));
+  };
+  const controller = new ManagedRelayController(adapter, () => 0);
+  try {
+    const resumedConnection = { ...connection, close: jest.fn(async () => {}) };
+    (adapter.dial as jest.Mock)
+      .mockResolvedValueOnce(connection)
+      .mockResolvedValueOnce(resumedConnection);
+    await controller.setConfigurations([
+      {
+        key: "a",
+        name: "Relay",
+        kind: "managed",
+        discoveryUrl: "https://relay.example/v1/relay",
+      },
+    ]);
+    expect(controller.states()[0].status).toBe("ready");
+    let offline = true;
+    (adapter.accessToken as jest.Mock).mockImplementation(async () => {
+      if (offline) throw new RelayAccessError("offline");
+      return "secret";
+    });
+
+    jest.setSystemTime(Date.now() + 6 * 60 * 60_000);
+    await jest.advanceTimersByTimeAsync(40_500);
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+    expect(controller.states()[0]).toMatchObject({
+      status: "retrying",
+      reason: "offline",
+    });
+    expect(seen).not.toContain("login_needed");
+
+    offline = false;
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(controller.states()[0].status).toBe("ready");
+    expect(adapter.authenticate).toHaveBeenLastCalledWith(
+      resumedConnection,
+      "secret",
+      expect.any(AbortSignal)
+    );
+    expect(adapter.interactiveLogin).not.toHaveBeenCalled();
+  } finally {
+    await controller.stop();
+    jest.useRealTimers();
+  }
+});
+
+test("joins the credential owner's evidence to the sign-in decision and the rendered action", async () => {
+  const { adapter } = adapterHarness();
+  const config = {
+    kind: "managed" as const,
+    key: "relay",
+    name: "Relay",
+    discoveryUrl: "https://relay.example/v1/relay",
+  };
+  const observed: Array<[string | undefined, string]> = [];
+  adapter.onIncident = (_url, attempt, event) =>
+    observed.push([attempt, event.phase]);
+  adapter.accessToken = async (_url, _signal, diagnostics) => {
+    diagnostics?.record({ phase: "credential_read", state: "ready" });
+    diagnostics?.record({
+      phase: "refresh_failed",
+      reason: "relay_refused_refresh",
+    });
+    throw new RelayAccessError("relay_refused_refresh");
+  };
+  const controller = new ManagedRelayController(adapter);
+  await controller.setConfigurations([config]);
+  expect(controller.states()[0]?.status).toBe("login_needed");
+  expect(observed.map(([, phase]) => phase)).toEqual([
+    "trigger",
+    "credential_read",
+    "refresh_failed",
+    "sign_in_required",
+  ]);
+  controller.signInActionRendered(
+    config.key,
+    "https://replaced.example/v1/relay"
+  );
+  expect(observed).toHaveLength(4);
+  controller.signInActionRendered(config.key, config.discoveryUrl);
+  expect(observed.at(-1)?.[1]).toBe("sign_in_action_rendered");
+  expect(observed[0][0]).toMatch(/^[a-f0-9-]{36}$/);
+  expect(new Set(observed.map(([attempt]) => attempt)).size).toBe(1);
+});

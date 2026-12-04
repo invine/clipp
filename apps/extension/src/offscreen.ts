@@ -1,3 +1,4 @@
+import { startChromeOffscreenLogs } from "./troubleshootingLogs";
 import { writeAcceptanceMemoryClipboard } from "./acceptanceClipboardStartup";
 import { createLibp2pMessagingTransport } from "../../../packages/core/network/engine";
 import {
@@ -47,6 +48,8 @@ import {
 } from "./clipboardBridge";
 import { createOffscreenClipboardWriter } from "./offscreenClipboard";
 import { extensionRelayTransportAllows } from "./relayAcceptance";
+
+startChromeOffscreenLogs(chrome.runtime);
 
 const acceptanceTransport = __CLIPP_RELAY_ACCEPTANCE_TRANSPORT__ ?? undefined;
 const acceptanceMemory =

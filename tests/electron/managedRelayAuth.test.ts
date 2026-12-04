@@ -1,3 +1,4 @@
+import { deviceRecoveryReply } from "../fixtures/deviceRecoveryReply";
 import { request } from "node:http";
 jest.mock("electron", () => ({ shell: { openExternal: jest.fn() } }), {
   virtual: true,
@@ -20,64 +21,76 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
   let clock = 1_000_000;
   let failSave = false;
   let failRead = false;
+  let encryptionAvailable = secure;
+  let online = true;
   let saveGate: Promise<void> | null = null;
   let releaseSave: (() => void) | null = null;
   let tokenGate: Promise<void> | null = null;
   let releaseToken: (() => void) | null = null;
+  let enteredToken: (() => void) | undefined;
+  let tokenStarted: Promise<void> | undefined;
   let tokenFailure: unknown;
-  const auth = createElectronManagedRelayAuth({
-    storage: {
-      get: async (key) => {
-        if (failRead) {
-          failRead = false;
-          throw new Error("read_failed");
-        }
-        return data.get(key) ?? null;
-      },
-      set: async (key, value) => {
-        if (saveGate) await saveGate;
-        if (failSave) throw new Error("storage_failed");
-        data.set(key, value);
-      },
-      delete: async (key) => {
-        data.delete(key);
-      },
-    },
-    protection: {
-      isEncryptionAvailable: () => secure,
-      // Linux treats an unknown backend as memory-only even when encryption is available.
-      getSelectedStorageBackend: () =>
-        secure ? "gnome_libsecret" : "basic_text",
-      encryptString: (value) => Buffer.from(`encrypted:${value}`),
-      decryptString: (value) => {
-        const text = value.toString();
-        if (!text.startsWith("encrypted:")) throw new Error("unreadable");
-        return text.slice("encrypted:".length);
-      },
-    },
-    openExternal: async (url) => {
-      opened.push(url);
-    },
-    postToken: useFetch
-      ? undefined
-      : async (_url, params) => {
-          if (tokenGate && params.get("grant_type") === "refresh_token")
-            await tokenGate;
-          posts.push(params);
-          if (tokenFailure) throw tokenFailure;
-          return (
-            tokenResponse ?? {
-              access_token: `access-${posts.length}`,
-              refresh_token: `refresh-${posts.length}`,
-              token_type: "Bearer",
-              expires_in: 900,
-            }
-          );
+  const reopen = () =>
+    createElectronManagedRelayAuth({
+      storage: {
+        get: async (key) => {
+          if (failRead) {
+            failRead = false;
+            throw new Error("read_failed");
+          }
+          return data.get(key) ?? null;
         },
-    now: () => clock,
-  });
+        set: async (key, value) => {
+          if (saveGate) await saveGate;
+          if (failSave) {
+            failSave = false;
+            throw new Error("storage_failed");
+          }
+          data.set(key, value);
+        },
+        delete: async (key) => {
+          data.delete(key);
+        },
+      },
+      protection: {
+        isEncryptionAvailable: () => encryptionAvailable,
+        // Linux treats an unknown backend as memory-only even when encryption is available.
+        getSelectedStorageBackend: () =>
+          secure ? "gnome_libsecret" : "basic_text",
+        encryptString: (value) => Buffer.from(`encrypted:${value}`),
+        decryptString: (value) => {
+          const text = value.toString();
+          if (!text.startsWith("encrypted:")) throw new Error("unreadable");
+          return text.slice("encrypted:".length);
+        },
+      },
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+      isOnline: () => online,
+      postToken: useFetch
+        ? undefined
+        : async (_url, params) => {
+            if (tokenGate && params.get("grant_type") === "refresh_token") {
+              enteredToken?.();
+              await tokenGate;
+            }
+            posts.push(params);
+            if (tokenFailure) throw tokenFailure;
+            return (
+              tokenResponse ?? {
+                access_token: `access-${posts.length}`,
+                refresh_token: `refresh-${posts.length}`,
+                token_type: "Bearer",
+                expires_in: 900,
+              }
+            );
+          },
+      now: () => clock,
+    });
   return {
-    auth,
+    auth: reopen(),
+    reopen,
     data,
     opened,
     posts,
@@ -89,6 +102,12 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
     },
     failNextSave: () => {
       failSave = true;
+    },
+    setOnline: (available: boolean) => {
+      online = available;
+    },
+    setEncryptionAvailable: (available: boolean) => {
+      encryptionAvailable = available;
     },
     failNextRead: () => {
       failRead = true;
@@ -102,7 +121,11 @@ function fixture(secure = true, useFetch = false, tokenResponse?: unknown) {
         saveGate = null;
       };
     },
+    waitForRefreshRequest: () => tokenStarted,
     holdToken: () => {
+      tokenStarted = new Promise<void>((resolve) => {
+        enteredToken = resolve;
+      });
       tokenGate = new Promise<void>((resolve) => {
         releaseToken = resolve;
       });
@@ -126,6 +149,249 @@ async function callback(url: URL): Promise<number> {
 }
 
 describe("Electron managed relay authorization", () => {
+  it.each([
+    "reply lost",
+    "successor write failed",
+    "grant revoked",
+    "relay removed",
+  ])(
+    "resumes the original grant after restart when the %s",
+    async (interruption) => {
+      const { auth, reopen, data, opened, advance, failNextSave } = fixture(
+        true,
+        true
+      );
+      let committed = false;
+      let exchanged: string | null = null;
+      let deviceKey: string | null = null;
+      let signalRecovery: () => void = () => {};
+      const recovering = new Promise<void>((resolve) => {
+        signalRecovery = resolve;
+      });
+      let releaseRecovery: () => void = () => {};
+      const recoveryReply = new Promise<void>((resolve) => {
+        releaseRecovery = resolve;
+      });
+      const rotated = {
+        access_token: "access-for-original-grant",
+        refresh_token: "successor-of-original-grant",
+        token_type: "Bearer",
+        expires_in: 900,
+      };
+      const fetchToken = jest
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (_url, request) => {
+          if (request?.method === "GET")
+            return Response.json({ login_grant_recovery: 2 });
+          const form = new URLSearchParams(String(request?.body));
+          if (form.get("grant_type") === "clipp_recover_login_grant") {
+            expect(committed).toBe(true);
+            expect(form.get("recovery_exchange_id")).toBe(exchanged);
+            expect(form.has("refresh_token")).toBe(false);
+            if (interruption === "grant revoked")
+              return Response.json({ error: "invalid_grant" }, { status: 401 });
+            if (interruption === "relay removed") {
+              signalRecovery();
+              await recoveryReply;
+            }
+            return Response.json(
+              deviceRecoveryReply(deviceKey, exchanged, rotated)
+            );
+          }
+          expect(committed).toBe(false);
+          expect(form.get("grant_type")).toBe("refresh_token");
+          expect(form.get("refresh_token")).toBe("original-refresh");
+          expect(form.get("recovery_secret")).toHaveLength(43);
+          expect(data.size).toBe(1);
+          exchanged = form.get("recovery_exchange_id");
+          deviceKey = form.get("recovery_device_key");
+          expect(exchanged).toHaveLength(43);
+          committed = true;
+          if (interruption !== "successor write failed")
+            throw new TypeError("private reply canary");
+          failNextSave();
+          return Response.json(rotated);
+        });
+      try {
+        await auth.acceptTokens(endpoint, {
+          access_token: "initial-access",
+          refresh_token: "original-refresh",
+          token_type: "Bearer",
+          expires_in: 1,
+        });
+        advance(1_100);
+        await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+          requiresLogin: false,
+          code:
+            interruption === "successor write failed"
+              ? "credential_storage_unavailable"
+              : "refresh_outcome_pending",
+        });
+        expect(opened).toHaveLength(0);
+        const restarted = reopen();
+        if (interruption === "grant revoked") {
+          await expect(restarted.accessToken(endpoint)).rejects.toMatchObject({
+            requiresLogin: true,
+            code: "relay_refused_refresh",
+          });
+          expect(data.size).toBe(0);
+          expect(await reopen().accessToken(endpoint)).toBeNull();
+          return;
+        }
+        if (interruption === "relay removed") {
+          const attempt = restarted.accessToken(endpoint);
+          await recovering;
+          await restarted.erase(endpoint);
+          releaseRecovery();
+          expect(await attempt).toBeNull();
+          expect(data.size).toBe(0);
+          expect(await reopen().accessToken(endpoint)).toBeNull();
+          return;
+        }
+        const tokens = await Promise.all([
+          restarted.accessToken(endpoint),
+          restarted.accessToken(endpoint),
+        ]);
+        expect(tokens).toEqual([rotated.access_token, rotated.access_token]);
+        const posts = fetchToken.mock.calls.filter(
+          ([, init]) => init?.method === "POST"
+        );
+        expect(posts).toHaveLength(2);
+        expect(opened).toHaveLength(0);
+      } finally {
+        fetchToken.mockRestore();
+      }
+    }
+  );
+
+  it("enrolls a browser authorization once and recovers the same grant after an interrupted reply", async () => {
+    const { auth, reopen, opened } = fixture(true, true);
+    let enrollment: string | null = null;
+    let deviceKey: string | null = null;
+    const postTypes: string[] = [];
+    const fetchToken = jest
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, request) => {
+        if (request?.method === "GET")
+          return Response.json({ login_grant_recovery: 2 });
+        const form = new URLSearchParams(String(request?.body));
+        const kind = form.get("grant_type") ?? "";
+        postTypes.push(kind);
+        if (kind === "authorization_code") {
+          expect(enrollment).toBeNull();
+          enrollment = form.get("recovery_exchange_id");
+          deviceKey = form.get("recovery_device_key");
+          expect(enrollment).toHaveLength(43);
+          expect(form.get("code")).toBe("single-use-code");
+          expect(form.get("recovery_secret")).toHaveLength(43);
+          throw new Error("response lost");
+        }
+        expect(kind).toBe("clipp_recover_login_grant");
+        expect(form.get("recovery_exchange_id")).toBe(enrollment);
+        expect(form.has("code")).toBe(false);
+        return Response.json(
+          deviceRecoveryReply(deviceKey, enrollment, {
+            access_token: "access-from-enrollment",
+            refresh_token: "refresh-from-enrollment",
+            token_type: "Bearer",
+            expires_in: 900,
+          })
+        );
+      });
+    try {
+      const login = auth.interactiveLogin(endpoint);
+      const interrupted = expect(login).rejects.toMatchObject({
+        code: "refresh_outcome_pending",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const authorization = new URL(opened[0]);
+      const redirect = new URL(authorization.searchParams.get("redirect_uri")!);
+      redirect.searchParams.set(
+        "state",
+        authorization.searchParams.get("state")!
+      );
+      redirect.searchParams.set("code", "single-use-code");
+      expect(await callback(redirect)).toBe(200);
+      await interrupted;
+      expect(await reopen().accessToken(endpoint)).toBe(
+        "access-from-enrollment"
+      );
+      expect(opened).toHaveLength(1);
+      expect(postTypes).toEqual([
+        "authorization_code",
+        "clipp_recover_login_grant",
+      ]);
+    } finally {
+      fetchToken.mockRestore();
+    }
+  });
+
+  it.each([
+    "temporary protection write failure",
+    "memory-only protection backend",
+  ])(
+    "keeps an authorization code out of any unprotected record with a %s",
+    async (scenario) => {
+      const transient = scenario === "temporary protection write failure";
+      const { auth, reopen, data, opened, failNextSave, advance } = fixture(
+        transient,
+        true
+      );
+      const posts: URLSearchParams[] = [];
+      const fetchToken = jest
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (_url, request) => {
+          if (request?.method === "GET")
+            return Response.json({ login_grant_recovery: 2 });
+          posts.push(new URLSearchParams(String(request?.body)));
+          return Response.json({
+            access_token: "memory-access",
+            refresh_token: "memory-refresh",
+            token_type: "Bearer",
+            expires_in: 900,
+          });
+        });
+      try {
+        if (transient) failNextSave();
+        const login = auth.interactiveLogin(endpoint);
+        const finished = transient
+          ? expect(login).rejects.toMatchObject({
+              code: "credential_storage_unavailable",
+            })
+          : expect(login).resolves.toBeUndefined();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const authorization = new URL(opened[0]);
+        const redirect = new URL(
+          authorization.searchParams.get("redirect_uri")!
+        );
+        redirect.searchParams.set(
+          "state",
+          authorization.searchParams.get("state")!
+        );
+        redirect.searchParams.set("code", "fresh-code");
+        expect(await callback(redirect)).toBe(200);
+        await finished;
+        if (transient) {
+          expect(posts).toHaveLength(0);
+        } else {
+          expect(await auth.accessToken(endpoint)).toBe("memory-access");
+          advance(901_000);
+          expect(await auth.accessToken(endpoint)).toBe("memory-access");
+          expect(posts.map((form) => form.get("grant_type"))).toEqual([
+            "authorization_code",
+            "refresh_token",
+          ]);
+          expect(posts.some((form) => form.has("recovery_secret"))).toBe(false);
+        }
+        expect(data.size).toBe(0);
+        expect(await reopen().accessToken(endpoint)).toBeNull();
+        expect(opened).toHaveLength(1);
+      } finally {
+        fetchToken.mockRestore();
+      }
+    }
+  );
+
   it("logs cached access and refresh failure without exposing credentials or raw errors", async () => {
     const debug = jest.spyOn(console, "debug").mockImplementation(() => {});
     try {
@@ -139,7 +405,9 @@ describe("Electron managed relay authorization", () => {
       expect(await auth.accessToken(endpoint)).toBe("private-access");
       advance(900_000);
       failToken(new Error("private account and token canary"));
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code: "refresh_outcome_unknown",
+      });
       expect(debug.mock.calls).toEqual([
         [
           "relay.access_token",
@@ -256,23 +524,24 @@ describe("Electron managed relay authorization", () => {
 
   it("recovers through the default token HTTP client without exposing the DNS error text", async () => {
     const { auth, data, advance } = fixture(true, true);
+    let attempted = false;
     const fetchToken = jest
       .spyOn(globalThis, "fetch")
-      .mockRejectedValueOnce(
-        Object.assign(new TypeError("fetch PRIVATE_TOKEN failed"), {
-          cause: { code: "ENOTFOUND" },
-        })
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            access_token: "new-access",
-            refresh_token: "new-refresh",
-            token_type: "Bearer",
-            expires_in: 900,
-          })
-        )
-      );
+      .mockImplementation(async (_url, init) => {
+        if (init?.method === "GET") return new Response(null, { status: 405 });
+        if (!attempted) {
+          attempted = true;
+          throw Object.assign(new TypeError("fetch PRIVATE_TOKEN failed"), {
+            cause: { code: "ENOTFOUND" },
+          });
+        }
+        return Response.json({
+          access_token: "new-access",
+          refresh_token: "new-refresh",
+          token_type: "Bearer",
+          expires_in: 900,
+        });
+      });
     try {
       await auth.acceptTokens(endpoint, {
         access_token: "access",
@@ -288,13 +557,17 @@ describe("Electron managed relay authorization", () => {
       expect(auth.warning(endpoint)).not.toContain("PRIVATE_TOKEN");
       expect([...data.values()]).toEqual([stored]);
       expect(await auth.accessToken(endpoint)).toBe("new-access");
-      expect(fetchToken).toHaveBeenCalledTimes(2);
+      expect(fetchToken).toHaveBeenCalledTimes(4);
       for (const [url, init] of fetchToken.mock.calls) {
         expect(url).toBe("https://relay.example/oauth/token");
         expect(init?.redirect).toBe("manual");
-        expect(
-          new URLSearchParams(String(init?.body)).get("refresh_token")
-        ).toBe("old-refresh");
+        if (init?.method === "GET") {
+          expect(init.body).toBeUndefined();
+        } else {
+          const form = new URLSearchParams(String(init?.body));
+          expect(form.get("refresh_token")).toBe("old-refresh");
+          expect(form.has("recovery_secret")).toBe(false);
+        }
       }
     } finally {
       fetchToken.mockRestore();
@@ -376,7 +649,7 @@ describe("Electron managed relay authorization", () => {
     ],
     [new Error("PRIVATE_TOKEN"), "token_exchange_failed"],
   ])(
-    "preserves a safe renewal reason without replaying an ambiguous refresh (%s)",
+    "preserves the outcome reason without replaying the predecessor (%s)",
     async (error, reason) => {
       const { auth, data, posts, advance, failToken } = fixture();
       await auth.acceptTokens(endpoint, {
@@ -387,13 +660,23 @@ describe("Electron managed relay authorization", () => {
       });
       advance(1_100);
       failToken(error);
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code:
+          reason === "HTTP 401"
+            ? "relay_refused_refresh"
+            : "refresh_outcome_unknown",
+      });
       expect(auth.warning(endpoint)).toBe(
         `Credential renewal failed (${reason}); sign in again.`
       );
       expect(auth.warning(endpoint)).not.toContain("PRIVATE_TOKEN");
       expect(data.size).toBe(0);
-      expect(await auth.accessToken(endpoint)).toBeNull();
+      await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+        code:
+          reason === "HTTP 401"
+            ? "relay_refused_refresh"
+            : "refresh_outcome_unknown",
+      });
       expect(posts).toHaveLength(1);
     }
   );
@@ -518,8 +801,16 @@ describe("Electron managed relay authorization", () => {
   it.each([false, true])(
     "does not let an older refresh overwrite a newer interactive login (DNS failure: %s)",
     async (dnsFailure) => {
-      const { auth, opened, data, posts, advance, holdToken, failToken } =
-        fixture();
+      const {
+        auth,
+        opened,
+        data,
+        posts,
+        advance,
+        holdToken,
+        failToken,
+        waitForRefreshRequest,
+      } = fixture();
       await auth.acceptTokens(endpoint, {
         access_token: "old-access",
         refresh_token: "old-refresh",
@@ -529,7 +820,7 @@ describe("Electron managed relay authorization", () => {
       advance(1_100);
       const releaseRefresh = holdToken();
       const refresh = auth.accessToken(endpoint);
-      await Promise.resolve();
+      await waitForRefreshRequest();
       const login = auth.interactiveLogin(endpoint);
       await new Promise((resolve) => setTimeout(resolve, 10));
       const authorize = new URL(opened[0]);
@@ -590,13 +881,29 @@ describe("Electron managed relay authorization", () => {
     expect(data.size).toBe(0);
   });
 
+  it("requires sign-in for corrupt ciphertext when the protection backend is working", async () => {
+    const { auth, data, posts } = fixture();
+    data.set(
+      `managedRelayRefresh:${encodeURIComponent(endpoint)}`,
+      Buffer.from("corrupt but valid base64").toString("base64")
+    );
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_lost",
+      requiresLogin: true,
+    });
+    expect(data.size).toBe(0);
+    expect(posts).toHaveLength(0);
+  });
+
   it("erases unreadable saved credentials and requires login", async () => {
     const { auth, data } = fixture();
     data.set(
       `managedRelayRefresh:${encodeURIComponent(endpoint)}`,
       "not-a-valid-ciphertext"
     );
-    expect(await auth.accessToken(endpoint)).toBeNull();
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_lost",
+    });
     expect(data.size).toBe(0);
     expect(auth.warning(endpoint)).toMatch(/sign in again/i);
   });
@@ -649,6 +956,42 @@ describe("Electron managed relay authorization", () => {
     expect(data.size).toBe(0);
   });
 
+  it("does not send or discard an expired credential while the computer is offline", async () => {
+    const { auth, data, posts, advance, setOnline } = fixture();
+    await auth.acceptTokens(endpoint, {
+      access_token: "access",
+      refresh_token: "refresh-old",
+      token_type: "Bearer",
+      expires_in: 1,
+    });
+    const stored = [...data.values()][0];
+    advance(6 * 60 * 60 * 1_000);
+    setOnline(false);
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "offline",
+    });
+    expect(posts).toHaveLength(0);
+    expect([...data.values()]).toEqual([stored]);
+    setOnline(true);
+    await expect(auth.accessToken(endpoint)).resolves.toBe("access-1");
+    expect(posts[0].get("refresh_token")).toBe("refresh-old");
+  });
+
+  it("keeps a protected refresh credential while the OS credential store is temporarily locked", async () => {
+    const { auth, data, posts, setEncryptionAvailable } = fixture();
+    const key = `managedRelayRefresh:${encodeURIComponent(endpoint)}`;
+    const stored = Buffer.from("encrypted:refresh-old").toString("base64");
+    data.set(key, stored);
+    setEncryptionAvailable(false);
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(data.get(key)).toBe(stored);
+    expect(posts).toHaveLength(0);
+    setEncryptionAvailable(true);
+    expect(await auth.accessToken(endpoint)).toBe("access-1");
+  });
+
   it("retries a transient credential read failure instead of treating it as no credential", async () => {
     const { auth, data, posts, failNextRead } = fixture();
     const refresh = "ory_rt_reloaded.PreserveThisCase";
@@ -657,7 +1000,9 @@ describe("Electron managed relay authorization", () => {
       Buffer.from(`encrypted:${refresh}`).toString("base64")
     );
     failNextRead();
-    await expect(auth.accessToken(endpoint)).rejects.toThrow("read_failed");
+    await expect(auth.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
     expect(await auth.accessToken(endpoint)).toBe("access-1");
     expect(posts[0].get("refresh_token")).toBe(refresh);
   });

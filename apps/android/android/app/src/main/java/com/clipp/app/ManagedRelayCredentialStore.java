@@ -4,11 +4,13 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.util.Base64;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 
+import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -25,24 +27,51 @@ final class ManagedRelayCredentialStore {
     }
 
     String read(String endpoint) {
+        return readResult(endpoint).credential;
+    }
+
+    static final class ReadResult {
+        final String credential;
+        final boolean lost;
+
+        ReadResult(String credential, boolean lost) {
+            this.credential = credential;
+            this.lost = lost;
+        }
+    }
+
+    ReadResult readResult(String endpoint) {
         String encoded = preferences.getString(endpoint, null);
-        if (encoded == null) return null;
+        if (encoded == null) return new ReadResult(null, false);
+        byte[] nonce;
+        byte[] ciphertext;
         try {
             String[] parts = encoded.split(":", -1);
             if (parts.length != 2) throw new IllegalArgumentException("invalid_ciphertext");
-            byte[] nonce = Base64.decode(parts[0], Base64.NO_WRAP);
-            byte[] ciphertext = Base64.decode(parts[1], Base64.NO_WRAP);
+            nonce = Base64.decode(parts[0], Base64.NO_WRAP);
+            ciphertext = Base64.decode(parts[1], Base64.NO_WRAP);
             if (nonce.length != 12 || ciphertext.length < 17) throw new IllegalArgumentException("invalid_ciphertext");
+        } catch (IllegalArgumentException error) {
+            erase(endpoint);
+            return new ReadResult(null, true);
+        }
+        try {
             SecretKey key = existingKey();
-            if (key == null) throw new IllegalStateException("missing_key");
+            if (key == null) {
+                erase(endpoint);
+                return new ReadResult(null, true);
+            }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, nonce));
             cipher.updateAAD(endpoint.getBytes(StandardCharsets.UTF_8));
-            return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-        } catch (Exception error) {
-            // A restored ciphertext, invalidated key, or corrupt record never becomes a plaintext fallback.
+            return new ReadResult(new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8), false);
+        } catch (BadPaddingException | KeyPermanentlyInvalidatedException error) {
+            // Corrupt ciphertext and a permanently invalidated key cannot recover.
             erase(endpoint);
-            return null;
+            return new ReadResult(null, true);
+        } catch (Exception error) {
+            // A temporary KeyStore failure leaves the encrypted record intact.
+            throw new IllegalStateException("credential_read_failed", error);
         }
     }
 

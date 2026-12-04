@@ -1,3 +1,4 @@
+import { deviceRecoveryReply } from "../fixtures/deviceRecoveryReply";
 jest.mock(
   "@multiformats/multiaddr",
   () => ({ multiaddr: (value: string) => ({ toString: () => value }) }),
@@ -77,6 +78,268 @@ function harness(
   };
 }
 
+it("recovers a committed rotation after the worker restarts without replaying the predecessor", async () => {
+  const { identity, storage, records, fetchToken } = harness();
+  const launch = jest.spyOn(identity, "launch");
+  const key = "managedRelayCredentialV1:" + endpoint;
+  records.set(key, { status: "ready", refreshToken: "legacy-predecessor" });
+  const token = {
+    access_token: "short-successor",
+    refresh_token: "renewable-successor",
+    token_type: "Bearer",
+    expires_in: 900,
+  };
+  let exchange: string | null = null;
+  let deviceKey: string | null = null;
+  const requestToken = jest.fn(async (_url: string, form?: URLSearchParams) => {
+    if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
+    if (form.get("grant_type") === "refresh_token") {
+      exchange = form.get("recovery_exchange_id");
+      deviceKey = form.get("recovery_device_key");
+      expect(exchange).toBeTruthy();
+      expect(form.get("refresh_token")).toBe("legacy-predecessor");
+      // The service worker crashes after the relay commits the rotation.
+      throw new Error("reply_lost");
+    }
+    expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
+    expect(form.get("recovery_exchange_id")).toBe(exchange!);
+    expect(form.get("recovery_proof")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(form.has("recovery_secret")).toBe(false);
+    expect(form.has("refresh_token")).toBe(false);
+    return {
+      status: 200,
+      body: deviceRecoveryReply(deviceKey, exchange, token),
+    };
+  });
+  const options = {
+    identity,
+    storage,
+    fetchToken,
+    requestToken,
+    registeredExtensionId: extensionId,
+  };
+  await expect(
+    createExtensionManagedRelayCredentials(options).accessToken(endpoint)
+  ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+  const reopened = createExtensionManagedRelayCredentials(options);
+  await expect(
+    Promise.all([
+      reopened.accessToken(endpoint),
+      reopened.accessToken(endpoint, { forceRefresh: true }),
+    ])
+  ).resolves.toEqual(["short-successor", "short-successor"]);
+  expect(requestToken).toHaveBeenCalledTimes(3);
+  expect(fetchToken).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+  expect(JSON.stringify(records.get(key))).not.toContain("legacy-predecessor");
+  expect(JSON.stringify(records.get(key))).not.toContain("short-successor");
+});
+
+it("recovers an enrolled browser sign-in after its successor write fails", async () => {
+  const { identity, storage, records, fetchToken } = harness();
+  const launch = jest.spyOn(identity, "launch");
+  const write = storage.write.bind(storage);
+  let failSuccessor = true;
+  storage.write = async (key, value) => {
+    if (failSuccessor && (value as { kind?: string }).kind === "ready") {
+      failSuccessor = false;
+      throw new Error("local storage unavailable");
+    }
+    await write(key, value);
+  };
+  const token = {
+    access_token: "enrolled-access",
+    refresh_token: "enrolled-renewable",
+    token_type: "Bearer",
+    expires_in: 900,
+  };
+  let exchange: string | null = null;
+  let deviceKey: string | null = null;
+  const requestToken = jest.fn(async (_url: string, form?: URLSearchParams) => {
+    if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
+    if (form.get("grant_type") === "authorization_code") {
+      exchange = form.get("recovery_exchange_id");
+      deviceKey = form.get("recovery_device_key");
+      expect(exchange).toBeTruthy();
+      expect(form.get("code")).toBe("authorization-code");
+    } else {
+      expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
+      expect(form.get("recovery_exchange_id")).toBe(exchange!);
+      return {
+        status: 200,
+        body: deviceRecoveryReply(deviceKey, exchange, token),
+      };
+    }
+    return { status: 200, body: token };
+  });
+  const options = {
+    identity,
+    storage,
+    fetchToken,
+    requestToken,
+    registeredExtensionId: extensionId,
+  };
+  await expect(
+    createExtensionManagedRelayCredentials(options).interactiveLogin(endpoint)
+  ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+  expect(JSON.stringify([...records.values()])).not.toContain(
+    "enrolled-access"
+  );
+  await expect(
+    createExtensionManagedRelayCredentials(options).accessToken(endpoint)
+  ).resolves.toBe("enrolled-access");
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(requestToken).toHaveBeenCalledTimes(3);
+  expect(fetchToken).not.toHaveBeenCalled();
+  expect(JSON.stringify([...records.values()])).not.toContain(
+    "authorization-code"
+  );
+});
+
+it("keeps the usable successor private when a prepared write fails locally", async () => {
+  const { identity, storage, records, fetchToken } = harness();
+  const key = "managedRelayCredentialV1:" + endpoint;
+  records.set(key, { status: "ready", refreshToken: "legacy-carried" });
+  const write = storage.write.bind(storage);
+  const failWrite = jest
+    .fn(write)
+    .mockRejectedValueOnce(new Error("temporary storage failure"));
+  storage.write = failWrite;
+  const requestToken = jest.fn(async (_url: string, form?: URLSearchParams) =>
+    form
+      ? {
+          status: 200,
+          body: {
+            access_token: "short",
+            refresh_token: "successor",
+            token_type: "Bearer",
+            expires_in: 900,
+          },
+        }
+      : { status: 200, body: { login_grant_recovery: 2 } }
+  );
+  const service = createExtensionManagedRelayCredentials({
+    identity,
+    storage,
+    fetchToken,
+    requestToken,
+    registeredExtensionId: extensionId,
+  });
+  await expect(service.accessToken(endpoint)).rejects.toMatchObject({
+    code: "credential_storage_unavailable",
+  });
+  expect(requestToken.mock.calls.every(([, form]) => form === undefined)).toBe(
+    true
+  );
+  expect(records.get(key)).toEqual({
+    status: "ready",
+    refreshToken: "legacy-carried",
+  });
+  await expect(service.accessToken(endpoint)).resolves.toBe("short");
+});
+
+it("keeps legacy exchanges on relays that do not advertise recovery", async () => {
+  const { identity, storage, records, fetchToken } = harness();
+  records.set("managedRelayCredentialV1:" + endpoint, {
+    status: "ready",
+    refreshToken: "old",
+  });
+  const requestToken = jest.fn(async () => ({ status: 405, body: undefined }));
+  await expect(
+    createExtensionManagedRelayCredentials({
+      identity,
+      storage,
+      fetchToken,
+      requestToken,
+      registeredExtensionId: extensionId,
+    }).accessToken(endpoint)
+  ).resolves.toBe("access-1");
+  expect(requestToken).toHaveBeenCalledTimes(1);
+  expect(Object.fromEntries(fetchToken.mock.calls[0][1])).toEqual({
+    grant_type: "refresh_token",
+    client_id: "extension",
+    refresh_token: "old",
+  });
+});
+
+it.each(["remove", "refuse"])(
+  "does not publish a pending token after %s",
+  async (action) => {
+    const { identity, storage, records, fetchToken } = harness();
+    const key = "managedRelayCredentialV1:" + endpoint;
+    records.set(key, { status: "ready", refreshToken: "previous" });
+    let started!: () => void;
+    let reply!: (value: { status: number; body?: unknown }) => void;
+    const startedRecovery = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const response = new Promise<{ status: number; body?: unknown }>(
+      (resolve) => {
+        reply = resolve;
+      }
+    );
+    let deviceKey: string | null = null;
+    let exchange: string | null = null;
+    const requestToken = jest.fn(
+      async (_url: string, form?: URLSearchParams) => {
+        if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
+        if (form.get("grant_type") === "refresh_token") {
+          deviceKey = form.get("recovery_device_key");
+          exchange = form.get("recovery_exchange_id");
+          throw new Error("ambiguous");
+        }
+        started();
+        const result = await response;
+        return {
+          status: result.status,
+          body:
+            result.status === 200
+              ? deviceRecoveryReply(deviceKey, exchange, result.body)
+              : result.body,
+        };
+      }
+    );
+    const options = {
+      identity,
+      storage,
+      fetchToken,
+      requestToken,
+      registeredExtensionId: extensionId,
+    };
+    await expect(
+      createExtensionManagedRelayCredentials(options).accessToken(endpoint)
+    ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+    const reopened = createExtensionManagedRelayCredentials(options);
+    const access = reopened.accessToken(endpoint);
+    await startedRecovery;
+    if (action === "remove") {
+      const remove = reopened.eraseCredentials(endpoint);
+      reply({
+        status: 200,
+        body: {
+          access_token: "short",
+          refresh_token: "new",
+          token_type: "Bearer",
+          expires_in: 900,
+        },
+      });
+      await expect(access).resolves.toBeNull();
+      await remove;
+    } else {
+      reply({ status: 401 });
+      await expect(access).rejects.toMatchObject({
+        code: "relay_refused_refresh",
+      });
+    }
+    expect(records.has(key)).toBe(false);
+    await expect(
+      createExtensionManagedRelayCredentials(options).accessToken(endpoint)
+    ).resolves.toBeNull();
+    expect(requestToken).toHaveBeenCalledTimes(3);
+    expect(fetchToken).not.toHaveBeenCalled();
+  }
+);
+
 describe("Chrome managed relay credentials", () => {
   it("reports cache reuse and refresh failure without logging token material", async () => {
     const { service, fetchToken, reportAccess } = harness();
@@ -85,14 +348,41 @@ describe("Chrome managed relay credentials", () => {
     fetchToken.mockRejectedValueOnce(
       new Error("private response with token canary")
     );
-    expect(
-      await service.accessToken(endpoint, { forceRefresh: true })
-    ).toBeNull();
+    await expect(
+      service.accessToken(endpoint, { forceRefresh: true })
+    ).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(reportAccess.mock.calls.map(([event]) => event)).toEqual([
+      { phase: "enrollment_started" },
+      { phase: "exchange_succeeded" },
+      { phase: "credential_write", state: "ready", outcome: "saved" },
       { phase: "cached", expiresAt: 901_000 },
+      { phase: "credential_read", state: "ready" },
       { phase: "refresh_started" },
       { phase: "refresh_failed", reason: "unexpected_failure" },
     ]);
+  });
+
+  it("retries a temporary local storage read error without losing the existing credential", async () => {
+    const { service, fetchToken, records, identity, storage } = harness();
+    await service.interactiveLogin(endpoint);
+    const read = storage.read.bind(storage);
+    storage.read = jest
+      .fn(read)
+      .mockRejectedValueOnce(new Error("storage temporarily unavailable"));
+    const reopened = createExtensionManagedRelayCredentials({
+      storage,
+      identity,
+      fetchToken,
+      registeredExtensionId: extensionId,
+    });
+    await expect(reopened.accessToken(endpoint)).rejects.toMatchObject({
+      code: "credential_storage_unavailable",
+    });
+    expect(JSON.stringify([...records.values()])).toContain("refresh-1");
+    expect(fetchToken).toHaveBeenCalledTimes(1);
+    await expect(reopened.accessToken(endpoint)).resolves.toBe("access-1");
   });
 
   it("restricts local storage before credential reads and keeps first adoption empty", async () => {
@@ -195,9 +485,11 @@ describe("Chrome managed relay credentials", () => {
     fetchToken.mockImplementationOnce(async () => {
       throw new Error("response_lost");
     });
-    expect(
-      await service.accessToken(endpoint, { forceRefresh: true })
-    ).toBeNull();
+    await expect(
+      service.accessToken(endpoint, { forceRefresh: true })
+    ).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(JSON.stringify([...records.values()])).toContain("refreshing");
     const restarted = createExtensionManagedRelayCredentials({
       storage,
@@ -205,7 +497,9 @@ describe("Chrome managed relay credentials", () => {
       fetchToken,
       registeredExtensionId: extensionId,
     });
-    expect(await restarted.accessToken(endpoint)).toBeNull();
+    await expect(restarted.accessToken(endpoint)).rejects.toMatchObject({
+      code: "refresh_outcome_unknown",
+    });
     expect(fetchToken).toHaveBeenCalledTimes(2);
   });
 

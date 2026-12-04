@@ -1,3 +1,5 @@
+import * as log from "../../../packages/core/logger";
+import { createTroubleshootingLogForwarder } from "../../../packages/core/runtime/troubleshootingLogs";
 import type { RuntimeNotificationAvailability } from "../../../packages/core/runtime/notifications";
 import { createSettingsClient } from "../../../packages/core/runtime/settingsClient";
 import {
@@ -48,7 +50,12 @@ export function createElectronUiRuntimeAdapter(
   let notificationError = false;
   let started = false;
   let unsubscribeUpdate: (() => void) | undefined;
-  let unsubscribeLog: (() => void) | undefined;
+  let detachTroubleshootingSink: (() => void) | undefined;
+  const troubleshooting = bridge.recordTroubleshootingEvents
+    ? createTroubleshootingLogForwarder((events, dropped) =>
+        bridge.recordTroubleshootingEvents(events, dropped)
+      )
+    : undefined;
   let unsubscribeNotifications: (() => void) | undefined;
   let unsubscribeVisibility: (() => void) | undefined;
   let unbindTaskInput: (() => void) | undefined;
@@ -78,6 +85,10 @@ export function createElectronUiRuntimeAdapter(
       publish();
     },
     onRecovery: (value) => {
+      if (value.unavailable && !recovery.unavailable)
+        log.warn("Workspace state unavailable");
+      if (!value.loading && !value.unavailable && recovery.unavailable)
+        log.info("Workspace state restored");
       recovery = value;
       publish();
     },
@@ -131,6 +142,12 @@ export function createElectronUiRuntimeAdapter(
       await settings.save(patch);
     },
     onRefreshAppearanceSettings: () => settings.refresh(),
+    ...(bridge.exportTroubleshootingLogs && {
+      onExportTroubleshootingLogs: async () =>
+        bridge.exportTroubleshootingLogs(
+          (await troubleshooting?.flush()) ?? false
+        ),
+    }),
     onSetAutoSync: (enabled) => bridge.setAutoSync(enabled),
     onRetryAutoSync: () => bridge.refreshAutoSync(),
     onRenameIdentity: (name, expectedDeviceId) =>
@@ -139,6 +156,11 @@ export function createElectronUiRuntimeAdapter(
       recoveryOwner.load(() => bridge.retryIdentityInitialization()),
     onRefreshManagedRelays: () => bridge.refreshManagedRelays(),
     onMutateManagedRelay: (mutation) => bridge.mutateManagedRelay(mutation),
+    onManagedRelaySignInActionRendered: (key, endpoint) => {
+      void bridge
+        .managedRelaySignInActionRendered?.(key, endpoint)
+        .catch(() => undefined);
+    },
     onManagedRelayLogin: (key) => bridge.managedRelayLogin(key),
     onManagedRelayAccount: (key) => bridge.managedRelayAccount(key),
     onManagedRelayRetry: (key) => bridge.managedRelayRetry(key),
@@ -239,16 +261,12 @@ export function createElectronUiRuntimeAdapter(
       started = true;
       notificationOwner.start();
       unsubscribeUpdate = bridge.onUpdate((next) => recoveryOwner.live(next));
-      unsubscribeLog = bridge.onLog?.((payload) => {
-        const { level, message, data } = payload || {};
-        const fn =
-          level === "warn"
-            ? console.warn
-            : level === "error"
-              ? console.error
-              : console.info;
-        fn(`[clipp:${level || "info"}] ${message || ""}`, data || "");
-      });
+      if (troubleshooting) {
+        log.setLogLevel("info");
+        detachTroubleshootingSink = log.setTroubleshootingLogSink(
+          troubleshooting.write
+        );
+      }
       unbindTaskInput = bindElectronHostTaskInput(bridge, session);
       notificationConsumer = bindNotificationRequests(bridge, session, () => ({
         ready:
@@ -274,7 +292,16 @@ export function createElectronUiRuntimeAdapter(
         view?.removeEventListener("focus", returned);
         doc?.removeEventListener("visibilitychange", returned);
       };
-      void settings.start(() => publish());
+      void settings
+        .start((settingsState) => {
+          const level = settingsState.snapshot?.state.logLevel;
+          if (level) log.setLogLevel(level);
+          publish();
+        })
+        .then(() => {
+          if (started && detachTroubleshootingSink)
+            log.info("Workspace opened");
+        });
       void notificationOwner.refresh();
       await recoveryOwner.load();
     },
@@ -288,8 +315,9 @@ export function createElectronUiRuntimeAdapter(
       notificationConsumer = undefined;
       unsubscribeUpdate?.();
       unsubscribeUpdate = undefined;
-      unsubscribeLog?.();
-      unsubscribeLog = undefined;
+      detachTroubleshootingSink?.();
+      detachTroubleshootingSink = undefined;
+      void troubleshooting?.flush();
       unsubscribeNotifications?.();
       unsubscribeNotifications = undefined;
       unsubscribeVisibility?.();

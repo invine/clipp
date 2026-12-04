@@ -6,6 +6,11 @@ import {
   trayIconCandidates,
 } from "./trayIcon.js";
 import { cleanupNativeWebRtc } from "./nativeWebrtcCleanup.js";
+import {
+  createRelaySignInIncidents,
+  composeRelaySignInReport,
+} from "../../../packages/core/network/relaySignInIncidents.js";
+import { startElectronTroubleshootingLogs } from "./troubleshootingLogs.js";
 import { createElectronClipboardService as composeElectronClipboard } from "./clipboardFactory.js";
 import { createLocalRetentionPreference } from "../../../packages/core/runtime/localRetentionPreference.js";
 import { DEFAULT_CLIP_SHARING_LIFETIME_MS } from "../../../packages/core/models/Clip.js";
@@ -28,6 +33,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
   shell,
@@ -125,6 +131,12 @@ const __dirnameFallback =
 const isDev = !app.isPackaged;
 const preloadPath = path.join(__dirnameFallback, "preload.js");
 
+function showAndFocusWindow(window: BrowserWindow) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
 let runtime: ReturnType<typeof composeElectronRuntime> | undefined;
 
 export type ElectronStartupTransportOptions = Readonly<
@@ -168,11 +180,32 @@ async function composeElectronRuntime(
       throw new Error("acceptance_requires_development_build");
     app.setPath("userData", acceptance.profile);
   }
-  const logLevel = process.env.CLIPP_LOG_LEVEL || "debug";
-  // const logLevel = process.env.CLIPP_LOG_LEVEL || "info";
-  (log as any).setLogLevel?.(logLevel);
-  (log as any).info?.("Clipp Electron bootstrap", { logLevel });
-
+  // Electron scopes ownership to userData. Select the final profile before
+  // granting any process access to its logs, credentials, or database.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    throw new Error("electron_profile_already_owned");
+  }
+  app.on("second-instance", () => {
+    // A duplicate can arrive while the first owner is still composing.
+    void runtime?.then((owner) => owner.activate()).catch(() => undefined);
+  });
+  const troubleshooting = startElectronTroubleshootingLogs(
+    async (report) =>
+      (await composeRelaySignInReport(report, relayIncidents)).text
+  );
+  let quitting = false;
+  let publishRuntimeState: (() => Promise<void>) | undefined;
+  let appliedLogLevel: log.LogLevel = "info";
+  const launchLogLevel = process.env.CLIPP_LOG_LEVEL;
+  if (
+    launchLogLevel === "debug" ||
+    launchLogLevel === "info" ||
+    launchLogLevel === "warn" ||
+    launchLogLevel === "error"
+  )
+    log.setConsoleLogLevel(launchLogLevel);
+  log.setLogLevel(appliedLogLevel);
   const dbPath = path.join(app.getPath("userData"), "clipp.sqlite");
   const db = openDatabase(dbPath);
   const identityWork = createIdentityBoundWorkFence();
@@ -188,6 +221,11 @@ async function composeElectronRuntime(
     );
   };
   const resetStorage = new SQLiteKVStore(db);
+  const relayIncidents = createRelaySignInIncidents({
+    read: () => resetStorage.get("relay-sign-in-incidents-v1"),
+    write: (snapshot) =>
+      resetStorage.set("relay-sign-in-incidents-v1", snapshot),
+  });
   const kvStore = identityWork.protect(resetStorage);
   const identityRepo = createKVIdentityRepository({
     storage: resetStorage,
@@ -278,6 +316,7 @@ async function composeElectronRuntime(
     writeNewModel: (values) =>
       resetStorage.set("managedRelayConfigurations", values),
   });
+  relayIncidents.setConfigurations(managedConfigurations);
   const managedAuth = createElectronManagedRelayAuth({
     storage: {
       get: async (key) => (await kvStore.get<string>(key)) ?? null,
@@ -285,6 +324,7 @@ async function composeElectronRuntime(
       delete: (key) => kvStore.remove(key),
     },
     protection: safeStorage,
+    isOnline: () => net?.isOnline() ?? true,
     openExternal: (url) => shell.openExternal(url),
   });
   const initialTheme = normalizeThemePreference(
@@ -329,7 +369,12 @@ async function composeElectronRuntime(
       autoSync = enabled;
       applyLiveAutoSync?.(enabled);
     },
-    applyLogLevel: () => {},
+    applyLogLevel: (level) => {
+      if (level === appliedLogLevel) return;
+      appliedLogLevel = level;
+      log.setLogLevel(level);
+      log.info("Log level changed", { logLevel: level });
+    },
     applySharingLifetime: (value) => {
       sharingLifetimeMs = value;
     },
@@ -342,6 +387,7 @@ async function composeElectronRuntime(
     },
   });
   if (!identityWork.isFenced()) await settingsHandler.read();
+  log.info("Clipp Electron bootstrap", { logLevel: appliedLogLevel });
   handleRuntime("clipp:set-settings", (_event, patch: unknown) =>
     settingsHandler.write(patch)
   );
@@ -415,6 +461,7 @@ async function composeElectronRuntime(
     void ready.catch(() => undefined);
     return {
       ready,
+      activate: () => showAndFocusWindow(window),
       identityReset,
       publicState: async () => {
         throw error;
@@ -480,6 +527,10 @@ async function composeElectronRuntime(
   const managedController = new ManagedRelayController(
     createElectronManagedRelayAdapter({
       auth: managedAuth,
+      incidents: {
+        onIncident: relayIncidents.record,
+        onIncidentConfigurations: relayIncidents.setConfigurations,
+      },
       acceptanceTransport: acceptance?.transport,
       host: () => {
         if (!managedHost) throw new Error("messaging_not_started");
@@ -698,7 +749,6 @@ async function composeElectronRuntime(
   let mainWindow: BrowserWindow | null = null;
   let relayWindow: BrowserWindow | null = null;
   let tray: Tray | null = null;
-  let quitting = false;
   let shutdownStarted = false;
   let shutdownComplete = false;
   let runtimeShutdownHandler: (() => void | Promise<void>) | null = null;
@@ -769,7 +819,8 @@ async function composeElectronRuntime(
     await emitState();
   };
   async function emitState() {
-    await sharedRuntime.publishState();
+    if (quitting) return;
+    await publishRuntimeState?.();
   }
 
   function scheduleSelfPeerUpdate(multiaddrs: string[]) {
@@ -1005,6 +1056,7 @@ async function composeElectronRuntime(
   }
 
   async function showWindow() {
+    if (quitting) return;
     if (process.platform === "darwin") {
       try {
         await app.dock?.show();
@@ -1012,11 +1064,11 @@ async function composeElectronRuntime(
         log.warn("Dock icon could not be shown", error);
       }
     }
+    if (quitting) return;
     if (!mainWindow) {
       createWindow();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      showAndFocusWindow(mainWindow);
       taskActivation.activate();
     }
   }
@@ -1077,7 +1129,9 @@ async function composeElectronRuntime(
                   textarea.value = (state?.relayAddresses || []).join("\\n");
                   setStatus("");
                 } catch (err) {
-                  console.error(err);
+                  void window.clipp.recordTroubleshootingEvents([{
+                    at: Date.now(), level: "error", event: "Relay addresses could not load"
+                  }]).catch(() => {});
                   setStatus("Failed to load current relays", "error");
                 }
               }
@@ -1090,7 +1144,9 @@ async function composeElectronRuntime(
                   await window.clipp.setRelayAddresses(addrs);
                   setStatus("Saved", "ok");
                 } catch (err) {
-                  console.error(err);
+                  void window.clipp.recordTroubleshootingEvents([{
+                    at: Date.now(), level: "error", event: "Relay addresses could not save"
+                  }]).catch(() => {});
                   setStatus("Failed to save relay addresses", "error");
                 } finally {
                   saveBtn.disabled = false;
@@ -1223,6 +1279,16 @@ async function composeElectronRuntime(
     if (pendingSelfPeerUpdates.size > 0) {
       await Promise.allSettled(Array.from(pendingSelfPeerUpdates));
     }
+    // Flush before closing the database so already-queued state reads can
+    // finish with the storage owner still open. A stalled profile may time out.
+    let logFlushDeadline: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all([troubleshooting.flush(), relayIncidents.flush()]),
+      new Promise<void>((resolve) => {
+        logFlushDeadline = setTimeout(resolve, 250);
+      }),
+    ]);
+    clearTimeout(logFlushDeadline);
     try {
       db.close();
     } catch (err) {
@@ -1380,6 +1446,7 @@ async function composeElectronRuntime(
       }),
     stop: shutdownServices,
   });
+  publishRuntimeState = sharedRuntime.publishState;
 
   const ready = app.whenReady().then(async () => {
     createWindow();
@@ -1515,6 +1582,7 @@ async function composeElectronRuntime(
     write: (next) => kvStore.set("managedRelayConfigurations", next),
     accept: (next) => {
       managedConfigurations = next;
+      relayIncidents.setConfigurations(next);
     },
     apply: async (next) => {
       if (messagingStarted) await managedController.setConfigurations(next);
@@ -1527,6 +1595,19 @@ async function composeElectronRuntime(
   handleRuntime(
     "clipp:mutate-managed-relay",
     async (_evt, mutation: RelayMutation) => relayMutationOwner.mutate(mutation)
+  );
+  handleRuntime(
+    "clipp:managed-relay-sign-in-action-rendered",
+    (event, key: string, endpoint: string) => {
+      if (
+        mainWindow &&
+        event.sender === mainWindow.webContents &&
+        event.senderFrame === mainWindow.webContents.mainFrame &&
+        typeof key === "string" &&
+        typeof endpoint === "string"
+      )
+        managedController.signInActionRendered(key, endpoint);
+    }
   );
   handleRuntime("clipp:managed-relay-login", async (_evt, key: string) =>
     performRelayAction(
@@ -1594,6 +1675,7 @@ async function composeElectronRuntime(
   handleRuntime("clipp:clear-history", async () => {
     try {
       await clipboardSvc.clearHistory(() => history.clearAll());
+      log.info("Clipboard History cleared");
     } catch (err) {
       (log as any).error?.("Failed to clear history", err);
       throw err;
@@ -1706,6 +1788,7 @@ async function composeElectronRuntime(
   });
   return {
     ready,
+    activate: showWindow,
     publicState: getState,
     identityReset,
     stop: () =>

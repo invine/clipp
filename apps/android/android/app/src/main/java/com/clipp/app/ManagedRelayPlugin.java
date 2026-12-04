@@ -33,11 +33,13 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         if (!validEndpoint(endpoint, call)) return;
         try {
+            ManagedRelayCredentialStore.ReadResult stored = credentials.readResult(endpoint);
             JSObject result = new JSObject();
-            result.put("credential", credentials.read(endpoint));
+            result.put("credential", stored.credential);
+            result.put("lost", stored.lost);
             call.resolve(result);
         } catch (Exception error) {
-            call.reject("credential_read_failed", error);
+            call.reject("credential_read_failed");
         }
     }
 
@@ -50,7 +52,7 @@ public final class ManagedRelayPlugin extends Plugin {
             credentials.write(endpoint, credential);
             call.resolve();
         } catch (Exception error) {
-            call.reject("credential_save_failed", error);
+            call.reject("credential_save_failed");
         }
     }
 
@@ -62,7 +64,7 @@ public final class ManagedRelayPlugin extends Plugin {
             credentials.erase(endpoint);
             call.resolve();
         } catch (Exception error) {
-            call.reject("credential_erase_failed", error);
+            call.reject("credential_erase_failed");
         }
     }
 
@@ -87,8 +89,15 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         String form = call.getString("form");
         if (!validEndpoint(endpoint, call)) return;
-        if (form == null || form.length() > 4096) { call.reject("invalid_token_form"); return; }
+        if (form == null || form.length() > 16_384) { call.reject("invalid_token_form"); return; }
         getBridge().execute(() -> exchange(call, endpoint, "/oauth/token", "POST", form, null));
+    }
+
+    @PluginMethod
+    public void getTokenCapability(PluginCall call) {
+        String endpoint = call.getString("discoveryUrl");
+        if (!validEndpoint(endpoint, call)) return;
+        getBridge().execute(() -> exchange(call, endpoint, "/oauth/token", "GET", null, null));
     }
 
     @PluginMethod
@@ -104,6 +113,7 @@ public final class ManagedRelayPlugin extends Plugin {
 
     private void exchange(PluginCall call, String endpoint, String path, String method, String form, String token) {
         HttpURLConnection connection = null;
+        boolean formWriteStarted = false;
         try {
             Uri original = Uri.parse(endpoint);
             URL url = new URL("https", original.getHost(), original.getPort(), path);
@@ -121,7 +131,10 @@ public final class ManagedRelayPlugin extends Plugin {
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                 byte[] bytes = form.getBytes(StandardCharsets.UTF_8);
                 connection.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+                try (OutputStream output = connection.getOutputStream()) {
+                    formWriteStarted = true;
+                    output.write(bytes);
+                }
             }
             int status = connection.getResponseCode();
             if (status >= 300 && status < 400) throw new IllegalStateException("redirect_refused");
@@ -142,7 +155,7 @@ public final class ManagedRelayPlugin extends Plugin {
             result.put("body", bounded.toString(StandardCharsets.UTF_8.name()));
             call.resolve(result);
         } catch (Exception error) {
-            call.reject("relay_http_failed", error);
+            call.reject(form != null && !formWriteStarted ? "relay_request_not_sent" : "relay_http_failed");
         } finally {
             if (connection != null) connection.disconnect();
         }

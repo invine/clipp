@@ -267,6 +267,8 @@ export function createAndroidUiRuntimeAdapter(
     managedRelayStates: state.managedRelayStates || [],
     onRefreshManagedRelays: () => client.refreshManagedRelays(),
     onMutateManagedRelay: (mutation) => client.mutateManagedRelay(mutation),
+    onManagedRelaySignInActionRendered: (key, endpoint) =>
+      client.recordManagedRelaySignInAction(key, endpoint),
     onManagedRelayLogin: (key) => client.loginManagedRelay(key),
     onManagedRelayAccount: (key) => client.openManagedRelayAccount(key),
     onManagedRelayRetry: (key) => client.retryManagedRelay(key),
@@ -322,6 +324,7 @@ export function createAndroidUiRuntimeAdapter(
       await settings.save(patch);
     },
     onRefreshAppearanceSettings: () => settings.refresh(),
+    onExportTroubleshootingLogs: client.troubleshootingLogs?.exportReport,
     onSetAutoSync: (enabled) => client.setAutoSync(enabled),
     onRetryAutoSync: () => client.refreshAutoSync(),
     backgroundContinuity: state.backgroundContinuity,

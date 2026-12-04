@@ -6,8 +6,40 @@ describe("privacy-safe logging", () => {
     log.setLogLevel("debug");
   });
 
+  it("collects safe events at the current level and honors changes", () => {
+    jest.spyOn(console, "info").mockImplementation(() => undefined);
+    jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    jest.spyOn(console, "debug").mockImplementation(() => undefined);
+    const sink = jest.fn();
+    const detach = log.setTroubleshootingLogSink(sink);
+    try {
+      log.setLogLevel("info");
+      log.info("Clipboard service started", {
+        reason: "SECRET_REASON",
+        clip: "SECRET_CLIP",
+      });
+      log.debug("Clipboard changed");
+      log.setLogLevel("debug");
+      log.debug("Clipboard changed");
+      log.warn("SECRET_UNKNOWN_EVENT");
+    } finally {
+      detach();
+    }
+
+    expect(sink.mock.calls.map(([event]) => event)).toEqual([
+      {
+        at: expect.any(Number),
+        level: "info",
+        event: "Clipboard service started",
+      },
+      { at: expect.any(Number), level: "debug", event: "Clipboard changed" },
+    ]);
+  });
+
   it("redacts sensitive fields, summarizes binary data, and bounds presentation metadata", () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = jest
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
     const deviceName = `attacker-${"x".repeat(1_000)}`;
 
     log.warn("rejected message", {
@@ -39,7 +71,9 @@ describe("privacy-safe logging", () => {
   });
 
   it("never emits free-form detail strings or error messages", () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = jest
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
     const secret = "peer-12D3KooW-on-/ip4/192.0.2.1/tcp/4001";
 
     log.warn("Network operation failed", secret, new Error(secret), {
@@ -56,13 +90,15 @@ describe("privacy-safe logging", () => {
         error: "[REDACTED]",
         message: "[REDACTED]",
         nested: { stack: "[REDACTED]" },
-      },
+      }
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
   });
 
   it("preserves allowlisted failure reasons without exposing error text", () => {
-    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     const eof = new Error("SECRET transport address and key");
     eof.name = "UnexpectedEOFError";
 

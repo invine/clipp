@@ -1,4 +1,9 @@
 import type { IdentityBoundWorkFence } from "../../../packages/core/runtime/identityInitialization";
+import type { RelayIncidentContext } from "../../../packages/core/network/relaySignInIncidents";
+import {
+  relayAccessReporter,
+  type RelayAccessReporter,
+} from "../../../packages/core/network/managedRelayDiagnostics";
 import { canonicalDiscoveryUrl } from "../../../packages/core/network/managedRelays";
 import {
   relayRefreshFailureReason,
@@ -6,14 +11,29 @@ import {
 } from "../../../packages/core/network/managedRelayDiagnostics";
 import {
   parseManagedRelayTokenResponse,
+  RelayAccessError,
+  relayNetworkOffline,
+  type RelayAccessFailureCode,
   type ManagedRelayTokenResponse,
 } from "../../../packages/core/network/managedRelayTokens";
+import {
+  executeLoginGrantExchange,
+  loginGrantSuccessor,
+  parseLoginGrantRecoveryState,
+  prepareLoginGrantExchange,
+  probeLoginGrantRecovery,
+  type LoginGrantRecoveryState,
+  type LoginGrantTokenReply,
+  type PendingLoginGrantExchange,
+} from "../../../packages/core/network/loginGrantRecovery";
 import { MANAGED_RELAY_CREDENTIAL_PREFIX } from "./managedRelayConstants";
 
 export { MANAGED_RELAY_CREDENTIAL_PREFIX } from "./managedRelayConstants";
 
 type StoredCredential =
-  { status: "ready"; refreshToken: string } | { status: "refreshing" };
+  | { status: "ready"; refreshToken: string }
+  | { status: "refreshing" }
+  | LoginGrantRecoveryState;
 
 export type CredentialStorage = {
   restrict(): Promise<void>;
@@ -36,6 +56,10 @@ type CredentialOptions = {
   storage: CredentialStorage;
   identity: BrowserIdentity;
   fetchToken(url: string, form: URLSearchParams): Promise<TokenResponse>;
+  requestToken?(
+    url: string,
+    form?: URLSearchParams
+  ): Promise<LoginGrantTokenReply>;
   registeredExtensionId: string;
   now?: () => number;
   randomBytes?: (length: number) => Uint8Array;
@@ -71,6 +95,8 @@ function requireToken(value: unknown): TokenResponse {
 }
 
 function loadedCredential(value: unknown): StoredCredential | null {
+  const recovery = parseLoginGrantRecoveryState(value);
+  if (recovery) return recovery;
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   if (record.status === "refreshing") return { status: "refreshing" };
@@ -101,12 +127,13 @@ export function createExtensionManagedRelayCredentials(
       new Uint8Array(
         await crypto.subtle.digest("SHA-256", bytes as BufferSource)
       ));
-  const restricted = storage.restrict();
+  let restricted: Promise<void> | undefined;
   const access = new Map<string, { token: string; expiresAt: number }>();
   const renewable = new Map<string, StoredCredential>();
   const flights = new Map<string, Promise<string | null>>();
   const loginFlights = new Map<string, Promise<void>>();
   const warnings = new Set<string>();
+  const failedRefresh = new Map<string, RelayAccessFailureCode>();
   const erasing = new Set<string>();
   const locks = new Map<string, Promise<void>>();
   const generations = new Map<string, number>();
@@ -154,27 +181,61 @@ export function createExtensionManagedRelayCredentials(
     return redirect;
   }
 
-  async function read(discoveryUrl: string): Promise<StoredCredential | null> {
-    await restricted;
-    const cached = renewable.get(discoveryUrl);
-    if (cached) return cached;
-    const stored = await storage.read(key(discoveryUrl));
+  function restrictStorage(): Promise<void> {
+    return (restricted ??= (async () => {
+      await storage.restrict();
+    })().catch(() => {
+      restricted = undefined;
+      throw new RelayAccessError("credential_storage_unavailable");
+    }));
+  }
+
+  // Restrict the storage area on worker startup before any content script can read it.
+  void restrictStorage().catch(() => undefined);
+
+  async function read(
+    discoveryUrl: string,
+    report: RelayAccessReporter
+  ): Promise<StoredCredential | null> {
+    let stored: unknown;
+    try {
+      await restrictStorage();
+      const cached = renewable.get(discoveryUrl);
+      if (cached) return cached;
+      stored = await storage.read(key(discoveryUrl));
+    } catch {
+      report({
+        phase: "credential_read",
+        state: "unavailable",
+      });
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
     const parsed = loadedCredential(stored);
-    if (stored != null && !parsed) await storage.remove(key(discoveryUrl));
+    if (stored != null && !parsed) {
+      report({ phase: "credential_read", state: "lost" });
+      throw new RelayAccessError("credential_lost");
+    }
+    if (stored == null)
+      report({
+        phase: "credential_read",
+        state: "missing",
+      });
     return parsed;
   }
 
   async function save(
     discoveryUrl: string,
     token: TokenResponse,
-    runtimeGeneration?: string
+    report: RelayAccessReporter,
+    runtimeGeneration?: string,
+    recoverySecret?: string
   ): Promise<string> {
     assertCurrent(runtimeGeneration);
-    const value: StoredCredential = {
-      status: "ready",
-      refreshToken: token.refresh_token,
-    };
+    const value: StoredCredential = recoverySecret
+      ? loginGrantSuccessor(token.refresh_token, recoverySecret)
+      : { status: "ready", refreshToken: token.refresh_token };
     renewable.set(discoveryUrl, value);
+    failedRefresh.delete(discoveryUrl);
     access.set(discoveryUrl, {
       token: token.access_token,
       expiresAt: now() + token.expires_in * 1000,
@@ -182,56 +243,241 @@ export function createExtensionManagedRelayCredentials(
     try {
       await storage.write(key(discoveryUrl), value);
       warnings.delete(discoveryUrl);
+      report({ phase: "credential_write", state: "ready", outcome: "saved" });
     } catch {
       warnings.add(discoveryUrl);
+      report({ phase: "credential_write", state: "ready", outcome: "failed" });
     }
     assertCurrent(runtimeGeneration);
     return token.access_token;
   }
 
+  async function writeRecovery(
+    url: string,
+    state: LoginGrantRecoveryState,
+    report: RelayAccessReporter
+  ): Promise<void> {
+    try {
+      await storage.write(key(url), state);
+    } catch {
+      report({
+        phase: "credential_write",
+        state: state.kind,
+        outcome: "failed",
+      });
+      throw new RelayAccessError("credential_storage_unavailable");
+    }
+    report({
+      phase: "credential_write",
+      state: state.kind,
+      outcome: "saved",
+    });
+  }
+
+  async function finishRecovery(
+    url: string,
+    exchange: PendingLoginGrantExchange,
+    mode: "initial" | "recover",
+    owned: () => boolean,
+    report: RelayAccessReporter
+  ): Promise<string | null> {
+    const requestToken = options.requestToken;
+    if (!owned()) return null;
+    if (!requestToken) throw new RelayAccessError("refresh_outcome_pending");
+
+    let token: TokenResponse;
+    try {
+      token = await executeLoginGrantExchange(
+        "extension",
+        exchange,
+        (form, phase) => {
+          if (!owned()) throw new Error("relay_recovery_superseded");
+          if (relayNetworkOffline()) throw new RelayAccessError("offline");
+          report({ phase });
+          return requestToken(tokenEndpoint(url), form);
+        },
+        mode
+      );
+    } catch (error) {
+      if (!owned()) return null;
+      report({
+        phase: "refresh_failed",
+        reason: relayRefreshFailureReason(error),
+      });
+      if (error instanceof RelayAccessError && error.requiresLogin) {
+        try {
+          await storage.remove(key(url));
+        } catch {
+          throw new RelayAccessError("credential_storage_unavailable");
+        }
+        if (!owned()) return null;
+        renewable.delete(url);
+        access.delete(url);
+        failedRefresh.set(url, error.code);
+      }
+      throw error;
+    }
+
+    if (!owned()) return null;
+    report({ phase: "exchange_succeeded" });
+    const ready = loginGrantSuccessor(
+      token.refresh_token,
+      exchange.recoverySecret
+    );
+    await writeRecovery(url, ready, report);
+    if (!owned()) return null;
+    renewable.set(url, ready);
+    access.set(url, {
+      token: token.access_token,
+      expiresAt: now() + token.expires_in * 1000,
+    });
+    failedRefresh.delete(url);
+    warnings.delete(url);
+    report({ phase: "refresh_succeeded" });
+    return token.access_token;
+  }
+
+  async function persistPrepared(
+    url: string,
+    exchange: PendingLoginGrantExchange,
+    owned: () => boolean,
+    report: RelayAccessReporter
+  ): Promise<boolean> {
+    if (!owned()) return false;
+    const pending: LoginGrantRecoveryState = {
+      version: 1,
+      kind: "pending",
+      exchange,
+    };
+    await writeRecovery(url, pending, report);
+    if (!owned()) return false;
+    renewable.set(url, pending);
+    access.delete(url);
+    return true;
+  }
+
+  async function supportsRecovery(url: string): Promise<boolean> {
+    const requestToken = options.requestToken;
+    return requestToken
+      ? probeLoginGrantRecovery(() => requestToken(tokenEndpoint(url)))
+      : false;
+  }
+
   async function refresh(
     discoveryUrl: string,
+    report: RelayAccessReporter,
     runtimeGeneration?: string
   ): Promise<string | null> {
     return withEndpointLock(discoveryUrl, async () => {
-      assertCurrent(runtimeGeneration);
-      const credential = await read(discoveryUrl);
-      assertCurrent(runtimeGeneration);
-      if (!credential || credential.status !== "ready") {
-        options.onAccessDiagnostic?.({
+      const owned = () => {
+        assertCurrent(runtimeGeneration);
+        return !erasing.has(discoveryUrl);
+      };
+      if (!owned()) return null;
+      const credential = await read(discoveryUrl, report);
+      if (!owned()) return null;
+      if (
+        !credential ||
+        ("status" in credential && credential.status === "refreshing")
+      ) {
+        report({
           phase: "credential_unavailable",
-          state: credential?.status ?? "missing",
+          state: credential ? "refreshing" : "missing",
         });
+        const failure = failedRefresh.get(discoveryUrl);
+        if (failure || credential)
+          throw new RelayAccessError(failure ?? "refresh_outcome_unknown");
         return null;
       }
+      if ("kind" in credential && credential.kind === "pending") {
+        report({
+          phase: "credential_read",
+          state: "pending",
+        });
+        return finishRecovery(
+          discoveryUrl,
+          credential.exchange,
+          "recover",
+          owned,
+          report
+        );
+      }
+      if (relayNetworkOffline()) throw new RelayAccessError("offline");
+      report({ phase: "credential_read", state: "ready" });
+      const recoverySecret =
+        "recoverySecret" in credential ? credential.recoverySecret : undefined;
+      if (await supportsRecovery(discoveryUrl)) {
+        const exchange = await prepareLoginGrantExchange(
+          { kind: "refresh", refreshToken: credential.refreshToken },
+          recoverySecret
+        );
+        if (!(await persistPrepared(discoveryUrl, exchange, owned, report)))
+          return null;
+        return finishRecovery(discoveryUrl, exchange, "initial", owned, report);
+      }
+      if (!owned()) return null;
+      renewable.set(discoveryUrl, credential);
       // Durable marker makes a service-worker crash or uncertain HTTP response fail closed.
-      await storage.write(key(discoveryUrl), {
-        status: "refreshing",
-      } satisfies StoredCredential);
+      try {
+        await storage.write(key(discoveryUrl), {
+          status: "refreshing",
+        } satisfies StoredCredential);
+      } catch {
+        throw new RelayAccessError("credential_storage_unavailable");
+      }
       assertCurrent(runtimeGeneration);
+      if (erasing.has(discoveryUrl)) return null;
       renewable.set(discoveryUrl, { status: "refreshing" });
       const form = new URLSearchParams({
         grant_type: "refresh_token",
         client_id: "extension",
         refresh_token: credential.refreshToken,
       });
-      options.onAccessDiagnostic?.({ phase: "refresh_started" });
+      report({ phase: "refresh_started" });
       try {
+        const response = await options.fetchToken(
+          tokenEndpoint(discoveryUrl),
+          form
+        );
+        assertCurrent(runtimeGeneration);
+        if (erasing.has(discoveryUrl)) return null;
+        report({ phase: "exchange_succeeded" });
         const token = await save(
           discoveryUrl,
-          requireToken(
-            await options.fetchToken(tokenEndpoint(discoveryUrl), form)
-          ),
-          runtimeGeneration
+          requireToken(response),
+          report,
+          runtimeGeneration,
+          recoverySecret
         );
-        options.onAccessDiagnostic?.({ phase: "refresh_succeeded" });
+        report({ phase: "refresh_succeeded" });
         return token;
       } catch (error) {
-        options.onAccessDiagnostic?.({
+        assertCurrent(runtimeGeneration);
+        if (erasing.has(discoveryUrl)) return null;
+        report({
           phase: "refresh_failed",
           reason: relayRefreshFailureReason(error),
         });
-        return null;
+        if (error instanceof RelayAccessError && error.requestWasNotSent) {
+          // The HTTP client can report an offline check before it starts the request.
+          renewable.set(discoveryUrl, credential);
+          try {
+            await storage.write(key(discoveryUrl), credential);
+            warnings.delete(discoveryUrl);
+          } catch {
+            warnings.add(discoveryUrl);
+          }
+          assertCurrent(runtimeGeneration);
+          if (erasing.has(discoveryUrl)) return null;
+          throw error;
+        }
+        const failure =
+          error instanceof RelayAccessError &&
+          error.code === "relay_refused_refresh"
+            ? error.code
+            : "refresh_outcome_unknown";
+        failedRefresh.set(discoveryUrl, failure);
+        throw new RelayAccessError(failure);
       }
     });
   }
@@ -260,7 +506,10 @@ export function createExtensionManagedRelayCredentials(
     },
     async accessToken(
       discoveryUrl: string,
-      requestOptions?: { forceRefresh?: boolean }
+      requestOptions?: {
+        forceRefresh?: boolean;
+        diagnostics?: RelayIncidentContext;
+      }
     ): Promise<string | null> {
       const runtimeGeneration = options.workFence?.generation();
       assertCurrent(runtimeGeneration);
@@ -279,12 +528,26 @@ export function createExtensionManagedRelayCredentials(
         return cached.token;
       }
       const token = await singleFlight(url, () =>
-        refresh(url, runtimeGeneration)
+        refresh(
+          url,
+          relayAccessReporter(
+            requestOptions?.diagnostics,
+            options.onAccessDiagnostic ?? (() => undefined)
+          ),
+          runtimeGeneration
+        )
       );
       assertCurrent(runtimeGeneration);
       return erasing.has(url) ? null : token;
     },
-    async interactiveLogin(discoveryUrl: string): Promise<void> {
+    async interactiveLogin(
+      discoveryUrl: string,
+      diagnostics?: RelayIncidentContext
+    ): Promise<void> {
+      const report = relayAccessReporter(
+        diagnostics,
+        options.onAccessDiagnostic ?? (() => undefined)
+      );
       const runtimeGeneration = options.workFence?.generation();
       assertCurrent(runtimeGeneration);
       const url = canonicalDiscoveryUrl(discoveryUrl);
@@ -292,7 +555,7 @@ export function createExtensionManagedRelayCredentials(
       if (pending) return pending;
       const login = (async () => {
         const redirect = requireRegisteredRedirect();
-        await restricted;
+        await restrictStorage();
         assertCurrent(runtimeGeneration);
         const generation = nextGeneration(url);
         const state = encodeBase64Url(randomBytes(32));
@@ -362,13 +625,52 @@ export function createExtensionManagedRelayCredentials(
           throw new Error("invalid_relay_callback");
         }
         await withEndpointLock(url, async () => {
-          assertCurrent(runtimeGeneration);
-          if (generations.get(url) !== generation)
-            throw new Error("relay_login_superseded");
+          const owned = () => {
+            assertCurrent(runtimeGeneration);
+            return generations.get(url) === generation;
+          };
+          if (!owned()) throw new Error("relay_login_superseded");
+          const supported = await supportsRecovery(url);
+          if (!owned()) throw new Error("relay_login_superseded");
+          if (supported) {
+            const exchange = await prepareLoginGrantExchange({
+              kind: "authorization_code",
+              code,
+              redirectUri: redirect,
+              verifier,
+            });
+            if (!(await persistPrepared(url, exchange, owned, report)))
+              throw new Error("relay_login_superseded");
+            erasing.delete(url);
+            try {
+              const token = await finishRecovery(
+                url,
+                exchange,
+                "initial",
+                owned,
+                report
+              );
+              if (!token) throw new Error("relay_login_superseded");
+            } catch (error) {
+              if (
+                owned() &&
+                error instanceof RelayAccessError &&
+                !error.requiresLogin
+              )
+                throw new RelayAccessError(
+                  error.requestWasNotSent
+                    ? error.code
+                    : "refresh_outcome_pending",
+                  true
+                );
+              throw error;
+            }
+            return;
+          }
           await storage.write(key(url), {
             status: "refreshing",
           } satisfies StoredCredential);
-          assertCurrent(runtimeGeneration);
+          if (!owned()) throw new Error("relay_login_superseded");
           renewable.set(url, { status: "refreshing" });
           const form = new URLSearchParams({
             grant_type: "authorization_code",
@@ -377,11 +679,14 @@ export function createExtensionManagedRelayCredentials(
             code,
             code_verifier: verifier,
           });
-          await save(
-            url,
-            requireToken(await options.fetchToken(tokenEndpoint(url), form)),
-            runtimeGeneration
+          report({ phase: "enrollment_started" });
+          const token = requireToken(
+            await options.fetchToken(tokenEndpoint(url), form)
           );
+          if (!owned()) throw new Error("relay_login_superseded");
+          report({ phase: "exchange_succeeded" });
+          await save(url, token, report, runtimeGeneration);
+          if (!owned()) throw new Error("relay_login_superseded");
           erasing.delete(url);
         });
       })().finally(() => {
@@ -394,11 +699,12 @@ export function createExtensionManagedRelayCredentials(
       const url = canonicalDiscoveryUrl(discoveryUrl);
       nextGeneration(url);
       erasing.add(url);
-      await restricted;
+      await restrictStorage();
       access.delete(url);
       await withEndpointLock(url, async () => {
         renewable.delete(url);
         warnings.delete(url);
+        failedRefresh.delete(url);
         await storage.remove(key(url));
       });
     },

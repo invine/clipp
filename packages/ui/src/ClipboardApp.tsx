@@ -43,6 +43,8 @@ import type {
   RelayMutationResult,
 } from "../../core/network/relayMutations";
 import type { RuntimeSettings } from "../../core/runtime/settingsAuthority";
+import type { TroubleshootingExportResult } from "../../core/runtime/troubleshootingLogs";
+import { TroubleshootingExport } from "./TroubleshootingExport";
 import type { RelayActionResult } from "../../core/network/relayActions";
 import { PairingCodeContent } from "./PairingCodeContent";
 import { usePairingCodeTask } from "./usePairingCodeTask";
@@ -284,6 +286,7 @@ export type ClipboardAppProps = {
   appearanceSettings?: AppearanceSettings;
   onSaveAppearanceSettings?(patch: Partial<RuntimeSettings>): Promise<void>;
   onRefreshAppearanceSettings?(): Promise<void>;
+  onExportTroubleshootingLogs?(): Promise<TroubleshootingExportResult>;
   autoSync?: boolean;
   autoSyncKnown?: boolean;
   autoSyncLoading?: boolean;
@@ -351,6 +354,7 @@ export type ClipboardAppProps = {
   session?: UiSession;
   onRefreshManagedRelays?(): Promise<RelayConfiguration[]>;
   onMutateManagedRelay?(mutation: RelayMutation): Promise<RelayMutationResult>;
+  onManagedRelaySignInActionRendered?(key: string, endpoint: string): void;
   onManagedRelayLogin?(key: string): Promise<RelayActionResult>;
   onManagedRelayAccount?(key: string): Promise<RelayActionResult>;
   onManagedRelayRetry?(key: string): Promise<RelayActionResult>;
@@ -390,6 +394,7 @@ export function ClipboardApp({
   appearanceSettings,
   onSaveAppearanceSettings,
   onRefreshAppearanceSettings,
+  onExportTroubleshootingLogs,
   autoSync = true,
   autoSyncKnown = true,
   autoSyncLoading = false,
@@ -448,6 +453,7 @@ export function ClipboardApp({
   onRefreshManagedRelays,
   onMutateManagedRelay,
   onManagedRelayLogin,
+  onManagedRelaySignInActionRendered,
   onManagedRelayAccount,
   onManagedRelayRetry,
   onRetryInitialization,
@@ -1450,6 +1456,7 @@ export function ClipboardApp({
           onMutate={onMutateManagedRelay}
           onRefresh={onRefreshManagedRelays}
           onLogin={onManagedRelayLogin}
+          onSignInActionRendered={onManagedRelaySignInActionRendered}
           onManageAccount={onManagedRelayAccount}
           onRetry={onManagedRelayRetry}
         />
@@ -2187,6 +2194,95 @@ export function ClipboardApp({
                         </select>
                       </section>
                     )}
+                    {(appearanceSettings || onExportTroubleshootingLogs) && (
+                      <section
+                        className="settings-group relay-settings"
+                        aria-labelledby="settings-diagnostics-heading"
+                      >
+                        <h4 id="settings-diagnostics-heading">Diagnostics</h4>
+                        {appearanceSettings && (
+                          <>
+                            <label>
+                              Log level
+                              <select
+                                aria-label="Log level"
+                                value={
+                                  appearanceSettings.snapshot?.state.logLevel ??
+                                  ""
+                                }
+                                disabled={
+                                  !appearanceSettings.snapshot ||
+                                  appearanceSettings.recoveryRequired ||
+                                  !onSaveAppearanceSettings
+                                }
+                                aria-disabled={
+                                  appearanceSettings.pending || undefined
+                                }
+                                aria-busy={
+                                  appearanceSettings.pending || undefined
+                                }
+                                onChange={(event) => {
+                                  if (appearanceSettings.pending) {
+                                    event.currentTarget.value =
+                                      appearanceSettings.snapshot?.state
+                                        .logLevel ?? "";
+                                    return;
+                                  }
+                                  void onSaveAppearanceSettings?.({
+                                    logLevel: event.target.value as
+                                      "debug" | "info" | "warn" | "error",
+                                  });
+                                }}
+                              >
+                                {!appearanceSettings.snapshot && (
+                                  <option value="">Unknown</option>
+                                )}
+                                {(
+                                  ["debug", "info", "warn", "error"] as const
+                                ).map((level) => (
+                                  <option key={level} value={level}>
+                                    {level}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <PreferenceRefreshNotice
+                              subject="General settings"
+                              error={appearanceSettings.refreshError}
+                              onRetry={onRefreshAppearanceSettings}
+                            />
+                            <PreferenceSaveFeedback
+                              subject="Log level"
+                              feedback={
+                                appearanceSettings.feedback?.fields?.includes(
+                                  "logLevel"
+                                )
+                                  ? appearanceSettings.feedback
+                                  : null
+                              }
+                              refreshError={appearanceSettings.refreshError}
+                              refreshing={appearanceSettings.refreshing}
+                            />
+                            {appearanceSettings.recoveryRequired && (
+                              <button
+                                type="button"
+                                disabled={!onRefreshAppearanceSettings}
+                                onClick={() =>
+                                  void onRefreshAppearanceSettings?.()
+                                }
+                              >
+                                Refresh General settings
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {onExportTroubleshootingLogs && (
+                          <TroubleshootingExport
+                            onExport={onExportTroubleshootingLogs}
+                          />
+                        )}
+                      </section>
+                    )}
                   </section>
                   <section
                     data-settings-panel="connections"
@@ -2337,81 +2433,6 @@ export function ClipboardApp({
                         onAccepted={() => session.rotateIdentity()}
                       />
                     </section>
-                    {appearanceSettings && (
-                      <section
-                        className="settings-group relay-settings"
-                        aria-labelledby="settings-diagnostics-heading"
-                      >
-                        <h4 id="settings-diagnostics-heading">Diagnostics</h4>
-                        <label>
-                          Log level
-                          <select
-                            aria-label="Log level"
-                            value={
-                              appearanceSettings.snapshot?.state.logLevel ?? ""
-                            }
-                            disabled={
-                              !appearanceSettings.snapshot ||
-                              appearanceSettings.recoveryRequired ||
-                              !onSaveAppearanceSettings
-                            }
-                            aria-disabled={
-                              appearanceSettings.pending || undefined
-                            }
-                            aria-busy={appearanceSettings.pending || undefined}
-                            onChange={(event) => {
-                              if (appearanceSettings.pending) {
-                                event.currentTarget.value =
-                                  appearanceSettings.snapshot?.state.logLevel ??
-                                  "";
-                                return;
-                              }
-                              void onSaveAppearanceSettings?.({
-                                logLevel: event.target.value as
-                                  "debug" | "info" | "warn" | "error",
-                              });
-                            }}
-                          >
-                            {!appearanceSettings.snapshot && (
-                              <option value="">Unknown</option>
-                            )}
-                            {(["debug", "info", "warn", "error"] as const).map(
-                              (level) => (
-                                <option key={level} value={level}>
-                                  {level}
-                                </option>
-                              )
-                            )}
-                          </select>
-                        </label>
-                        <PreferenceRefreshNotice
-                          subject="General settings"
-                          error={appearanceSettings.refreshError}
-                          onRetry={onRefreshAppearanceSettings}
-                        />
-                        <PreferenceSaveFeedback
-                          subject="Log level"
-                          feedback={
-                            appearanceSettings.feedback?.fields?.includes(
-                              "logLevel"
-                            )
-                              ? appearanceSettings.feedback
-                              : null
-                          }
-                          refreshError={appearanceSettings.refreshError}
-                          refreshing={appearanceSettings.refreshing}
-                        />
-                        {appearanceSettings.recoveryRequired && (
-                          <button
-                            type="button"
-                            disabled={!onRefreshAppearanceSettings}
-                            onClick={() => void onRefreshAppearanceSettings?.()}
-                          >
-                            Refresh General settings
-                          </button>
-                        )}
-                      </section>
-                    )}
                   </section>
                 </div>
               </>
@@ -2895,16 +2916,7 @@ export function ClipboardApp({
                             "localRetentionMs"
                           )
                             ? ("advanced" as const)
-                            : issue.code === "settings" &&
-                                !appearanceSettings?.refreshError &&
-                                appearanceSettings?.feedback?.fields?.includes(
-                                  "logLevel"
-                                ) &&
-                                !appearanceSettings.feedback.fields.includes(
-                                  "theme"
-                                )
-                              ? ("advanced" as const)
-                              : ("general" as const),
+                            : ("general" as const),
                       }
                     : {}),
                 showNav: issue.scope !== "history",
