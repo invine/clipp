@@ -1,5 +1,6 @@
 import { logRelayAccess } from "../../../packages/core/network/managedRelayDiagnostics";
 import type { IdentityBoundWorkFence } from "../../../packages/core/runtime/identityInitialization";
+import { protectChromeRelayCredentials } from "./managedRelayCredentialStorage";
 import { ChromeStorageBackend } from "./chromeStorage";
 import { createExtensionManagedRelayCredentials } from "./managedRelayCredentials";
 import {
@@ -31,7 +32,7 @@ export function createChromeManagedRelayCredentials(
     },
   };
   return createExtensionManagedRelayCredentials({
-    storage,
+    storage: protectChromeRelayCredentials(storage),
     workFence,
     identity,
     registeredExtensionId,

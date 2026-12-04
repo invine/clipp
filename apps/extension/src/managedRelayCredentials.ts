@@ -407,7 +407,7 @@ export function createExtensionManagedRelayCredentials(
       const recoverySecret =
         "recoverySecret" in credential ? credential.recoverySecret : undefined;
       if (await supportsRecovery(discoveryUrl)) {
-        const exchange = prepareLoginGrantExchange(
+        const exchange = await prepareLoginGrantExchange(
           { kind: "refresh", refreshToken: credential.refreshToken },
           recoverySecret
         );
@@ -633,7 +633,7 @@ export function createExtensionManagedRelayCredentials(
           const supported = await supportsRecovery(url);
           if (!owned()) throw new Error("relay_login_superseded");
           if (supported) {
-            const exchange = prepareLoginGrantExchange({
+            const exchange = await prepareLoginGrantExchange({
               kind: "authorization_code",
               code,
               redirectUri: redirect,

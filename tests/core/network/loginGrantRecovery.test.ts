@@ -1,12 +1,20 @@
 import { createHmac } from "node:crypto";
-import { executeLoginGrantExchange } from "../../../packages/core/network/loginGrantRecovery";
+import { deviceRecoveryReply } from "../../fixtures/deviceRecoveryReply";
+import {
+  executeLoginGrantExchange,
+  prepareLoginGrantExchange,
+} from "../../../packages/core/network/loginGrantRecovery";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 
-const existingGrant = {
-  exchangeId: Buffer.alloc(32, 1).toString("base64url"),
-  recoverySecret: Buffer.alloc(32, 2).toString("base64url"),
-  source: { kind: "refresh" as const, refreshToken: "original-refresh" },
-};
+const source = { kind: "refresh" as const, refreshToken: "original-refresh" };
+let existingGrant: Awaited<ReturnType<typeof prepareLoginGrantExchange>>;
+let secret: string;
+let publicKey: string;
+beforeEach(async () => {
+  existingGrant = await prepareLoginGrantExchange(source);
+  [secret, publicKey] = existingGrant.recoverySecret.split(".");
+});
+
 const renewed = {
   access_token: "new-access",
   refresh_token: "rotated-refresh",
@@ -17,15 +25,15 @@ const renewed = {
 test("a committed refresh can be recovered without resending its predecessor", async () => {
   const post = jest.fn(async (_form: URLSearchParams) => ({
     status: 200,
-    body: renewed,
+    body: deviceRecoveryReply(publicKey, existingGrant.exchangeId, renewed),
   }));
 
   await expect(
     executeLoginGrantExchange("electron", existingGrant, post, "recover")
   ).resolves.toEqual(renewed);
 
-  const proof = createHmac("sha256", Buffer.alloc(32, 2))
-    .update(`clipp-login-grant-recovery-v1:${existingGrant.exchangeId}`)
+  const proof = createHmac("sha256", Buffer.from(secret, "base64url"))
+    .update(`clipp-login-grant-recovery-v2:${existingGrant.exchangeId}`)
     .digest("base64url");
   expect(post).toHaveBeenCalledTimes(1);
   expect(Object.fromEntries(post.mock.calls[0][0])).toEqual({
@@ -43,7 +51,7 @@ test("retries the exact prepared exchange after an authoritative missing result"
         _form: URLSearchParams
       ): Promise<{ status: number; body: unknown }> => ({
         status: 200,
-        body: renewed,
+        body: deviceRecoveryReply(publicKey, existingGrant.exchangeId, renewed),
       })
     )
     .mockResolvedValueOnce({
@@ -64,7 +72,8 @@ test("retries the exact prepared exchange after an authoritative missing result"
   expect(forms[1]).toEqual({
     client_id: "electron",
     recovery_exchange_id: existingGrant.exchangeId,
-    recovery_secret: existingGrant.recoverySecret,
+    recovery_secret: secret,
+    recovery_device_key: publicKey,
     grant_type: "refresh_token",
     refresh_token: "original-refresh",
   });
@@ -125,3 +134,20 @@ test.each(["offline", "refresh_not_sent", "dns_lookup_failed"] as const)(
     ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
   }
 );
+
+test("a different stored device key cannot unwrap a captured response", async () => {
+  const otherDevice = await prepareLoginGrantExchange(source);
+  const post = jest.fn().mockResolvedValue({
+    status: 200,
+    body: deviceRecoveryReply(publicKey, existingGrant.exchangeId, renewed),
+  });
+  await expect(
+    executeLoginGrantExchange(
+      "electron",
+      { ...existingGrant, recoverySecret: otherDevice.recoverySecret },
+      post,
+      "recover"
+    )
+  ).rejects.toMatchObject({ code: "refresh_outcome_pending" });
+  expect(post).toHaveBeenCalledTimes(1);
+});

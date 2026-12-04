@@ -477,7 +477,7 @@ export class AndroidManagedRelayAuth {
     recoverySecret?: string,
     signal?: AbortSignal
   ): Promise<string | null> {
-    const exchange = prepareLoginGrantExchange(source, recoverySecret);
+    const exchange = await prepareLoginGrantExchange(source, recoverySecret);
     if (
       !(await this.persistRecovery(
         endpoint,

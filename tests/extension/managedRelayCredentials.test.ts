@@ -1,3 +1,4 @@
+import { deviceRecoveryReply } from "../fixtures/deviceRecoveryReply";
 jest.mock(
   "@multiformats/multiaddr",
   () => ({ multiaddr: (value: string) => ({ toString: () => value }) }),
@@ -88,11 +89,13 @@ it("recovers a committed rotation after the worker restarts without replaying th
     token_type: "Bearer",
     expires_in: 900,
   };
-  let exchange: string | null;
+  let exchange: string | null = null;
+  let deviceKey: string | null = null;
   const requestToken = jest.fn(async (_url: string, form?: URLSearchParams) => {
-    if (!form) return { status: 200, body: { login_grant_recovery: 1 } };
+    if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
     if (form.get("grant_type") === "refresh_token") {
       exchange = form.get("recovery_exchange_id");
+      deviceKey = form.get("recovery_device_key");
       expect(exchange).toBeTruthy();
       expect(form.get("refresh_token")).toBe("legacy-predecessor");
       // The service worker crashes after the relay commits the rotation.
@@ -103,7 +106,10 @@ it("recovers a committed rotation after the worker restarts without replaying th
     expect(form.get("recovery_proof")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(form.has("recovery_secret")).toBe(false);
     expect(form.has("refresh_token")).toBe(false);
-    return { status: 200, body: token };
+    return {
+      status: 200,
+      body: deviceRecoveryReply(deviceKey, exchange, token),
+    };
   });
   const options = {
     identity,
@@ -147,16 +153,22 @@ it("recovers an enrolled browser sign-in after its successor write fails", async
     token_type: "Bearer",
     expires_in: 900,
   };
-  let exchange: string | null;
+  let exchange: string | null = null;
+  let deviceKey: string | null = null;
   const requestToken = jest.fn(async (_url: string, form?: URLSearchParams) => {
-    if (!form) return { status: 200, body: { login_grant_recovery: 1 } };
+    if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
     if (form.get("grant_type") === "authorization_code") {
       exchange = form.get("recovery_exchange_id");
+      deviceKey = form.get("recovery_device_key");
       expect(exchange).toBeTruthy();
       expect(form.get("code")).toBe("authorization-code");
     } else {
       expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
       expect(form.get("recovery_exchange_id")).toBe(exchange!);
+      return {
+        status: 200,
+        body: deviceRecoveryReply(deviceKey, exchange, token),
+      };
     }
     return { status: 200, body: token };
   });
@@ -204,7 +216,7 @@ it("keeps the usable successor private when a prepared write fails locally", asy
             expires_in: 900,
           },
         }
-      : { status: 200, body: { login_grant_recovery: 1 } }
+      : { status: 200, body: { login_grant_recovery: 2 } }
   );
   const service = createExtensionManagedRelayCredentials({
     identity,
@@ -266,14 +278,25 @@ it.each(["remove", "refuse"])(
         reply = resolve;
       }
     );
+    let deviceKey: string | null = null;
+    let exchange: string | null = null;
     const requestToken = jest.fn(
       async (_url: string, form?: URLSearchParams) => {
-        if (!form) return { status: 200, body: { login_grant_recovery: 1 } };
-        if (form.get("grant_type") === "refresh_token")
+        if (!form) return { status: 200, body: { login_grant_recovery: 2 } };
+        if (form.get("grant_type") === "refresh_token") {
+          deviceKey = form.get("recovery_device_key");
+          exchange = form.get("recovery_exchange_id");
           throw new Error("ambiguous");
+        }
         started();
         const result = await response;
-        return { status: result.status, body: result.body };
+        return {
+          status: result.status,
+          body:
+            result.status === 200
+              ? deviceRecoveryReply(deviceKey, exchange, result.body)
+              : result.body,
+        };
       }
     );
     const options = {

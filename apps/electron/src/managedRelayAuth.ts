@@ -555,7 +555,8 @@ export function createElectronManagedRelayAuth(options: Options) {
     signal?: AbortSignal
   ): Promise<string | null> {
     if (!owned()) return null;
-    const exchange = prepareLoginGrantExchange(source, recoverySecret);
+    const exchange = await prepareLoginGrantExchange(source, recoverySecret);
+    if (!owned() || signal?.aborted) return null;
     await persistRecovery(
       url,
       { version: 1, kind: "pending", exchange },

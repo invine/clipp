@@ -1,3 +1,4 @@
+import { deviceRecoveryReply } from "../fixtures/deviceRecoveryReply";
 jest.mock(
   "@multiformats/multiaddr",
   () => ({ multiaddr: (address: string) => ({ toString: () => address }) }),
@@ -55,7 +56,7 @@ function supportingBridge() {
     ...bridge(),
     getTokenCapability: jest
       .fn()
-      .mockResolvedValue({ status: 200, body: '{"login_grant_recovery":1}' }),
+      .mockResolvedValue({ status: 200, body: '{"login_grant_recovery":2}' }),
     postToken: jest.fn<
       Promise<{ status: number; body: string }>,
       [string, string]
@@ -68,11 +69,13 @@ describe("Android managed relay authorization", () => {
     const native = supportingBridge();
     native.saved.set(endpoint, "refresh-old");
     let exchangeId: string | null = null;
+    let deviceKey: string | null = null;
     native.postToken.mockImplementation(async (_url, body) => {
       const form = new URLSearchParams(body);
       if (form.get("grant_type") === "refresh_token") {
         expect(form.get("refresh_token")).toBe("refresh-old");
         exchangeId = form.get("recovery_exchange_id");
+        deviceKey = form.get("recovery_device_key");
         expect(exchangeId).toMatch(/^[\w-]{43}$/);
         expect(native.saved.get(endpoint)).toContain(exchangeId);
         throw new Error("relay_http_failed");
@@ -81,7 +84,10 @@ describe("Android managed relay authorization", () => {
       expect(form.get("recovery_exchange_id")).toBe(exchangeId);
       expect(form.get("recovery_proof")).toMatch(/^[\w-]{43}$/);
       expect(form.has("refresh_token")).toBe(false);
-      return nativeReply();
+      const plain = await tokens().json();
+      return nativeReply(
+        Response.json(deviceRecoveryReply(deviceKey, exchangeId, plain))
+      );
     });
     const { signal } = new AbortController();
     const original = new AndroidManagedRelayAuth(native);
@@ -120,10 +126,14 @@ describe("Android managed relay authorization", () => {
         native.saved.set(url, value);
       })
       .mockRejectedValueOnce(new Error("private storage failure"));
+    let deviceKey: string | null = null;
+    let exchangeId: string | null = null;
     native.postToken.mockImplementation(async (_url, body) => {
       const form = new URLSearchParams(body);
       if (form.get("grant_type") === "authorization_code") {
         expect(form.get("code")).toBe("native-code");
+        deviceKey = form.get("recovery_device_key");
+        exchangeId = form.get("recovery_exchange_id");
         expect(native.saved.get(endpoint)).toContain(
           form.get("recovery_exchange_id")
         );
@@ -131,6 +141,13 @@ describe("Android managed relay authorization", () => {
       } else {
         expect(form.get("grant_type")).toBe("clipp_recover_login_grant");
         expect(form.has("code")).toBe(false);
+        const plain = await tokens(
+          "accepted-access",
+          "enrolled-successor"
+        ).json();
+        return nativeReply(
+          Response.json(deviceRecoveryReply(deviceKey, exchangeId, plain))
+        );
       }
       return nativeReply(tokens("accepted-access", "enrolled-successor"));
     });

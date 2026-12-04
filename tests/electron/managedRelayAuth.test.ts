@@ -1,3 +1,4 @@
+import { deviceRecoveryReply } from "../fixtures/deviceRecoveryReply";
 import { request } from "node:http";
 jest.mock("electron", () => ({ shell: { openExternal: jest.fn() } }), {
   virtual: true,
@@ -162,6 +163,7 @@ describe("Electron managed relay authorization", () => {
       );
       let committed = false;
       let exchanged: string | null = null;
+      let deviceKey: string | null = null;
       let signalRecovery: () => void = () => {};
       const recovering = new Promise<void>((resolve) => {
         signalRecovery = resolve;
@@ -180,7 +182,7 @@ describe("Electron managed relay authorization", () => {
         .spyOn(globalThis, "fetch")
         .mockImplementation(async (_url, request) => {
           if (request?.method === "GET")
-            return Response.json({ login_grant_recovery: 1 });
+            return Response.json({ login_grant_recovery: 2 });
           const form = new URLSearchParams(String(request?.body));
           if (form.get("grant_type") === "clipp_recover_login_grant") {
             expect(committed).toBe(true);
@@ -192,7 +194,9 @@ describe("Electron managed relay authorization", () => {
               signalRecovery();
               await recoveryReply;
             }
-            return Response.json(rotated);
+            return Response.json(
+              deviceRecoveryReply(deviceKey, exchanged, rotated)
+            );
           }
           expect(committed).toBe(false);
           expect(form.get("grant_type")).toBe("refresh_token");
@@ -200,6 +204,7 @@ describe("Electron managed relay authorization", () => {
           expect(form.get("recovery_secret")).toHaveLength(43);
           expect(data.size).toBe(1);
           exchanged = form.get("recovery_exchange_id");
+          deviceKey = form.get("recovery_device_key");
           expect(exchanged).toHaveLength(43);
           committed = true;
           if (interruption !== "successor write failed")
@@ -262,18 +267,20 @@ describe("Electron managed relay authorization", () => {
   it("enrolls a browser authorization once and recovers the same grant after an interrupted reply", async () => {
     const { auth, reopen, opened } = fixture(true, true);
     let enrollment: string | null = null;
+    let deviceKey: string | null = null;
     const postTypes: string[] = [];
     const fetchToken = jest
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (_url, request) => {
         if (request?.method === "GET")
-          return Response.json({ login_grant_recovery: 1 });
+          return Response.json({ login_grant_recovery: 2 });
         const form = new URLSearchParams(String(request?.body));
         const kind = form.get("grant_type") ?? "";
         postTypes.push(kind);
         if (kind === "authorization_code") {
           expect(enrollment).toBeNull();
           enrollment = form.get("recovery_exchange_id");
+          deviceKey = form.get("recovery_device_key");
           expect(enrollment).toHaveLength(43);
           expect(form.get("code")).toBe("single-use-code");
           expect(form.get("recovery_secret")).toHaveLength(43);
@@ -282,12 +289,14 @@ describe("Electron managed relay authorization", () => {
         expect(kind).toBe("clipp_recover_login_grant");
         expect(form.get("recovery_exchange_id")).toBe(enrollment);
         expect(form.has("code")).toBe(false);
-        return Response.json({
-          access_token: "access-from-enrollment",
-          refresh_token: "refresh-from-enrollment",
-          token_type: "Bearer",
-          expires_in: 900,
-        });
+        return Response.json(
+          deviceRecoveryReply(deviceKey, enrollment, {
+            access_token: "access-from-enrollment",
+            refresh_token: "refresh-from-enrollment",
+            token_type: "Bearer",
+            expires_in: 900,
+          })
+        );
       });
     try {
       const login = auth.interactiveLogin(endpoint);
@@ -333,7 +342,7 @@ describe("Electron managed relay authorization", () => {
         .spyOn(globalThis, "fetch")
         .mockImplementation(async (_url, request) => {
           if (request?.method === "GET")
-            return Response.json({ login_grant_recovery: 1 });
+            return Response.json({ login_grant_recovery: 2 });
           posts.push(new URLSearchParams(String(request?.body)));
           return Response.json({
             access_token: "memory-access",
