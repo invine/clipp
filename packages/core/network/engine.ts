@@ -613,21 +613,12 @@ class Libp2pMessagingTransport implements MessagingTransport {
   }
 
   getConnectedPeers(): string[] {
-    if (
-      !this.node ||
-      !this.started ||
-      typeof this.node.getConnections !== "function"
-    ) {
-      return [];
-    }
-    const peers = new Set(this.connectedPeerIds);
-    this.node
-      .getConnections()
-      .filter((c: any) => isOpenConnection(c) && !this.isRelayConnection(c))
-      .map((c: any) => safePeerId(c?.remotePeer))
-      .filter(Boolean)
-      .forEach((peerId: string) => peers.add(peerId));
-    return Array.from(peers);
+    if (!this.node || !this.started) return [];
+    const connections = this.describeActivePeerConnections();
+    if (!connections) return Array.from(this.connectedPeerIds);
+    return dedupeStrings(
+      connections.flatMap(({ peerId }) => (peerId ? [peerId] : []))
+    );
   }
 
   getSelfMultiaddrs(): string[] {
@@ -638,48 +629,20 @@ class Libp2pMessagingTransport implements MessagingTransport {
   }
 
   getPeerConnectionInfo(): PeerConnectionInfo[] {
-    if (
-      !this.node ||
-      !this.started ||
-      typeof this.node.getConnections !== "function"
-    ) {
-      return [];
-    }
-
+    if (!this.node || !this.started) return [];
     const byPeer = new Map<string, PeerConnectionDescription[]>();
-    for (const peerId of this.connectedPeerIds) {
-      byPeer.set(peerId, []);
+    const activeConnections = this.describeActivePeerConnections();
+    if (activeConnections) {
+      for (const connection of activeConnections) {
+        if (!connection.peerId) continue;
+        const connections = byPeer.get(connection.peerId) ?? [];
+        connections.push(connection);
+        byPeer.set(connection.peerId, connections);
+      }
+    } else {
+      for (const peerId of this.connectedPeerIds)
+        byPeer.set(peerId, this.observedPeerConnections(peerId));
     }
-
-    try {
-      const conns = this.node.getConnections() || [];
-      conns
-        .filter((c: any) => isOpenConnection(c) && !this.isRelayConnection(c))
-        .map((c: any) => describeConnection(c))
-        .forEach((conn: PeerConnectionDescription) => {
-          if (!conn.peerId) return;
-          const list = byPeer.get(conn.peerId) || [];
-          list.push(conn);
-          byPeer.set(conn.peerId, list);
-        });
-    } catch {
-      // return whatever explicit successful dials have recorded
-    }
-
-    for (const [peerId, paths] of this.observedConnectionPaths.entries()) {
-      if (!this.connectedPeerIds.has(peerId)) continue;
-      const active = byPeer.get(peerId) || [];
-      if (active.length > 0) continue;
-      byPeer.set(
-        peerId,
-        Array.from(paths).map((path) => ({
-          peerId,
-          addr: null,
-          path,
-        }))
-      );
-    }
-
     return Array.from(byPeer.entries()).map(([peerId, connections]) =>
       summarizePeerConnectionInfo(peerId, connections)
     );
@@ -1222,9 +1185,8 @@ class Libp2pMessagingTransport implements MessagingTransport {
   private logPeerConnectionClosed(conn: any): void {
     const detail = describeConnection(conn);
     if (!detail.peerId || this.relayPeerIds.has(detail.peerId)) return;
-    const remainingConnections = this.describeActivePeerConnections(
-      detail.peerId
-    );
+    const remainingConnections =
+      this.describeActivePeerConnections(detail.peerId) ?? [];
     log.debug("Peer connection closed", {
       ...detail,
       remainingConnections,
@@ -1241,7 +1203,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     reason: string,
     context?: Record<string, unknown>
   ): void {
-    const activeConnections = this.describeActivePeerConnections(peerId);
+    const activeConnections = this.describeActivePeerConnections(peerId) ?? [];
     const activePaths = Array.from(
       new Set(activeConnections.map((c) => c.path))
     );
@@ -1284,35 +1246,40 @@ class Libp2pMessagingTransport implements MessagingTransport {
   }
 
   private describeActivePeerConnections(
-    peerId: string
-  ): PeerConnectionDescription[] {
+    peerId?: string
+  ): PeerConnectionDescription[] | undefined {
     try {
-      const conns = this.node?.getConnections?.() || [];
-      return conns
+      const connections = this.node?.getConnections?.();
+      if (!Array.isArray(connections)) return;
+      return connections
         .filter(
-          (c: any) =>
-            isOpenConnection(c) && safePeerId(c?.remotePeer) === peerId
+          (connection: any) =>
+            isOpenConnection(connection) &&
+            !this.isRelayConnection(connection) &&
+            (!peerId || safePeerId(connection?.remotePeer) === peerId)
         )
-        .map((c: any) => describeConnection(c));
+        .map(describeConnection);
     } catch {
-      return [];
+      return undefined;
     }
   }
 
+  private observedPeerConnections(peerId: string): PeerConnectionDescription[] {
+    if (!this.connectedPeerIds.has(peerId)) return [];
+    return Array.from(
+      this.observedConnectionPaths.get(peerId) ?? [],
+      (path) => ({
+        peerId,
+        addr: null,
+        path,
+      })
+    );
+  }
+
   private peerConnectionSummary(peerId: string): PeerConnectionInfo | null {
-    const activeConnections = this.describeActivePeerConnections(peerId);
-    const observed = this.connectedPeerIds.has(peerId)
-      ? (this.observedConnectionPaths.get(peerId) ??
-        new Set<PeerConnectionPath>())
-      : new Set<PeerConnectionPath>();
-    const observedConnections = Array.from(observed).map((path) => ({
-      peerId,
-      addr: null,
-      path,
-    }));
-    const connections = activeConnections.length
-      ? activeConnections
-      : observedConnections;
+    const connections =
+      this.describeActivePeerConnections(peerId) ??
+      this.observedPeerConnections(peerId);
     return connections.length > 0
       ? summarizePeerConnectionInfo(peerId, connections)
       : null;
