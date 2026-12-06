@@ -95,6 +95,7 @@ public final class BackgroundContinuityService extends Service {
     private int connectedTrustedDeviceCount = 0;
     private BackgroundContinuityDiagnostics diagnostics;
     private PowerManager.WakeLock wakeLock;
+    private BackgroundPeerHostProbe peerHostProbe;
 
     private final Runnable heartbeatWatchdog = new Runnable() {
         @Override
@@ -223,7 +224,14 @@ public final class BackgroundContinuityService extends Service {
             startForegroundSafely();
             acquireWakeLock();
             running = true;
-            if (starting) notifyServiceStarted();
+            if (starting) {
+                notifyServiceStarted();
+                if (BuildConfig.PEER_HOST_PROBE && peerHostProbe == null) {
+                    peerHostProbe = new BackgroundPeerHostProbe(this, handler,
+                        BackgroundContinuityService::isRunning);
+                    peerHostProbe.start();
+                }
+            }
             if (ACTION_UPDATE.equals(action)) sendBroadcast(new Intent(ACTION_SERVICE_UPDATED).setPackage(getPackageName())
                 .putExtra(EXTRA_UPDATE_ID, intent.getStringExtra(EXTRA_UPDATE_ID)));
             handler.removeCallbacks(heartbeatWatchdog);
@@ -248,6 +256,7 @@ public final class BackgroundContinuityService extends Service {
 
     @Override
     public void onDestroy() {
+        if (peerHostProbe != null) peerHostProbe.close();
         running = false;
         preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
         handler.removeCallbacks(heartbeatWatchdog);

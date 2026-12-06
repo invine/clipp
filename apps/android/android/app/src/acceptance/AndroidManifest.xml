@@ -12,5 +12,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name="com.clipp.app.PeerHostProbeService"
+            android:enabled="${peerHostProbeEnabled}"
+            android:exported="false"
+            android:process=":peer_host_probe" />
     </application>
 </manifest>

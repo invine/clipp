@@ -35,9 +35,28 @@ if (project.hasProperty("clippRuntimeResetAcceptance")) {
     runtimeResetAssets = assets
 }
 
+def peerHostProbe = providers.gradleProperty("clippPeerHostProbe").orNull
+def peerHostProbeFiles = peerHostProbe == null ? null : file(peerHostProbe)
+if (peerHostProbeFiles != null) {
+    if (!project.hasProperty("clippAcceptance") || project.hasProperty("clippIdentityResetAcceptance"))
+        throw new GradleException("Peer host probe packaging requires normal isolated acceptance")
+    def requiredFiles = [
+        "assets/peer-host/peer-engine.mjs",
+        "assets/peer-host/android-datachannel.cjs",
+        "jniLibs/arm64-v8a/libclipp_peer_host.so",
+        "jniLibs/arm64-v8a/libnode.so",
+        "jniLibs/arm64-v8a/libnode_datachannel.so",
+        "jniLibs/arm64-v8a/libc++_shared.so"
+    ]
+    if (requiredFiles.any { !new File(peerHostProbeFiles, it).isFile() }) {
+        throw new GradleException("Prepare the complete ARM64 peer host probe before assembling its APK")
+    }
+}
+
 android {
     namespace "com.clipp.app"
     compileSdk rootProject.ext.compileSdkVersion
+    buildFeatures.buildConfig = true
     signingConfigs {
         // Values are supplied by the private delivery runner through the child
         // environment. They never appear in Gradle arguments or source files.
@@ -57,6 +76,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 9
         versionName "1.0.7"
+        buildConfigField "boolean", "PEER_HOST_PROBE", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -71,7 +91,13 @@ android {
                 initWith debug
                 applicationIdSuffix ".acceptance"
                 matchingFallbacks = ["debug"]
-                manifestPlaceholders = [relayCallbackScheme: "clipp-relay-acceptance"]
+                manifestPlaceholders = [
+                    relayCallbackScheme: "clipp-relay-acceptance",
+                    peerHostProbeEnabled: (peerHostProbeFiles != null).toString()
+                ]
+                if (peerHostProbeFiles != null) {
+                    buildConfigField "boolean", "PEER_HOST_PROBE", "true"
+                }
             }
         }
         release {
@@ -93,6 +119,10 @@ android {
             }
             androidTest.java.srcDir 'src/identityResetAcceptanceAndroidTest/java'
         }
+    }
+    if (peerHostProbeFiles != null) {
+        sourceSets.acceptance.assets.srcDir new File(peerHostProbeFiles, "assets")
+        sourceSets.acceptance.jniLibs.srcDir new File(peerHostProbeFiles, "jniLibs")
     }
     sourceSets {
         androidTest.assets.srcDir layout.buildDirectory.dir('generated/androidTestAssets')
@@ -142,6 +172,12 @@ android {
                 }
             }
         }
+    }
+}
+
+if (peerHostProbeFiles != null) {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("acceptance")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }
 }
 
