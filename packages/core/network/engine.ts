@@ -36,6 +36,7 @@ import {
 import {
   consumeOrMatchSignedPeerRecord,
   newerVerifiedSignedPeerRecord,
+  peerAddressPath,
   peerDialTargets,
   type SignedPeerRecordPersistence,
 } from "./peerRecords.js";
@@ -1808,11 +1809,7 @@ function connectionPathForAddr(addr: unknown): PeerConnectionPath {
     typeof (addr as any)?.toString === "function"
       ? (addr as any).toString()
       : String(addr || "");
-  if (!value) return "unknown";
-  if (isWebRTCConnectionAddress(value)) return "direct";
-  if (value.includes("/p2p-circuit")) return "relay";
-  if (value.startsWith("/")) return "direct";
-  return "unknown";
+  return peerAddressPath(value);
 }
 
 function connectionPathForConnection(
@@ -1825,10 +1822,6 @@ function connectionPathForConnection(
 
 function isDirectConnectionTarget(target: string): boolean {
   return connectionPathForAddr(target) === "direct";
-}
-
-function isWebRTCConnectionAddress(addr: string): boolean {
-  return addr.includes("/webrtc");
 }
 
 function dedupeStrings(values: string[]): string[] {

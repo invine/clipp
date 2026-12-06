@@ -113,6 +113,7 @@ describe("paired peer connections", () => {
           deviceId: "peer-a",
           multiaddrs: [
             `${relay}/p2p-circuit/p2p/peer-a`,
+            "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-a",
             `${relay}/p2p-circuit/webrtc/p2p/peer-a`,
           ],
         },

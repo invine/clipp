@@ -630,6 +630,27 @@ describe("Libp2pMessagingTransport", () => {
     await transport.stop();
   });
 
+  it("does not force a second circuit to a peer via a WebRTC Direct relay address", async () => {
+    const rtcCircuit =
+      "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-1";
+    const transport = createLibp2pMessagingTransport();
+    await transport.start();
+    const node = await createClipboardNode.mock.results.at(-1).value;
+    node.getConnections.mockReturnValue([
+      {
+        status: "open",
+        remotePeer: { toString: () => "peer-1" },
+        remoteAddr: { toString: () => rtcCircuit },
+        limits: {},
+      },
+    ]);
+
+    await transport.connect(rtcCircuit);
+
+    expect(node.dial).not.toHaveBeenCalled();
+    await transport.stop();
+  });
+
   it("delivers pairing responses on the open direct connection during relay replacement", async () => {
     const transport = createLibp2pMessagingTransport();
     await transport.start();

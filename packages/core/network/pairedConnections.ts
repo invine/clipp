@@ -1,6 +1,7 @@
 import * as log from "../logger.js";
 import type { MessagingTransport } from "../messaging/transport.js";
 import {
+  peerAddressPath,
   peerDialTargets,
   verifiedSignedPeerRecordMultiaddrs,
 } from "./peerRecords.js";
@@ -121,8 +122,8 @@ export function createPairedPeerConnectionManager(
       ? allTargets.filter(isDirectConnectionTarget)
       : allTargets.sort(
           (left, right) =>
-            Number(targetPath(right) === "relay") -
-            Number(targetPath(left) === "relay")
+            Number(peerAddressPath(right) === "relay") -
+            Number(peerAddressPath(left) === "relay")
         );
     if (targets.length === 0) {
       log.debug("Paired peer reconnect skipped: no target", {
@@ -202,21 +203,13 @@ function errorMessage(err: unknown): string {
 }
 
 function isDirectConnectionTarget(target: string): boolean {
-  return targetPath(target) === "direct";
+  return peerAddressPath(target) === "direct";
 }
 
 function targetDialPriority(target: string): number {
-  const path = targetPath(target);
+  const path = peerAddressPath(target);
   if (path === "direct" && target.includes("/webrtc")) return 0;
   if (path === "direct") return 1;
   if (path === "relay") return 2;
   return 3;
-}
-
-function targetPath(target: string): "direct" | "relay" | "unknown" {
-  if (!target) return "unknown";
-  if (target.includes("/webrtc")) return "direct";
-  if (target.includes("/p2p-circuit")) return "relay";
-  if (target.startsWith("/")) return "direct";
-  return "unknown";
 }

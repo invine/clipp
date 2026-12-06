@@ -72,6 +72,15 @@ export async function verifiedSignedPeerRecordMultiaddrs(
   return peerDialTargets(expectedPeerId, peerRecord.multiaddrs.map(String));
 }
 
+/** A WebRTC Direct hop to a relay does not make the peer circuit direct. */
+export function peerAddressPath(
+  address: string
+): "direct" | "relay" | "unknown" {
+  if (!address.startsWith("/")) return "unknown";
+  if (address.includes("/p2p-circuit/webrtc/")) return "direct";
+  return address.includes("/p2p-circuit") ? "relay" : "direct";
+}
+
 /** Bind derived dial addresses to their owner without changing the signed record. */
 export function peerDialTargets(peerId: string, addresses: string[]): string[] {
   const suffix = `/p2p/${peerId}`;
