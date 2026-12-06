@@ -3,6 +3,8 @@ import { registerHooks } from "node:module";
 import { setConsoleLogLevel } from "../../../packages/core/logger.js";
 import { createLibp2pMessagingTransport } from "../../../packages/core/network/engine.js";
 
+import { readRelayFixture, runRelayProbe } from "./relay-probe.js";
+
 setConsoleLogLevel("error");
 
 const androidBinding = "@node-datachannel/android-arm64";
@@ -67,8 +69,13 @@ try {
   }
   if (process.exitCode === undefined) {
     try {
-      await runProbe();
-      console.log("shared-engine-webrtc-direct-connected");
+      const fixture = await readRelayFixture();
+      if (fixture) {
+        process.exitCode = await runRelayProbe(fixture);
+      } else {
+        await runProbe();
+        console.log("shared-engine-webrtc-direct-connected");
+      }
     } catch {
       process.exitCode = 16;
     }

@@ -34,3 +34,32 @@ On an isolated ARM64 acceptance installation, run `com.clipp.app.BackgroundPeerH
 | 16     | Shared engine startup or the loopback WebRTC Direct exchange failed.                                      |
 | 17     | The APK assets or JNI bridge could not be loaded.                                                         |
 | 18     | The worker failed to start, bind, finish or exit within the probe deadline.                               |
+
+## Controlled managed relay
+
+The relay fixture uses the Android adapter with the shared managed relay controller and two ephemeral Device Identities. It checks that both reach ready with one selected Relay Session each, then sends one authenticated Live Clip through a relay circuit. The Go fixture observes both accounts' authentication and accounting, WSS-first dialing and session cleanup. Its fallback case resets the first WSS authentication exchange before accepting WebRTC Direct.
+
+Use a disposable ARM64 API 31 AVD with clipboard sharing disabled. Build and sync the Android workspace from an isolated client checkout, and prepare the native runtime directory above. Set `ANDROID_HOME` to the SDK with Platform Tools and Build Tools 35.0.0, and `JAVA_HOME` to JDK 21. Supply the fixture with a current worker build via the client checkout's runner.
+
+```sh
+export CLIPP_ANDROID_FIXTURE_SERIAL="emulator-<port>"
+export CLIPP_ANDROID_FIXTURE_AVD="<owned-avd-name>"
+export CLIPP_ANDROID_FIXTURE_RUNTIME=/path/to/prepared-peer-host-directory
+export CLIPP_ANDROID_FIXTURE_ARTIFACTS=/path/to/private-artifacts
+export CLIPP_ANDROID_RELAY_FIXTURE="$PWD/tests/harness/androidServiceRelayFixture.mjs"
+
+go -C /path/to/clipp-relay test -overlay /path/to/private-overlay.json \
+  ./internal/relay -run '^TestServiceOwnedAndroidRelayFixture$' -count=1 -v
+```
+
+The private Go overlay uses the relay's existing production-handler fallback fixture with WSS and WebRTC Direct enabled. It passes the loopback discovery URL, numeric WSS port, and expected family (`websocket` or `webrtc-direct`) to the runner, with the two PEM fixture certificates in `NODE_EXTRA_CA_CERTS`. It advertises WSS at `/dns4/localhost/…/tls/ws` and maps the WebRTC Direct listener to the emulator host alias `10.0.2.2` with the listener's actual port, certificate hash and Peer ID. The runner installs a distinct frozen acceptance APK for each case and removes its own reverse ports after the test. On Android, the dedicated probe worker installs the two fixture certificates in its Node TLS trust store.
+
+The runner selects `BackgroundPeerHostProbeTest#foregroundServiceExchangesAnAuthenticatedClipOverTheControlledRelay`. Consult the private run record for the tested overlay, signed APK hashes, and relay and instrumentation receipts. Use the loopback method `foregroundServiceCanRestartTheBundledPeerEngineWithoutAnActivity` on an acceptance APK built without the relay fixture assets.
+
+| Result | Managed relay diagnostic                                                            |
+| ------ | ----------------------------------------------------------------------------------- |
+| 20     | Both peers authenticated and one Live Clip arrived over the selected relay circuit. |
+| 22     | Scoped TLS discovery failed.                                                        |
+| 23     | The service could not retain the expected authenticated relay route.                |
+| 24     | A matching Live Clip and relayed peer connection were unavailable.                  |
+| 25     | A relay or peer-engine cleanup operation failed.                                    |

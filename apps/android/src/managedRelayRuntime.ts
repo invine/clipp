@@ -47,7 +47,10 @@ export function androidRelayAddressOrder(addresses: string[]): string[] {
 
 export function createAndroidManagedRelayAdapter(
   host: AndroidManagedRelayHost,
-  auth: AndroidManagedRelayAuth,
+  auth: Pick<
+    AndroidManagedRelayAuth,
+    "accessToken" | "erase" | "login" | "openAccount"
+  >,
   native: NativeDiscovery,
   onStateChange: (states: RelayState[]) => void,
   incidents?: Pick<
