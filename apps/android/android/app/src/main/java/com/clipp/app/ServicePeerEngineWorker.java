@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.util.Log;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -67,11 +68,11 @@ public final class ServicePeerEngineWorker extends Service {
                     Files.copy(input, directory.resolve(asset), StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            Path addon = Path.of(getApplicationInfo().nativeLibraryDir, "libnode_datachannel.so");
-            int exitCode = runNative(directory.resolve(ENTRY).toString(), addon.toString(), channel.detachFd());
+            File addon = new File(getApplicationInfo().nativeLibraryDir, "libnode_datachannel.so");
+            int exitCode = runNative(directory.resolve(ENTRY).toString(), addon.getPath(), channel.detachFd());
             Log.i(TAG, "worker_exit=" + exitCode);
         } catch (IOException | LinkageError error) {
-            Log.w(TAG, "worker_load_failed");
+            Log.w(TAG, "worker_load_failed=" + error.getClass().getSimpleName());
         } finally {
             if (directory != null) {
                 try {
