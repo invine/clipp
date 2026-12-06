@@ -74,4 +74,31 @@ describe("Android managed relay runtime adapter", () => {
       adapter.discover(endpoint, "token", new AbortController().signal)
     ).rejects.toThrow("discovery_too_large");
   });
+
+  it("reports only the transport family of a retained authenticated relay session", () => {
+    const onAuthenticatedTransport = jest.fn();
+    const adapter = createAndroidManagedRelayAdapter(
+      {} as AndroidManagedRelayHost,
+      {} as AndroidManagedRelayAuth,
+      { getDiscovery: async () => ({ status: 200, body: "" }) },
+      () => undefined,
+      { onAuthenticatedTransport }
+    );
+    const at = 1;
+    const scheduled = {
+      phase: "scheduled" as const,
+      scheduledAt: 2,
+      sessionExpiresAt: 3,
+      at,
+    };
+    adapter.onRenewalDiagnostic?.({ phase: "started", at, transport: "wss" });
+    adapter.onRenewalDiagnostic?.({ ...scheduled, transport: "tcp" });
+    adapter.onRenewalDiagnostic?.({ ...scheduled, transport: "unknown" });
+    adapter.onRenewalDiagnostic?.({ ...scheduled, transport: "wss" });
+    adapter.onRenewalDiagnostic?.({ ...scheduled, transport: "webrtc_direct" });
+    expect(onAuthenticatedTransport.mock.calls).toEqual([
+      ["wss"],
+      ["webrtc_direct"],
+    ]);
+  });
 });

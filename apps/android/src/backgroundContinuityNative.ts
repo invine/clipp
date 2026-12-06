@@ -26,7 +26,7 @@ type NativePlatformInfo = AndroidBackgroundDiagnosticStatus & {
   >;
 };
 
-type NativeBackgroundContinuityPlugin = {
+export type NativeBackgroundContinuityPlugin = {
   getPairingNotificationAvailability(): Promise<
     Omit<RuntimeNotificationAvailability, "displayError">
   >;
@@ -34,7 +34,10 @@ type NativeBackgroundContinuityPlugin = {
   getCameraPermission(): Promise<{ state: CameraPermissionState }>;
   getPlatformInfo(): Promise<NativePlatformInfo>;
   setEnabled(options: { enabled: boolean }): Promise<void>;
-  start(options: { autoSync: boolean | null }): Promise<void>;
+  start(options: {
+    autoSync: boolean | null;
+    servicePeerEngine?: boolean;
+  }): Promise<void>;
   stop(): Promise<void>;
   heartbeat(): Promise<void>;
   update(options: {
@@ -92,7 +95,7 @@ export type AndroidBackgroundNative = {
     Exclude<BackgroundNotificationAvailability, "unknown">
   >;
   setEnabled(enabled: boolean): Promise<void>;
-  start(autoSync: boolean | null): Promise<void>;
+  start(autoSync: boolean | null, servicePeerEngine?: boolean): Promise<void>;
   stop(): Promise<void>;
   heartbeat(): Promise<void>;
   update(
@@ -156,13 +159,16 @@ function parseExplicitTextActions(raw: string): AndroidExplicitTextAction[] {
   }
 }
 
-export function createAndroidBackgroundNative(): AndroidBackgroundNative {
+export function createAndroidBackgroundNative(
+  native: NativeBackgroundContinuityPlugin = NativeBackgroundContinuity,
+  isAvailable: () => boolean = isNativeAndroid
+): AndroidBackgroundNative {
   const info = async (): Promise<NativePlatformInfo | null> => {
-    if (!isNativeAndroid()) return null;
-    return await NativeBackgroundContinuity.getPlatformInfo();
+    if (!isAvailable()) return null;
+    return await native.getPlatformInfo();
   };
   const invoke = async (operation: () => Promise<void>): Promise<void> => {
-    if (!isNativeAndroid()) return;
+    if (!isAvailable()) return;
     try {
       await operation();
     } catch {
@@ -172,9 +178,9 @@ export function createAndroidBackgroundNative(): AndroidBackgroundNative {
 
   return {
     async cameraPermission() {
-      if (!isNativeAndroid()) return "unknown";
+      if (!isAvailable()) return "unknown";
       try {
-        const result = await NativeBackgroundContinuity.getCameraPermission();
+        const result = await native.getCameraPermission();
         return result.state === "granted" || result.state === "denied"
           ? result.state
           : "unknown";
@@ -208,14 +214,13 @@ export function createAndroidBackgroundNative(): AndroidBackgroundNative {
       return (await info())?.serviceRunning ? "running" : "stopped";
     },
     async pairingNotificationAvailability() {
-      if (!isNativeAndroid())
+      if (!isAvailable())
         return { app: "unsupported", channel: "not-applicable" };
-      return NativeBackgroundContinuity.getPairingNotificationAvailability();
+      return native.getPairingNotificationAvailability();
     },
     async openPairingNotificationSettings() {
-      if (!isNativeAndroid())
-        throw new Error("notification_settings_unavailable");
-      await NativeBackgroundContinuity.openPairingNotificationSettings();
+      if (!isAvailable()) throw new Error("notification_settings_unavailable");
+      await native.openPairingNotificationSettings();
     },
     async notificationAvailability() {
       return (await info())?.notificationAvailability ?? "blocked";
@@ -234,94 +239,78 @@ export function createAndroidBackgroundNative(): AndroidBackgroundNative {
       };
     },
     async setEnabled(enabled) {
-      if (!isNativeAndroid())
-        throw new Error("background_continuity_unavailable");
-      await NativeBackgroundContinuity.setEnabled({ enabled });
+      if (!isAvailable()) throw new Error("background_continuity_unavailable");
+      await native.setEnabled({ enabled });
     },
-    async start(autoSync) {
-      if (!isNativeAndroid())
-        throw new Error("background_continuity_unavailable");
-      await NativeBackgroundContinuity.start({ autoSync });
+    async start(autoSync, servicePeerEngine) {
+      if (!isAvailable()) throw new Error("background_continuity_unavailable");
+      await native.start(
+        servicePeerEngine ? { autoSync, servicePeerEngine } : { autoSync }
+      );
     },
     async stop() {
-      if (!isNativeAndroid())
-        throw new Error("background_continuity_unavailable");
-      await NativeBackgroundContinuity.stop();
+      if (!isAvailable()) throw new Error("background_continuity_unavailable");
+      await native.stop();
     },
-    heartbeat: async () =>
-      await invoke(() => NativeBackgroundContinuity.heartbeat()),
+    heartbeat: async () => await invoke(() => native.heartbeat()),
     async update(state, connectedTrustedDeviceCount, autoSync) {
-      if (!isNativeAndroid())
-        throw new Error("background_continuity_unavailable");
-      await NativeBackgroundContinuity.update({
+      if (!isAvailable()) throw new Error("background_continuity_unavailable");
+      await native.update({
         state,
         connectedTrustedDeviceCount,
         autoSync,
       });
     },
     async openNotificationSettings() {
-      if (!isNativeAndroid())
-        throw new Error("background_continuity_unavailable");
-      await NativeBackgroundContinuity.openNotificationSettings();
+      if (!isAvailable()) throw new Error("background_continuity_unavailable");
+      await native.openNotificationSettings();
     },
     showControlFeedback: async (message) =>
-      await invoke(() =>
-        NativeBackgroundContinuity.showControlFeedback({ message })
-      ),
+      await invoke(() => native.showControlFeedback({ message })),
     showReconnectNotification: async () =>
-      await invoke(() =>
-        NativeBackgroundContinuity.showReconnectNotification()
-      ),
+      await invoke(() => native.showReconnectNotification()),
     async exportDiagnostics() {
-      if (!isNativeAndroid()) throw new Error("diagnostic_export_unavailable");
-      await NativeBackgroundContinuity.exportDiagnostics();
+      if (!isAvailable()) throw new Error("diagnostic_export_unavailable");
+      await native.exportDiagnostics();
     },
     async explicitTextActions() {
-      if (!isNativeAndroid()) return [];
-      const result = await NativeBackgroundContinuity.getExplicitTextActions();
+      if (!isAvailable()) return [];
+      const result = await native.getExplicitTextActions();
       return parseExplicitTextActions(result.actions);
     },
     async prepareExplicitTextAction(actionId, event) {
-      if (!isNativeAndroid())
-        throw new Error("explicit_text_action_unavailable");
-      await NativeBackgroundContinuity.prepareExplicitTextAction({
+      if (!isAvailable()) throw new Error("explicit_text_action_unavailable");
+      await native.prepareExplicitTextAction({
         actionId,
         ...event,
       });
     },
     async completeExplicitTextAction(actionId) {
-      if (!isNativeAndroid())
-        throw new Error("explicit_text_action_unavailable");
-      await NativeBackgroundContinuity.completeExplicitTextAction({ actionId });
+      if (!isAvailable()) throw new Error("explicit_text_action_unavailable");
+      await native.completeExplicitTextAction({ actionId });
     },
     showExplicitTextFeedback: async (state) =>
-      await invoke(() =>
-        NativeBackgroundContinuity.showExplicitTextFeedback({ state })
-      ),
+      await invoke(() => native.showExplicitTextFeedback({ state })),
     async pendingClipboardApplication() {
-      if (!isNativeAndroid()) return null;
-      const result =
-        await NativeBackgroundContinuity.getPendingClipboardApplication();
+      if (!isAvailable()) return null;
+      const result = await native.getPendingClipboardApplication();
       return typeof result.clipId === "string" ? result.clipId : null;
     },
     async setPendingClipboardApplication(clipId) {
-      if (!isNativeAndroid())
+      if (!isAvailable())
         throw new Error("pending_clipboard_application_unavailable");
-      await NativeBackgroundContinuity.setPendingClipboardApplication({
+      await native.setPendingClipboardApplication({
         clipId,
       });
     },
     async clearPendingClipboardApplication() {
-      if (!isNativeAndroid()) return;
-      await NativeBackgroundContinuity.clearPendingClipboardApplication();
+      if (!isAvailable()) return;
+      await native.clearPendingClipboardApplication();
     },
     async on(event, handler) {
-      if (!isNativeAndroid()) return () => undefined;
+      if (!isAvailable()) return () => undefined;
       try {
-        const listener = await NativeBackgroundContinuity.addListener(
-          event,
-          handler
-        );
+        const listener = await native.addListener(event, handler);
         return () => void listener.remove();
       } catch {
         return () => undefined;

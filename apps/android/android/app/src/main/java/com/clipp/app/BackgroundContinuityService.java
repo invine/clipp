@@ -26,9 +26,10 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONObject;
+
 /**
- * A process-lifetime companion for the Activity-owned WebView runtime. It owns
- * no Clipp identity, network node, history, or clipboard access.
+ * Keeps background continuity visible and owns the optional private peer worker.
  */
 public final class BackgroundContinuityService extends Service {
     public static final String ACTION_START = "com.clipp.app.background.START";
@@ -50,6 +51,7 @@ public final class BackgroundContinuityService extends Service {
     static final String EXTRA_IDENTITY_RUNTIME_GENERATION = "identityRuntimeGeneration";
     public static final String EXTRA_AUTO_SYNC = "autoSync";
     public static final String EXTRA_ACTION_TOKEN = "actionToken";
+    static final String EXTRA_SERVICE_PEER_ENGINE = "servicePeerEngine";
     static final String EXTRA_HEARTBEAT_TIMEOUT_MS = "heartbeatTimeoutMs";
     static final String EXTRA_HEARTBEAT_CHECK_MS = "heartbeatCheckMs";
 
@@ -96,6 +98,8 @@ public final class BackgroundContinuityService extends Service {
     private BackgroundContinuityDiagnostics diagnostics;
     private PowerManager.WakeLock wakeLock;
     private BackgroundPeerHostProbe peerHostProbe;
+    private ServicePeerEngine servicePeerEngine;
+    private boolean destroying;
 
     private final Runnable heartbeatWatchdog = new Runnable() {
         @Override
@@ -161,13 +165,26 @@ public final class BackgroundContinuityService extends Service {
                 }
                 preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
                 running = false;
-                notifyAction("stop");
-                releaseWakeLock();
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                stopSelf();
+                stopPeerWorker(() -> {
+                    notifyAction("stop");
+                    releaseWakeLock();
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                });
                 return START_NOT_STICKY;
             }
             boolean starting = ACTION_START.equals(action);
+            boolean serviceOwnerRequested = starting &&
+                intent.getBooleanExtra(EXTRA_SERVICE_PEER_ENGINE, false);
+            if (serviceOwnerRequested && !ServicePeerEnginePlugin.supported()) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            if (starting && ServicePeerEngine.active() != null) {
+                if (serviceOwnerRequested && "running".equals(ServicePeerEngine.phase()))
+                    notifyServiceStarted();
+                return START_NOT_STICKY;
+            }
             if (starting && !preferences(this).getBoolean(ENABLED, false)) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
@@ -188,6 +205,9 @@ public final class BackgroundContinuityService extends Service {
                 diagnostics.recordEnvironmentSnapshot();
                 heartbeatHealthy = false;
             }
+            if (servicePeerEngine != null && (ACTION_UPDATE.equals(action) || ACTION_HEARTBEAT.equals(action))) {
+                return START_NOT_STICKY;
+            }
             if (starting || ACTION_UPDATE.equals(action)) {
                 Boolean nextAutoSync = intent.hasExtra(EXTRA_AUTO_SYNC) ? intent.getBooleanExtra(EXTRA_AUTO_SYNC, false) : null;
                 if (starting || !Objects.equals(appliedAutoSync, nextAutoSync)) actionToken = UUID.randomUUID().toString();
@@ -204,7 +224,12 @@ public final class BackgroundContinuityService extends Service {
                         : BackgroundContinuityDiagnostics.LifecycleTransition.NOTIFICATION_RESUME
                 );
                 // The JS settings owner must persist and publish before presentation changes.
-                notifyAction(ACTION_PAUSE.equals(action) ? "pause" : "resume");
+                String command = ACTION_PAUSE.equals(action) ? "pause" : "resume";
+                if (servicePeerEngine != null) {
+                    com.getcapacitor.JSObject params = new com.getcapacitor.JSObject();
+                    params.put("action", command);
+                    servicePeerEngine.signal("notificationAction", params);
+                } else notifyAction(command);
             }
             if (ACTION_UPDATE.equals(action)) {
                 connectionState = BackgroundContinuityConnectionState.fromWire(
@@ -224,6 +249,16 @@ public final class BackgroundContinuityService extends Service {
             startForegroundSafely();
             acquireWakeLock();
             running = true;
+            if (serviceOwnerRequested) {
+                handler.removeCallbacks(heartbeatWatchdog);
+                servicePeerEngine = new ServicePeerEngine(this, handler, this::applyPeerState,
+                    () -> {
+                        notifyServiceStarted();
+                        ServicePeerEngine.signalActive("activityState", MainActivity.peerActivityState());
+                    }, this::peerWorkerEnded);
+                servicePeerEngine.start();
+                return START_NOT_STICKY;
+            }
             if (starting) {
                 notifyServiceStarted();
                 if (BuildConfig.PEER_HOST_PROBE && peerHostProbe == null) {
@@ -235,7 +270,7 @@ public final class BackgroundContinuityService extends Service {
             if (ACTION_UPDATE.equals(action)) sendBroadcast(new Intent(ACTION_SERVICE_UPDATED).setPackage(getPackageName())
                 .putExtra(EXTRA_UPDATE_ID, intent.getStringExtra(EXTRA_UPDATE_ID)));
             handler.removeCallbacks(heartbeatWatchdog);
-            handler.postDelayed(heartbeatWatchdog, heartbeatCheckMs);
+            if (servicePeerEngine == null) handler.postDelayed(heartbeatWatchdog, heartbeatCheckMs);
             return START_NOT_STICKY;
         }
     }
@@ -248,14 +283,17 @@ public final class BackgroundContinuityService extends Service {
         preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
         handler.removeCallbacks(heartbeatWatchdog);
         sendBroadcast(new Intent(ACTION_TASK_REMOVED).setPackage(getPackageName()));
-        releaseWakeLock();
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        stopPeerWorker(() -> {
+            releaseWakeLock();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        });
         super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
+        destroying = true;
         if (peerHostProbe != null) peerHostProbe.close();
         running = false;
         preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
@@ -264,8 +302,42 @@ public final class BackgroundContinuityService extends Service {
         if (diagnostics != null) {
             diagnostics.recordServiceTransition(BackgroundContinuityDiagnostics.ServiceTransition.DESTROYED);
         }
-        sendBroadcast(new Intent(ACTION_SERVICE_STOPPED).setPackage(getPackageName()));
+        stopPeerWorker(() -> sendBroadcast(new Intent(ACTION_SERVICE_STOPPED).setPackage(getPackageName())));
         super.onDestroy();
+    }
+
+    private void stopPeerWorker(Runnable complete) {
+        if (servicePeerEngine == null) complete.run();
+        else servicePeerEngine.stop(complete);
+    }
+
+    private void peerWorkerEnded(boolean failure) {
+        servicePeerEngine = null;
+        if (!failure || destroying) return;
+        running = false;
+        preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
+        diagnostics.recordConnectionTransition(BackgroundContinuityConnectionState.DISCONNECTED, 0);
+        diagnostics.recordServiceTransition(BackgroundContinuityDiagnostics.ServiceTransition.STOPPED_RUNTIME_LOST);
+        notifyRuntimeLost();
+        postReconnectNotification(this);
+        releaseWakeLock();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private void applyPeerState(JSONObject state) {
+        if (!running || destroying) return;
+        connectedTrustedDeviceCount = Math.max(0, state.optInt("connectedTrustedDeviceCount"));
+        Boolean autoSync = state.opt("autoSync") instanceof Boolean ? state.optBoolean("autoSync") : null;
+        if (!Objects.equals(appliedAutoSync, autoSync)) actionToken = UUID.randomUUID().toString();
+        appliedAutoSync = autoSync;
+        BackgroundContinuityConnectionState reported = BackgroundContinuityConnectionState.fromWire(state.optString("state"));
+        connectionState = Boolean.FALSE.equals(autoSync) ? BackgroundContinuityConnectionState.PAUSED
+            : connectedTrustedDeviceCount > 0 ? BackgroundContinuityConnectionState.CONNECTED
+            : reported == BackgroundContinuityConnectionState.CONNECTED ? BackgroundContinuityConnectionState.WAITING
+            : reported;
+        diagnostics.recordConnectionTransition(connectionState, connectedTrustedDeviceCount);
+        startForegroundSafely();
     }
 
     @Override

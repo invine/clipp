@@ -85,6 +85,8 @@ public final class BackgroundContinuityPlugin extends Plugin {
                 return;
             }
             if (BackgroundContinuityService.ACTION_RUNTIME_LOST.equals(intent.getAction())) {
+                PluginCall startCall = takePendingStartCall();
+                if (startCall != null) startCall.reject("background_continuity_runtime_lost");
                 rejectPendingUpdates("background_continuity_runtime_lost");
                 notifyListeners("runtimeLost", new JSObject());
                 return;
@@ -249,12 +251,14 @@ public final class BackgroundContinuityPlugin extends Plugin {
             new BackgroundContinuityDiagnostics(getContext()).recordServiceTransition(
                 BackgroundContinuityDiagnostics.ServiceTransition.START_REQUESTED
             );
-            handler.postDelayed(serviceStartTimeout, SERVICE_START_TIMEOUT_MS);
+            boolean servicePeerOwner = call.getBoolean("servicePeerEngine", false);
+            handler.postDelayed(serviceStartTimeout, servicePeerOwner ? 35_000 : SERVICE_START_TIMEOUT_MS);
             try {
                 Intent intent = new Intent(getContext(), BackgroundContinuityService.class).setAction(BackgroundContinuityService.ACTION_START)
                     .putExtra(BackgroundContinuityService.EXTRA_IDENTITY_RUNTIME_GENERATION, runtimeGeneration);
                 Boolean autoSync = call.getBoolean("autoSync");
                 if (autoSync != null) intent.putExtra(BackgroundContinuityService.EXTRA_AUTO_SYNC, autoSync);
+                if (servicePeerOwner) intent.putExtra(BackgroundContinuityService.EXTRA_SERVICE_PEER_ENGINE, true);
                 ContextCompat.startForegroundService(getContext(), intent);
             } catch (RuntimeException error) {
                 PluginCall startCall = takePendingStartCall();
@@ -552,9 +556,14 @@ public final class BackgroundContinuityPlugin extends Plugin {
     }
 
     private void stopAndResolve(PluginCall call) {
+        handler.post(() -> stopAndResolveOnMain(call));
+    }
+
+    private void stopAndResolveOnMain(PluginCall call) {
         if (!BackgroundContinuityService.isRunning()) {
             getContext().stopService(new Intent(getContext(), BackgroundContinuityService.class));
-            call.resolve();
+            if (ServicePeerEngine.active() != null) ServicePeerEngine.active().stop(call::resolve);
+            else call.resolve();
             return;
         }
         Runnable timeout = () -> {

@@ -59,6 +59,12 @@
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
 
+        <service
+            android:name=".ServicePeerEngineWorker"
+            android:enabled="${servicePeerEngineEnabled}"
+            android:exported="false"
+            android:process=":service_peer_engine" />
+
         <receiver
             android:name=".BackgroundContinuityBootReceiver"
             android:exported="false">

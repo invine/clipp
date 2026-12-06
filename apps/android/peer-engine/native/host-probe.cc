@@ -23,7 +23,7 @@ std::string FromJava(JNIEnv* env, jstring value) {
   return result;
 }
 
-int RunProbe(const std::string& entry, const std::string& addon) {
+int RunHost(const std::string& entry, const std::string& addon, int socket = -1) {
   using namespace node::ProcessInitializationFlags;
   static const auto process = node::InitializeOncePerProcess({"clipp-peer-host"}, {
       kDisableNodeOptionsEnv, kNoDefaultSignalHandling, kNoStdioInitialization,
@@ -34,7 +34,8 @@ int RunProbe(const std::string& entry, const std::string& addon) {
 
   int failure = 0;
   std::vector<std::string> errors;
-  const std::vector<std::string> arguments{"clipp-peer-host", entry, addon};
+  std::vector<std::string> arguments{"clipp-peer-host", entry, addon};
+  if (socket >= 0) arguments.push_back(std::to_string(socket));
   auto setup = node::CommonEnvironmentSetup::Create(
       process->platform(), &errors, arguments, process->exec_args(),
       static_cast<node::EnvironmentFlags::Flags>(
@@ -69,5 +70,14 @@ Java_com_clipp_app_PeerHostProbeService_runNative(
   const auto entry_path = FromJava(env, entry);
   const auto addon_path = FromJava(env, addon);
   if (entry_path.empty() || addon_path.empty()) return kLoadEntry;
-  return RunProbe(entry_path, addon_path);
+  return RunHost(entry_path, addon_path);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_clipp_app_ServicePeerEngineWorker_runNative(
+    JNIEnv* env, jclass, jstring entry, jstring addon, jint socket) {
+  const auto entry_path = FromJava(env, entry);
+  const auto addon_path = FromJava(env, addon);
+  if (entry_path.empty() || addon_path.empty() || socket < 0) return kLoadEntry;
+  return RunHost(entry_path, addon_path, socket);
 }

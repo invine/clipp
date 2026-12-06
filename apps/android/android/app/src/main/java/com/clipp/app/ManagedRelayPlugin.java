@@ -70,9 +70,8 @@ public final class ManagedRelayPlugin extends Plugin {
 
     @PluginMethod
     public void openBrowser(PluginCall call) {
-        String value = call.getString("url");
-        Uri uri = value == null ? null : Uri.parse(value);
-        if (uri == null || !"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+        Uri uri = browserUri(call.getString("url"));
+        if (uri == null) {
             call.reject("invalid_browser_url");
             return;
         }
@@ -89,7 +88,7 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         String form = call.getString("form");
         if (!validEndpoint(endpoint, call)) return;
-        if (form == null || form.length() > 16_384) { call.reject("invalid_token_form"); return; }
+        if (!validTokenForm(form)) { call.reject("invalid_token_form"); return; }
         getBridge().execute(() -> exchange(call, endpoint, "/oauth/token", "POST", form, null));
     }
 
@@ -105,13 +104,26 @@ public final class ManagedRelayPlugin extends Plugin {
         String endpoint = call.getString("discoveryUrl");
         String token = call.getString("accessToken");
         if (!validEndpoint(endpoint, call)) return;
-        if (token == null || token.isEmpty() || token.contains("\r") || token.contains("\n")) {
+        if (!validAccessToken(token)) {
             call.reject("invalid_access_token"); return;
         }
         getBridge().execute(() -> exchange(call, endpoint, "/v1/relay", "GET", null, token));
     }
 
     private void exchange(PluginCall call, String endpoint, String path, String method, String form, String token) {
+        try {
+            call.resolve(exchange(endpoint, path, method, form, token));
+        } catch (RelayExchangeException error) {
+            call.reject(error.getMessage());
+        }
+    }
+
+    static final class RelayExchangeException extends Exception {
+        RelayExchangeException(String code) { super(code); }
+    }
+
+    static JSObject exchange(String endpoint, String path, String method, String form, String token)
+        throws RelayExchangeException {
         HttpURLConnection connection = null;
         boolean formWriteStarted = false;
         try {
@@ -153,9 +165,9 @@ public final class ManagedRelayPlugin extends Plugin {
             JSObject result = new JSObject();
             result.put("status", status);
             result.put("body", bounded.toString(StandardCharsets.UTF_8.name()));
-            call.resolve(result);
+            return result;
         } catch (Exception error) {
-            call.reject(form != null && !formWriteStarted ? "relay_request_not_sent" : "relay_http_failed");
+            throw new RelayExchangeException(form != null && !formWriteStarted ? "relay_request_not_sent" : "relay_http_failed");
         } finally {
             if (connection != null) connection.disconnect();
         }
@@ -167,16 +179,35 @@ public final class ManagedRelayPlugin extends Plugin {
         if (uri == null || !REDIRECT.equals(uri.getScheme() + "://" + uri.getAuthority() + uri.getPath())) return;
         JSObject event = new JSObject();
         event.put("url", uri.toString());
+        if (ServicePeerEngine.active() != null) {
+            ServicePeerEngine.signalActive("relayCallback", event);
+            return;
+        }
         notifyListeners("oauthCallback", event, true);
     }
 
     private boolean validEndpoint(String value, PluginCall call) {
+        if (validEndpoint(value)) return true;
+        call.reject("invalid_discovery_url");
+        return false;
+    }
+
+    static Uri browserUri(String value) {
         Uri uri = value == null ? null : Uri.parse(value);
-        if (uri == null || !"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-            || !"/v1/relay".equals(uri.getPath()) || uri.getQuery() != null || uri.getFragment() != null) {
-            call.reject("invalid_discovery_url");
-            return false;
-        }
-        return true;
+        return uri != null && "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null ? uri : null;
+    }
+
+    static boolean validEndpoint(String value) {
+        Uri uri = value == null ? null : Uri.parse(value);
+        return uri != null && "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+            && "/v1/relay".equals(uri.getPath()) && uri.getQuery() == null && uri.getFragment() == null;
+    }
+
+    static boolean validTokenForm(String form) {
+        return form != null && form.length() <= 16_384;
+    }
+
+    static boolean validAccessToken(String token) {
+        return token != null && !token.isEmpty() && !token.contains("\r") && !token.contains("\n");
     }
 }

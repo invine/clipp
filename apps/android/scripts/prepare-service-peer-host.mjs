@@ -8,13 +8,15 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const [nodeArchive, addonArchive, compiler, output] = process.argv.slice(2);
+const [nodeArchive, addonArchive, compiler, output, mode, ...extra] =
+  process.argv.slice(2);
 if (
-  process.argv.length !== 6 ||
+  extra.length > 0 ||
+  (mode !== undefined && mode !== "--service") ||
   ![nodeArchive, addonArchive, compiler, output].every(path.isAbsolute)
 ) {
   throw new Error(
-    "Usage: node prepare-service-peer-host.mjs <Node zip> <Android add-on tgz> <NDK arm64 clang++> <new output directory> (absolute paths)"
+    "Usage: node prepare-service-peer-host.mjs <Node zip> <Android add-on tgz> <NDK arm64 clang++> <new output directory> [--service] (absolute paths)"
   );
 }
 
@@ -125,6 +127,7 @@ try {
     await exec(process.execPath, [
       source("./build-service-peer-host.mjs"),
       assets,
+      ...(mode ? [mode] : []),
     ]);
     await copyFile(
       source("../peer-engine/android-datachannel.cjs"),

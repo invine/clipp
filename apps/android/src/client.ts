@@ -106,7 +106,7 @@ import {
   createAndroidIdentityResetRuntime,
   createAndroidPendingTrustRequestStore,
 } from "./identityResetRuntime";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Clipboard as CapacitorClipboard } from "@capacitor/clipboard";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import {
@@ -114,13 +114,21 @@ import {
   type AndroidBackgroundContinuitySnapshot,
   type AndroidBackgroundNotificationAction,
 } from "./backgroundContinuity";
-import { createAndroidBackgroundNative } from "./backgroundContinuityNative";
+import {
+  createAndroidBackgroundNative,
+  type AndroidBackgroundNative,
+} from "./backgroundContinuityNative";
+import {
+  createServicePeerHistory,
+  type ServicePeerHistoryPort,
+} from "./servicePeerHistory";
 import { AndroidManagedRelayAuth } from "./managedRelayAuth";
 import { createAndroidRelaySecretBridge } from "./managedRelayNative";
 import {
   androidRelayAddressOrder,
   createAndroidManagedRelayAdapter,
   type AndroidManagedRelayHost,
+  type AndroidAuthenticatedRelayTransport,
 } from "./managedRelayRuntime";
 
 export type AndroidAppState = {
@@ -242,10 +250,37 @@ function logPairing(
   else log.debug(prefixed, data);
 }
 
+export type AndroidServicePeerPlatform = {
+  mode: "foreground" | "service";
+  relayTransport?: "wss" | "webrtc-direct";
+  onAuthenticatedRelayTransport?(
+    transport: AndroidAuthenticatedRelayTransport
+  ): void;
+  history: ReturnType<typeof createServicePeerHistory>;
+  background?: AndroidBackgroundNative;
+  relaySecrets?: ReturnType<typeof createAndroidRelaySecretBridge>;
+  clipboard?: {
+    readText(): Promise<string>;
+    writeText(text: string): Promise<void>;
+  };
+  restartRequired?(): Promise<void>;
+  notify?(message: {
+    id: string;
+    instance?: string;
+    title: string;
+    body: string;
+  }): Promise<void>;
+  dismissNotification?(id: string): Promise<void>;
+};
+
 export class AndroidClient {
   /** The constructing host owns reset controls; App receives only the client. */
-  static createRuntime(troubleshootingLogs?: AndroidTroubleshootingLogs) {
-    const client = new AndroidClient(undefined, troubleshootingLogs);
+  static createRuntime(
+    troubleshootingLogs?: AndroidTroubleshootingLogs,
+    platform?: AndroidServicePeerPlatform,
+    storage?: KVStorageBackend
+  ) {
+    const client = new AndroidClient(storage, troubleshootingLogs, platform);
     let stopped: Promise<void> | undefined;
     let starting: Promise<void> | undefined;
     return {
@@ -253,11 +288,17 @@ export class AndroidClient {
       start: () => {
         if (stopped) throw new Error("identity_runtime_suspended");
         client.workFence.assertOpen();
-        return (starting ??= client.start().finally(() => {
+        return (starting ??= (async () => {
+          const result = await client.start();
+          if (platform?.mode === "service" && !client.networkReady)
+            throw new Error(client.serviceNetworkStartupFailure);
+          return result;
+        })().finally(() => {
           starting = undefined;
         }));
       },
       publicState: () => client.getState(),
+      suspendForService: () => (stopped ??= client.suspendOwnerForService()),
       identityReset: {
         begin: async (
           request: Parameters<
@@ -317,7 +358,7 @@ export class AndroidClient {
   private readonly identityResetRuntime = createAndroidIdentityResetRuntime({
     suspend: async () => {
       await this.stopIdentityBoundServices(true);
-      if (Capacitor.getPlatform() === "android")
+      if (!this.platform && Capacitor.getPlatform() === "android")
         await this.backgroundContinuity.suspendForIdentityReset();
     },
   });
@@ -383,7 +424,7 @@ export class AndroidClient {
     };
   }
   private readonly relaySecrets = this.workFence.protect(
-    createAndroidRelaySecretBridge()
+    this.platform?.relaySecrets ?? createAndroidRelaySecretBridge()
   );
   private readonly relayAuth = new AndroidManagedRelayAuth(
     this.relaySecrets,
@@ -394,7 +435,8 @@ export class AndroidClient {
   private managedRelays: ManagedRelayController | null = null;
   private managedRelayConfigurations: RelayConfiguration[] = [];
   private removeRelayCallback: (() => void) | null = null;
-  private readonly rawHistoryBackend = createHistoryBackend();
+  private readonly rawHistoryBackend =
+    this.platform?.history ?? createHistoryBackend();
   private readonly historyBackend = this.workFence.protect(
     this.rawHistoryBackend
   );
@@ -431,12 +473,15 @@ export class AndroidClient {
     storage: this.rawStorage,
     history: this.rawHistoryBackend,
     ...(this.rawStorage instanceof LocalStorageBackend &&
-    this.rawHistoryBackend instanceof IndexedDBHistoryBackend &&
+    (this.platform?.history ||
+      this.rawHistoryBackend instanceof IndexedDBHistoryBackend) &&
     Capacitor.getPlatform() === "android"
       ? {
           reset: {
             storage: this.rawStorage,
-            persistentHistory: this.rawHistoryBackend,
+            persistentHistory:
+              this.platform?.history ??
+              (this.rawHistoryBackend as IndexedDBHistoryBackend),
             lifecycle: this.identityResetRuntime.lifecycle,
             verifyNativeCleanup: this.identityResetRuntime.verifyNativeCleanup,
           },
@@ -474,7 +519,9 @@ export class AndroidClient {
       workFence: this.workFence,
       loadIdentity: () => this.identitySvc.get(),
       restart: () => {
-        if (Capacitor.getPlatform() === "android") {
+        if (this.platform?.mode === "service") {
+          void this.platform.restartRequired?.();
+        } else if (Capacitor.getPlatform() === "android") {
           void this.identityResetRuntime
             .restartRuntime()
             .catch(() =>
@@ -496,6 +543,11 @@ export class AndroidClient {
     workFence: this.workFence,
     capabilities: RUNTIME_CAPABILITIES.android,
   });
+  private networkReady = false;
+  private serviceNetworkStartupFailure = "service_peer_engine_not_ready";
+  private readonly forcedRelayPeers = new Set<string>();
+  private readonly hostUnsubscribes: Array<() => void> = [];
+  private hostRetired = false;
   private transport: ReturnType<typeof createLibp2pMessagingTransport> | null =
     null;
   private pairedConnections: ReturnType<
@@ -507,7 +559,8 @@ export class AndroidClient {
 
   constructor(
     private readonly rawStorage: KVStorageBackend = new LocalStorageBackend(),
-    readonly troubleshootingLogs?: AndroidTroubleshootingLogs
+    readonly troubleshootingLogs?: AndroidTroubleshootingLogs,
+    private readonly platform?: AndroidServicePeerPlatform
   ) {
     this.identityRotation.onStatusChanged((status) => {
       if (status.kind === "manual-reset") {
@@ -516,31 +569,66 @@ export class AndroidClient {
       }
     });
     // The companion can report loss before networking or the focused Activity starts.
-    void this.backgroundNative.on("runtimeLost", () =>
-      this.settleBackgroundLifecycleEvent(() =>
-        this.backgroundContinuity.reportRuntimeLost()
-      )
-    );
-    void this.backgroundNative.on("taskRemoved", () =>
-      this.settleBackgroundLifecycleEvent(() =>
-        this.backgroundContinuity.handleTaskRemoved()
-      )
-    );
+    if (!this.platform) {
+      this.trackHostSubscription(
+        this.backgroundNative.on("runtimeLost", () =>
+          this.settleBackgroundLifecycleEvent(() =>
+            this.backgroundContinuity.reportRuntimeLost()
+          )
+        )
+      );
+      this.trackHostSubscription(
+        this.backgroundNative.on("taskRemoved", () =>
+          this.settleBackgroundLifecycleEvent(() =>
+            this.backgroundContinuity.handleTaskRemoved()
+          )
+        )
+      );
+    }
     // messaging is initialised lazily in `start()`
-    void LocalNotifications.addListener(
-      "localNotificationActionPerformed",
-      (event) => {
-        const id = event.notification.extra?.runtimeNotificationId;
-        if (typeof id === "string" && !this.workFence.isFenced()) {
-          this.notificationSelection.emit(
-            id,
-            typeof event.notification.extra?.runtimeNotificationInstance ===
-              "string"
-              ? event.notification.extra.runtimeNotificationInstance
-              : undefined
-          );
-        }
-      }
+    if (this.platform?.mode !== "service")
+      this.trackHostSubscription(
+        LocalNotifications.addListener(
+          "localNotificationActionPerformed",
+          (event) => {
+            const id = event.notification.extra?.runtimeNotificationId;
+            if (typeof id === "string" && !this.workFence.isFenced()) {
+              this.notificationSelection.emit(
+                id,
+                typeof event.notification.extra?.runtimeNotificationInstance ===
+                  "string"
+                  ? event.notification.extra.runtimeNotificationInstance
+                  : undefined
+              );
+            }
+          }
+        ).then((listener) => () => {
+          void listener.remove();
+        })
+      );
+  }
+
+  private trackHostSubscription(subscription: Promise<() => void>) {
+    void subscription
+      .then((remove) => {
+        if (this.hostRetired) remove();
+        else this.hostUnsubscribes.push(remove);
+      })
+      .catch(() => undefined);
+  }
+
+  private retireHostSubscriptions() {
+    this.hostRetired = true;
+    for (const remove of this.hostUnsubscribes.splice(0)) remove();
+  }
+
+  private readHostClipboard() {
+    return this.platform?.clipboard?.readText() ?? readClipboardText();
+  }
+
+  private writeHostClipboard(text: string) {
+    return (
+      this.platform?.clipboard?.writeText(text) ?? writeClipboardText(text)
     );
   }
 
@@ -578,8 +666,15 @@ export class AndroidClient {
       privateKey,
       relayAddresses,
       enableWebRTCDirect: true,
-      enableDCUtR: true,
+      enableDCUtR: !this.platform?.relayTransport,
       enableRelayReservations: true,
+      ...(this.platform?.relayTransport
+        ? {
+            relayOnly: {
+              isRelayPeer: (id: string) => this.forcedRelayPeers.has(id),
+            },
+          }
+        : {}),
       allowInsecureBrowserDials: true,
       signedPeerRecordPersistence: createKVSignedPeerRecordPersistence({
         storage: this.storage,
@@ -618,7 +713,11 @@ export class AndroidClient {
       if (this.workFence.isFenced()) return;
       void this.identitySvc
         .updateMultiaddrs(multiaddrs)
-        .then(() => this.emitState());
+        .then(() => this.emitState())
+        .catch(() => {
+          if (!this.workFence.isFenced())
+            log.warn("Android peer addresses could not be published");
+        });
     });
   }
   private createAndroidClipboardService() {
@@ -631,13 +730,13 @@ export class AndroidClient {
       },
       readText: async () => {
         try {
-          return (await readClipboardText()) ?? "";
+          return (await this.readHostClipboard()) ?? "";
         } catch {
           return "";
         }
       },
       writeText: async (text: string) => {
-        await this.workFence.run(() => writeClipboardText(text));
+        await this.workFence.run(() => this.writeHostClipboard(text));
       },
       onHistoryErrorChanged: (error) => {
         this.clipboardHistoryError = error;
@@ -692,9 +791,17 @@ export class AndroidClient {
   onApprovalEntriesChanged(listener: () => void) {
     return this.approvalEntries.onChanged(listener);
   }
-  private readonly backgroundNative = createAndroidBackgroundNative();
+  private readonly backgroundNative =
+    this.platform?.background ?? createAndroidBackgroundNative();
   private readonly notificationStatus = createRuntimeNotificationStatus({
     inspect: async () => {
+      if (this.platform?.mode === "service")
+        return (
+          (await this.backgroundNative.pairingNotificationAvailability?.()) ?? {
+            app: "unknown",
+            channel: "unknown",
+          }
+        );
       if (Capacitor.getPlatform() !== "android")
         return {
           app:
@@ -831,11 +938,16 @@ export class AndroidClient {
     applicationStateKey: "runtimeApplicationState",
     initialApplicationState: () => ({}) as Record<string, unknown>,
     clipboard: {
-      readText: () => this.workFence.run(readClipboardText),
-      writeText: (text) => this.workFence.run(() => writeClipboardText(text)),
+      readText: () => this.workFence.run(() => this.readHostClipboard()),
+      writeText: (text) =>
+        this.workFence.run(() => this.writeHostClipboard(text)),
     },
     notifications: {
       show: async (message) => {
+        if (this.platform?.mode === "service") {
+          await this.platform.notify?.(message);
+          return;
+        }
         try {
           const permission = await LocalNotifications.checkPermissions();
           await this.notificationStatus.refresh();
@@ -878,7 +990,11 @@ export class AndroidClient {
           };
         }
       },
-      async dismiss(id) {
+      dismiss: async (id) => {
+        if (this.platform?.mode === "service") {
+          await this.platform.dismissNotification?.(id);
+          return;
+        }
         await LocalNotifications.cancel({
           notifications: [{ id: nativeNotificationId(id) }],
         });
@@ -897,7 +1013,7 @@ export class AndroidClient {
       openApprovalView: (selection) => {
         if (this.workFence.isFenced()) return;
         this.approvalEntries.select(selection ?? { id: uuidv4() });
-        window.focus();
+        if (this.platform?.mode !== "service") window.focus();
       },
     },
     network: createRuntimeNetworkProxy(() => this.transport),
@@ -1036,19 +1152,35 @@ export class AndroidClient {
           void controller?.connectionLost(state.key, connection);
       }
     });
-    const controller = new ManagedRelayController(
-      createAndroidManagedRelayAdapter(
-        host,
-        this.relayAuth,
-        this.relaySecrets,
-        () => void this.emitState(),
-        {
-          onIncident: this.troubleshootingLogs?.incidents?.record,
-          onIncidentConfigurations:
-            this.troubleshootingLogs?.incidents?.setConfigurations,
-        }
-      )
+    const adapter = createAndroidManagedRelayAdapter(
+      host,
+      this.relayAuth,
+      this.relaySecrets,
+      () => void this.emitState(),
+      {
+        onIncident: this.troubleshootingLogs?.incidents?.record,
+        onIncidentConfigurations:
+          this.troubleshootingLogs?.incidents?.setConfigurations,
+        onAuthenticatedTransport: this.platform?.onAuthenticatedRelayTransport,
+      }
     );
+    const transportFamily = this.platform?.relayTransport;
+    const controller = new ManagedRelayController({
+      ...adapter,
+      dial: (address, signal) => {
+        if (transportFamily) {
+          const id = address.match(/\/p2p\/([^/]+)$/)?.[1];
+          if (!id) throw new Error("missing_forced_relay_peer");
+          this.forcedRelayPeers.add(id);
+        }
+        return adapter.dial(address, signal);
+      },
+      supportsAddress: (address) =>
+        adapter.supportsAddress(address) &&
+        (!transportFamily ||
+          address.includes("/webrtc-direct/") ===
+            (transportFamily === "webrtc-direct")),
+    });
     this.managedRelays = controller;
     await controller.setConfigurations(this.managedRelayConfigurations);
   }
@@ -1063,6 +1195,7 @@ export class AndroidClient {
   }
 
   private async setBackgroundActivityState(): Promise<void> {
+    if (this.platform?.mode === "service") return;
     await this.backgroundContinuity.setActivityState({
       resumed: document.visibilityState === "visible",
       windowFocused: document.hasFocus(),
@@ -1097,60 +1230,73 @@ export class AndroidClient {
           .catch(() => this.emitState())
       );
     };
-    window.addEventListener("focus", updateActivity);
-    window.addEventListener("blur", updateActivity);
-    document.addEventListener("visibilitychange", updateActivity);
+    if (this.platform?.mode !== "service") {
+      window.addEventListener("focus", updateActivity);
+      window.addEventListener("blur", updateActivity);
+      document.addEventListener("visibilitychange", updateActivity);
+      this.hostUnsubscribes.push(() => {
+        window.removeEventListener("focus", updateActivity);
+        window.removeEventListener("blur", updateActivity);
+        document.removeEventListener("visibilitychange", updateActivity);
+      });
+    }
 
-    void this.backgroundNative.on("activityState", (event) => {
-      if (this.workFence.isFenced()) return;
-      const resumed = event.resumed === true;
-      const windowFocused = event.windowFocused === true;
-      void this.workFence.run(() =>
-        this.backgroundContinuity
-          .setActivityState({ resumed, windowFocused })
-          .then(async () => {
-            if (resumed) await this.refreshBackgroundContinuity();
-            else await this.emitState();
-          })
-          .catch(() => this.emitState())
-      );
-    });
-    void this.backgroundNative.on("action", (event) => {
-      if (this.workFence.isFenced()) return;
-      const action = event.action;
-      if (action !== "pause" && action !== "resume" && action !== "stop")
-        return;
-      void this.workFence.run(() =>
-        this.backgroundContinuity
-          .handleNotificationAction(
-            action as AndroidBackgroundNotificationAction,
-            () =>
-              this.backgroundNative.isActionCurrent(event.actionToken, action)
-          )
-          .then(
-            async () => {
-              await this.emitState();
-              const warning = this.autoSyncPublicationWarning;
-              this.autoSyncPublicationWarning = undefined;
-              if (warning)
-                await this.backgroundNative.showControlFeedback(warning);
-            },
-            async () => {
-              this.autoSyncPublicationWarning = undefined;
-              await this.emitState();
-              if (this.workFence.isFenced()) return;
-              await this.backgroundNative.showControlFeedback(
-                this.backgroundContinuity.snapshot().controlError ??
-                  "The action could not be confirmed."
-              );
-            }
-          )
-      );
-    });
-    void this.backgroundNative.on("explicitText", () => {
-      if (this.workFence.isFenced()) return;
-      void this.backgroundContinuity.handleExplicitTextActionsAvailable();
-    });
+    this.trackHostSubscription(
+      this.backgroundNative.on("activityState", (event) => {
+        if (this.workFence.isFenced()) return;
+        const resumed = event.resumed === true;
+        const windowFocused = event.windowFocused === true;
+        void this.workFence.run(() =>
+          this.backgroundContinuity
+            .setActivityState({ resumed, windowFocused })
+            .then(async () => {
+              if (resumed) await this.refreshBackgroundContinuity();
+              else await this.emitState();
+            })
+            .catch(() => this.emitState())
+        );
+      })
+    );
+    this.trackHostSubscription(
+      this.backgroundNative.on("action", (event) => {
+        if (this.workFence.isFenced()) return;
+        const action = event.action;
+        if (action !== "pause" && action !== "resume" && action !== "stop")
+          return;
+        void this.workFence.run(() =>
+          this.backgroundContinuity
+            .handleNotificationAction(
+              action as AndroidBackgroundNotificationAction,
+              () =>
+                this.backgroundNative.isActionCurrent(event.actionToken, action)
+            )
+            .then(
+              async () => {
+                await this.emitState();
+                const warning = this.autoSyncPublicationWarning;
+                this.autoSyncPublicationWarning = undefined;
+                if (warning)
+                  await this.backgroundNative.showControlFeedback(warning);
+              },
+              async () => {
+                this.autoSyncPublicationWarning = undefined;
+                await this.emitState();
+                if (this.workFence.isFenced()) return;
+                await this.backgroundNative.showControlFeedback(
+                  this.backgroundContinuity.snapshot().controlError ??
+                    "The action could not be confirmed."
+                );
+              }
+            )
+        );
+      })
+    );
+    this.trackHostSubscription(
+      this.backgroundNative.on("explicitText", () => {
+        if (this.workFence.isFenced()) return;
+        void this.backgroundContinuity.handleExplicitTextActionsAvailable();
+      })
+    );
   }
 
   private createPairingDiagnostics(
@@ -1182,11 +1328,19 @@ export class AndroidClient {
   }
 
   private async emitState() {
-    await this.runtime.publishState();
+    try {
+      await this.runtime.publishState();
+    } catch (error) {
+      if (!this.workFence.isFenced() && this.platform?.mode !== "service")
+        throw error;
+      if (!this.workFence.isFenced())
+        log.warn("Android service state could not be published");
+    }
   }
 
   private async startServices() {
     if (this.started) return;
+    let networkStage = "compose";
     this.sharingLifetimeMs = normalizeSharingLifetime(
       await this.storage.get<unknown>("sharingLifetimeMs")
     );
@@ -1201,13 +1355,20 @@ export class AndroidClient {
       },
       startLocalServices: async () => {
         await this.identityResetRuntime.openRuntime();
+        await this.platform?.history.initialize();
         this.bindEvents();
         this.bindBackgroundContinuityEvents();
         this.androidApiLevel = await this.backgroundNative.apiLevel();
         const backgroundState = await this.backgroundContinuity.initialize();
-        if (await this.backgroundNative.userStopped()) {
+        if (
+          this.platform?.mode !== "foreground" &&
+          (await this.backgroundNative.userStopped())
+        ) {
           await this.backgroundContinuity.setEnabledFromUser(false);
-        } else if (backgroundState.backgroundEnabled) {
+        } else if (
+          this.platform?.mode !== "foreground" &&
+          backgroundState.backgroundEnabled
+        ) {
           await this.backgroundContinuity.setEnabledFromUser(true);
         }
         await this.settingsHandler.read();
@@ -1256,7 +1417,7 @@ export class AndroidClient {
         // A retained resume can drain before capture starts and consume the
         // resume transition. Retry durable ingress now that capture is ready.
         await this.backgroundContinuity.handleExplicitTextActionsAvailable();
-        this.backgroundContinuity.startRuntimeHeartbeat();
+        if (!this.platform) this.backgroundContinuity.startRuntimeHeartbeat();
       },
       startNetworkServices: async () => {
         await this.ensureMessaging();
@@ -1278,14 +1439,47 @@ export class AndroidClient {
               );
           });
         }
+        networkStage = "transport";
         await this.workFence.run(() => this.transport!.start());
         this.workFence.assertOpen();
+        networkStage = "relay_controller";
         await this.startManagedRelays();
         this.workFence.assertOpen();
+        networkStage = "clip_protocol";
         await this.clipExchange.activateReadyTransport(this.transport!);
+        networkStage = "trusted_reconnect";
         this.pairedConnections?.start();
+        this.networkReady = true;
       },
       onNetworkingFailure: (error) => {
+        if (this.platform?.mode === "service") {
+          const failure = error as { code?: string; info?: { code?: string } };
+          const knownCode = [
+            "EACCES",
+            "EADDRINUSE",
+            "EADDRNOTAVAIL",
+            "EAFNOSUPPORT",
+            "EINVAL",
+            "ENODEV",
+            "ENETDOWN",
+            "ENETUNREACH",
+            "EPERM",
+            "ERR_SYSTEM_ERROR",
+            "ERR_SOCKET_BAD_PORT",
+            "identity_runtime_suspended",
+            "identity_runtime_retired",
+          ].find(
+            (code) =>
+              code === failure?.info?.code ||
+              code === failure?.code ||
+              (error instanceof Error && error.message === code)
+          );
+          const reason =
+            knownCode?.toLowerCase() ??
+            (error instanceof TypeError ? "type_error" : "failed");
+          this.serviceNetworkStartupFailure = `service_peer_network_${networkStage}_${reason}`;
+          return;
+        }
         log.warn("Messaging transport failed to start", error);
       },
     });
@@ -1302,11 +1496,13 @@ export class AndroidClient {
     this.removeRelayCallback?.();
     this.removeRelayCallback = null;
     const relayStop = this.managedRelays?.stop();
-    if (strict) await relayStop;
-    else
-      await relayStop?.catch((error) =>
-        log.warn("Managed relay cleanup timed out", error)
-      );
+    let relayFailure: unknown;
+    try {
+      await relayStop;
+    } catch (error) {
+      relayFailure = error;
+      if (!strict) log.warn("Managed relay cleanup timed out", error);
+    }
     this.backgroundContinuity.stopRuntimeHeartbeat();
     this.historyRetentionCleanup?.stop();
     this.historyRetentionCleanup = null;
@@ -1323,7 +1519,24 @@ export class AndroidClient {
       this.transport = null;
       this.managedRelays = null;
       this.membershipReconciler = null;
+      this.pairedConnections = null;
+      this.pairingInboundBound = false;
+      this.forcedRelayPeers.clear();
+      this.networkReady = false;
       this.started = false;
+    }
+    if (strict && relayFailure) throw relayFailure;
+  }
+
+  private async suspendOwnerForService() {
+    const fencing = this.workFence.acquireFence();
+    this.retireHostSubscriptions();
+    await fencing;
+    try {
+      await this.stopIdentityBoundServices(true);
+    } finally {
+      await this.workFence.quiesce();
+      await this.stopIdentityBoundServices(true);
     }
   }
 
@@ -1333,10 +1546,11 @@ export class AndroidClient {
   }
 
   async stop() {
+    this.retireHostSubscriptions();
     await (this.runtimeShutdownHandler
       ? Promise.resolve(this.runtimeShutdownHandler())
       : this.runtime.stop());
-    await this.backgroundContinuity.handleTaskRemoved();
+    if (!this.platform) await this.backgroundContinuity.handleTaskRemoved();
   }
 
   onUpdate(cb: (state: AndroidAppState) => void) {
@@ -1839,10 +2053,41 @@ export class AndroidClient {
 
   async shareCurrentClipboard() {
     this.assertIdentityWorkReady();
-    const text = await this.workFence.run(readClipboardText);
+    const text = await this.workFence.run(() => this.readHostClipboard());
     await this.clipboard.processLocalText(text, { shareNow: true });
     await this.emitState();
   }
+}
+
+type NativeServicePeerHistory = {
+  historyGet: ServicePeerHistoryPort["get"];
+  historyScan: ServicePeerHistoryPort["scan"];
+  historyApply: ServicePeerHistoryPort["apply"];
+  historyReset(): Promise<void>;
+  historyVerifyEmpty(): Promise<void>;
+};
+
+let servicePeerHistoryPlugin: NativeServicePeerHistory | undefined;
+
+export function createServicePeerForegroundRuntime(
+  troubleshootingLogs?: AndroidTroubleshootingLogs
+) {
+  const nativeServicePeerHistory = (servicePeerHistoryPlugin ??=
+    registerPlugin<NativeServicePeerHistory>("ServicePeerStorage"));
+  const history = createServicePeerHistory(
+    {
+      get: (options) => nativeServicePeerHistory.historyGet(options),
+      scan: (options) => nativeServicePeerHistory.historyScan(options),
+      apply: (options) => nativeServicePeerHistory.historyApply(options),
+      reset: () => nativeServicePeerHistory.historyReset(),
+      verifyEmpty: () => nativeServicePeerHistory.historyVerifyEmpty(),
+    },
+    new IndexedDBHistoryBackend()
+  );
+  return AndroidClient.createRuntime(troubleshootingLogs, {
+    mode: "foreground",
+    history,
+  });
 }
 
 export function createAndroidRuntime(

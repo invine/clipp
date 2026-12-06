@@ -148,9 +148,14 @@ export class IndexedDBHistoryBackend implements HistoryStorageBackend {
     );
   }
   async getAll(): Promise<any[]> {
+    return (await this.getEntries()).map(([, value]) => value);
+  }
+
+  /** Active logical rows, including suppression metadata, for native migration. */
+  async getEntries(): Promise<[string, unknown][]> {
     const generation = await this.currentGeneration();
     const db = await this.dbPromise;
-    return await new Promise<any[]>((resolve, reject) => {
+    return await new Promise<[string, unknown][]>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const store = tx.objectStore(STORE_NAME);
       const valuesRequest = store.getAll();
@@ -158,12 +163,12 @@ export class IndexedDBHistoryBackend implements HistoryStorageBackend {
       tx.oncomplete = () => {
         const values = valuesRequest.result as unknown[];
         const keys = keysRequest.result as IDBValidKey[];
-        resolve(
-          values.filter(
-            (_value, index) =>
-              logicalKey(generation, String(keys[index])) !== undefined
-          )
-        );
+        const entries: [string, unknown][] = [];
+        keys.forEach((key, index) => {
+          const logical = logicalKey(generation, String(key));
+          if (logical !== undefined) entries.push([logical, values[index]]);
+        });
+        resolve(entries);
       };
       tx.onerror = () =>
         reject(tx.error || new Error("IndexedDB history read failed"));
