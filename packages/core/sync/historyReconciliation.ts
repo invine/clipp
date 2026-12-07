@@ -25,11 +25,15 @@ type OutboundSnapshotState = {
   controller: AbortController;
   generation: number;
   pending: boolean;
+  connectionObserved: boolean;
   restartAfterCompletion: boolean;
 };
 
 export function createHistoryReconciliation(options: {
-  transport: Pick<StreamingMessagingTransport, "getConnectedPeers" | "onPeerConnected" | "sendStream" | "onStream">;
+  transport: Pick<
+    StreamingMessagingTransport,
+    "getConnectedPeers" | "getPeerConnectionInfo" | "onPeerConnected" | "sendStream" | "onStream"
+  >;
   history: Pick<ClipHistoryStore, "accept" | "getById" | "query">;
   getLocalDeviceId: () => Promise<string>;
   membershipStatus(peerId: string): Promise<MembershipStatus>;
@@ -102,6 +106,12 @@ export function createHistoryReconciliation(options: {
     }
   }
 
+  function preferredPath(peerId: string) {
+    return options.transport.getPeerConnectionInfo?.().find(
+      (connection) => connection.peerId === peerId,
+    )?.path;
+  }
+
   async function snapshotTo(peerId: string): Promise<void> {
     if (!canExchange()) return;
     const activeSnapshot = outbound.get(peerId);
@@ -114,12 +124,16 @@ export function createHistoryReconciliation(options: {
       controller: new AbortController(),
       generation: autoSyncGeneration,
       pending: false,
+      connectionObserved: false,
       restartAfterCompletion: false,
     };
     outbound.set(peerId, state);
+    let retriedPathChange = false;
     try {
       if (peerId === await options.getLocalDeviceId() || !(await isActiveForExchange(peerId, state.generation))) return;
       while (canExchange(state.generation)) {
+        const pathBeforeSend = preferredPath(peerId);
+        state.connectionObserved = false;
         try {
           await options.transport.sendStream(
             HISTORY_PROTOCOL,
@@ -129,10 +143,22 @@ export function createHistoryReconciliation(options: {
           );
         } catch (error) {
           state.pending = false;
-          if (!state.controller.signal.aborted) {
-            log.warn("History snapshot delivery failed", { peerId, error: errorMessage(error) });
-          }
-          return;
+          if (state.controller.signal.aborted) return;
+          log.warn("History snapshot delivery failed", { peerId, error: errorMessage(error) });
+          if (
+            retriedPathChange ||
+            !state.connectionObserved ||
+            !canExchange(state.generation)
+          ) return;
+          const replacementPath = preferredPath(peerId);
+          if (
+            (replacementPath !== "direct" && replacementPath !== "relay") ||
+            replacementPath === pathBeforeSend
+          ) return;
+          // A replacement connection observed during the failed send is a new
+          // repair opportunity. Ordinary coalesced triggers still stop on failure.
+          retriedPathChange = true;
+          continue;
         }
         if (!canExchange(state.generation) || !state.pending) return;
         state.pending = false;
@@ -249,7 +275,11 @@ export function createHistoryReconciliation(options: {
       started = true;
       options.transport.onStream(HISTORY_REQUEST_PROTOCOL, receiveRequest);
       options.transport.onStream(HISTORY_PROTOCOL, trackInbound);
-      options.transport.onPeerConnected((peerId) => { void snapshotTo(peerId); });
+      options.transport.onPeerConnected((peerId) => {
+        const activeSnapshot = outbound.get(peerId);
+        if (activeSnapshot) activeSnapshot.connectionObserved = true;
+        void snapshotTo(peerId);
+      });
       stopMembershipListener = options.onMembershipChanged?.(snapshotConnected);
       snapshotConnected();
     },
