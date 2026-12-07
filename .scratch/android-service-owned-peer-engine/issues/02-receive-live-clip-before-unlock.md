@@ -4,7 +4,9 @@
 
 **Blocked by:** 01 — Prove service-owned JavaScript and WebRTC Direct on the OnePlus.
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+**Owner:** ticket02 (claim `android-peer-engine-02`)
 
 - [ ] Verify the in-place upgrade retained Device Identity, Membership View, relay credentials and configuration, Clipboard History, and opt-in state. With background connectivity disabled the foreground path works. If service startup fails, surface that failure and keep foreground operation available.
 - [ ] With Auto Sync enabled, use the same service-owned engine while visible, after Home, while locked and on reopening. Verify one retained authenticated Relay Session per Relay Configuration across Activity recreation and repeated lifecycle events.
