@@ -1,7 +1,10 @@
 import { createUiSession } from "../../packages/ui/src/uiSession";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BackgroundContinuityControls } from "../../packages/ui/src/BackgroundContinuityControls";
+import {
+  BackgroundContinuityControls,
+  BackgroundContinuityHelp,
+} from "../../packages/ui/src/BackgroundContinuityControls";
 import type { BackgroundContinuityActionRunner } from "../../packages/ui/src/backgroundContinuityBehavior";
 import type { BackgroundContinuityState } from "../../packages/ui/src/types";
 
@@ -75,6 +78,18 @@ it("keeps Background Continuity controls unavailable when the native capability 
   expect(html).not.toContain("Enable background mode");
   expect(html).not.toContain("Start background mode");
   expect(html).not.toContain("Stop background mode");
+});
+
+it("names the per-app setting only when battery troubleshooting is indicated", () => {
+  const help = (value: BackgroundContinuityState) =>
+    renderToStaticMarkup(
+      React.createElement(BackgroundContinuityHelp, { state: value, behavior })
+    );
+  expect(help(state)).not.toContain("Allow background activity");
+  const troubleshooting = help({ ...state, batteryOptimizationGuidance: true });
+  expect(troubleshooting).toContain("Allow background activity");
+  expect(troubleshooting).toContain("Clipp");
+  expect(troubleshooting).toContain("Battery usage");
 });
 
 it.each(["unconfirmed", "partial"] as const)(

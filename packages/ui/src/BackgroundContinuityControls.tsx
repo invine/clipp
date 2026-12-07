@@ -201,10 +201,9 @@ export function BackgroundContinuityHelp({
   return (
     <section>
       <p>
-        Background continuity is best effort. Android may interrupt the
-        Activity-owned WebView and network during Doze, OEM process management,
-        process pressure, task removal, Task Manager stop, force-stop or reboot.
-        Reopen Clipp after an explicit stop or reconnect alert.
+        Android can suspend the Clipp background service or interrupt its
+        network during Doze, power management, or process pressure. Reopen Clipp
+        after an explicit stop or reconnect alert.
       </p>
       <p>
         Pause or Resume changes Auto Sync. Stop disables background mode and
@@ -222,9 +221,10 @@ export function BackgroundContinuityHelp({
       )}
       {state.batteryOptimizationGuidance && (
         <p>
-          Troubleshooting: check Android Settings → Apps → Clipp → Battery and
-          allow background use, then collect another diagnostic run. Clipp does
-          not request a battery exemption during onboarding.
+          In Android Settings, open the app info page for Clipp and look for
+          Battery or Battery usage. On OnePlus, look for Allow background
+          activity or Allow all background activity. This can increase battery
+          use.
         </p>
       )}
       {behavior.state.pendingAction && (
