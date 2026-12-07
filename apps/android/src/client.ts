@@ -1152,11 +1152,28 @@ export class AndroidClient {
           void controller?.connectionLost(state.key, connection);
       }
     });
+    let readyRelays = new Set<string>();
     const adapter = createAndroidManagedRelayAdapter(
       host,
       this.relayAuth,
       this.relaySecrets,
-      () => void this.emitState(),
+      (states) => {
+        const previouslyReady = readyRelays;
+        readyRelays = new Set(
+          states
+            .filter((state) => state.status === "ready")
+            .map((state) => state.key)
+        );
+        // The startup pass covers relays already ready when networking starts.
+        // A later registration makes new circuit routes usable immediately.
+        if (
+          this.networkReady &&
+          [...readyRelays].some((key) => !previouslyReady.has(key))
+        ) {
+          void this.pairedConnections?.reconnectNow();
+        }
+        void this.emitState();
+      },
       {
         onIncident: this.troubleshootingLogs?.incidents?.record,
         onIncidentConfigurations:
