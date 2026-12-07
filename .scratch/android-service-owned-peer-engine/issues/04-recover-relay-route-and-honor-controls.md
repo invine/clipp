@@ -4,7 +4,9 @@
 
 **Blocked by:** 02 — Receive a live Clip before unlock using the existing pairing.
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+**Owner:** ticket04 (claim `android-peer-engine-04`)
 
 - [ ] Prove WSS and WebRTC Direct independently on the Android relay leg. In normal selection, interrupt WSS while hidden and verify a new authenticated Clip exchange over WebRTC Direct. Restore network access and confirm bounded reconnect with the same Device Identity and one retained Relay Session per configuration. Preserve relay refusal and backoff behavior.
 - [ ] Show Connected only for usable Trusted Device connections. Exercise Pause and Resume against a real peer and verify their Auto Sync effects. Use a disposable test member for revocation and verify it loses Clip exchange authority.

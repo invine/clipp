@@ -4,7 +4,9 @@
 
 **Blocked by:** 02 — Receive a live Clip before unlock using the existing pairing.
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+**Owner:** ticket03 (claim `android-peer-engine-03`)
 
 - [ ] With the service active, use Send with Clipp from another app. Observe one Local Clip in shared Clipboard History and one delivery at Electron while Clipp’s main Activity stays stopped. Verify retrying the accepted share preserves its Clip ID.
 - [ ] Exercise the Sharesheet and text-selection entry points. Preserve the existing Share Now behavior when Auto Sync is paused, including its one-Clip scope. Explicit sharing uses the text the user supplied.
