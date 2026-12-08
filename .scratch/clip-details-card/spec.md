@@ -1,6 +1,6 @@
 # Clip details card
 
-**Status:** claimed
+**Status:** resolved
 
 ## Problem Statement
 
@@ -47,4 +47,4 @@ History rows, filters and navigation keep their existing design. Pairing, Add re
 
 ## Further Notes
 
-The current checkout already contains the refactor. Start with the working diff and the [handoff](README.md) before making edits. The frozen screenshots take precedence over the earlier History mockup for the opened card’s appearance.
+The [implementation record](README.md#implementation) identifies the verified source and evidence. The [original handoff](README.md#original-handoff) records the starting checkout and previous verification. The frozen screenshots take precedence over the earlier History mockup for the opened card’s appearance.
