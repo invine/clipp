@@ -20,6 +20,8 @@ type PairingSubmissionEvent =
       type: "finished";
       generation: number;
       draftVersion: number;
+      draftOnSuccess: string;
+      draftOnFailure: string;
       result: PairingSubmissionResult;
     };
 
@@ -62,16 +64,18 @@ function reducePairingSubmission(
       return {
         ...state,
         raw:
-          event.result.ok && event.draftVersion === state.draftVersion
-            ? ""
-            : state.raw,
+          event.draftVersion !== state.draftVersion
+            ? state.raw
+            : event.result.ok
+              ? event.draftOnSuccess
+              : event.draftOnFailure,
         pending: false,
         result: event.result,
       };
   }
 }
 
-/** Document-lived draft and immediate submission, shared by Paste and import. */
+/** Document-lived draft and immediate submission, shared by paste, import and scan. */
 export function createPairingSubmission() {
   let state = initialState;
   let snapshot: PairingSubmissionSnapshot = {
@@ -101,19 +105,26 @@ export function createPairingSubmission() {
     change(raw: string) {
       dispatch({ type: "change", raw });
     },
-    async submit(action: (text: string) => Promise<PairingSubmissionResult>) {
+    async submit(
+      action: (text: string) => Promise<PairingSubmissionResult>,
+      suppliedText?: string
+    ) {
       if (state.pending) return;
-      const raw = state.raw;
+      const draft = state.raw;
+      const text = (suppliedText ?? draft).trim();
+      const draftOnSuccess = suppliedText === undefined ? "" : draft;
+      const draftOnFailure =
+        suppliedText !== undefined && !draft.trim() ? text : draft;
       const submittedVersion = state.draftVersion;
       const submittedGeneration = state.generation;
-      if (!raw.trim()) {
+      if (!text) {
         dispatch({ type: "empty" });
         return;
       }
       dispatch({ type: "started" });
       let result: PairingSubmissionResult;
       try {
-        result = await action(raw.trim());
+        result = await action(text);
       } catch {
         result = { ok: false, error: "outcome_unconfirmed" };
       }
@@ -123,6 +134,8 @@ export function createPairingSubmission() {
         type: "finished",
         generation: submittedGeneration,
         draftVersion: submittedVersion,
+        draftOnSuccess,
+        draftOnFailure,
         result,
       });
     },

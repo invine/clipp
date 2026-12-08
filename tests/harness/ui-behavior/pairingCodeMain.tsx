@@ -270,6 +270,14 @@ function PairingCodeControls() {
       </button>
       <button
         type="button"
+        onClick={() =>
+          pairingResults.shift()?.resolve({ ok: false, error: "invalid" })
+        }
+      >
+        Resolve Pairing: invalid
+      </button>
+      <button
+        type="button"
         onClick={() => {
           camera = "absent";
           cameraListeners.forEach((listener) => listener());

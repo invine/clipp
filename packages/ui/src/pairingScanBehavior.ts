@@ -182,8 +182,7 @@ export function usePairingScanBehavior(options: {
         active.current = null;
         capture.unsubscribe();
         setIsScanning(false);
-        session.pairing.change(text);
-        await session.pairing.submit(submit);
+        await session.pairing.submit(submit, text);
       }
     } catch {
       if (valid()) setError("camera_unavailable");

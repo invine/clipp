@@ -548,3 +548,32 @@ test("a known missing camera leaves a text-only form and connecting one preserve
   await expect(controls.getByTestId("pairing-effects")).toHaveText("[]");
   await expect(text).toHaveValue("unfinished manual target");
 });
+
+test("a failed QR submission leaves the manual Pairing draft editable", async ({
+  page,
+}) => {
+  await page.goto("/pairing-code.html");
+  await page.getByRole("button", { name: "Pair this device" }).click();
+  const pair = page.getByRole("dialog", { name: "Pair another device" });
+  const text = pair.getByRole("textbox", { name: "Pairing text" });
+  const controls = pair.getByTestId("pairing-code-controls");
+  await text.fill("draft from the other device");
+  await pair.getByRole("button", { name: "Scan QR code" }).click();
+  await controls.locator("summary").click();
+  await controls.getByRole("button", { name: "Resolve scan: target" }).click();
+  await expect(controls.getByTestId("pairing-effects")).toHaveText(
+    '["scanned-target"]'
+  );
+  await controls
+    .getByRole("button", { name: "Resolve Pairing: invalid" })
+    .click();
+  await expect(
+    pair.getByRole("status").filter({ hasText: "Invalid pairing payload" })
+  ).toBeVisible();
+  await expect(text).toHaveValue("draft from the other device");
+  await expect(text).toBeEditable();
+  await pair.getByRole("button", { name: "Send pairing request" }).click();
+  await expect(controls.getByTestId("pairing-effects")).toHaveText(
+    '["scanned-target","draft from the other device"]'
+  );
+});
