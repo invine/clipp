@@ -872,30 +872,28 @@ try {
     });
   }
   if (process.argv.includes("--relay-task")) {
-    await nav.getByRole("button", { name: "Settings", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "Settings categories" })
-      .getByRole("button", { name: "Connections", exact: true })
-      .click();
+    await chooseDestination("Relays");
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     const relay = page.getByRole("dialog", {
-      name: "Relay configuration",
+      name: "Add relay",
       exact: true,
     });
     await relay.waitFor({ timeout: 3000 });
-    await relay.getByLabel("Name", { exact: true }).fill(" retained relay ");
+    await relay
+      .getByLabel("Name (optional)", { exact: true })
+      .fill(" retained relay ");
     await relay
       .getByLabel("HTTPS discovery URL", { exact: true })
       .fill("https://synthetic.invalid/v1/relay");
     await page.setViewportSize({ width: 340, height: 350 });
     assert.equal(
-      await relay.getByLabel("Name", { exact: true }).inputValue(),
+      await relay.getByLabel("Name (optional)", { exact: true }).inputValue(),
       " retained relay "
     );
     await relay.getByRole("button", { name: "Save", exact: true }).click();
     await relay.getByRole("alert").waitFor();
     assert.equal(
-      await relay.getByLabel("Name", { exact: true }).inputValue(),
+      await relay.getByLabel("Name (optional)", { exact: true }).inputValue(),
       " retained relay "
     );
     await relay
@@ -903,10 +901,10 @@ try {
       .click();
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     assert.equal(
-      await relay.getByLabel("Name", { exact: true }).inputValue(),
+      await relay.getByLabel("Name (optional)", { exact: true }).inputValue(),
       " retained relay "
     );
-    await relay.getByLabel("Name", { exact: true }).focus();
+    await relay.getByLabel("Name (optional)", { exact: true }).focus();
     await page.keyboard.press("Escape");
     await relay.waitFor({ state: "detached" });
     assert.equal(
@@ -918,11 +916,11 @@ try {
     );
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     assert.equal(
-      await relay.getByLabel("Name", { exact: true }).inputValue(),
+      await relay.getByLabel("Name (optional)", { exact: true }).inputValue(),
       " retained relay "
     );
     await relay
-      .getByRole("button", { name: "Cancel relay edit", exact: true })
+      .getByRole("button", { name: "Discard draft", exact: true })
       .click();
     report.cases.push({
       label:
@@ -1689,13 +1687,13 @@ try {
       true
     );
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
-    const editor = page.getByRole("dialog", { name: "Relay configuration" });
+    const editor = page.getByRole("dialog", { name: "Add relay" });
     await editor
-      .getByLabel("Name", { exact: true })
+      .getByLabel("Name (optional)", { exact: true })
       .fill("Retained relay draft");
     await page.setViewportSize({ width: 1100, height: 800 });
     assert.equal(
-      await editor.getByLabel("Name", { exact: true }).inputValue(),
+      await editor.getByLabel("Name (optional)", { exact: true }).inputValue(),
       "Retained relay draft"
     );
     await editor
@@ -1709,11 +1707,11 @@ try {
       .click();
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     assert.equal(
-      await editor.getByLabel("Name", { exact: true }).inputValue(),
+      await editor.getByLabel("Name (optional)", { exact: true }).inputValue(),
       "Retained relay draft"
     );
     await editor
-      .getByRole("button", { name: "Cancel relay edit", exact: true })
+      .getByRole("button", { name: "Discard draft", exact: true })
       .click();
     await page.evaluate(() =>
       window.publishFixture({

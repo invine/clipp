@@ -182,3 +182,52 @@ it("a refreshed absent Add reuses its original submitted key instead of creating
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
 });
+
+it("a retained Add follows a consolidated draft until that exact draft is discarded", async () => {
+  const session = createRelayEditSession();
+  session.begin();
+  session.change("endpoint", "https://new.example/v1/relay");
+  const retained = session.retain("new");
+  let settle!: (
+    result: import("../../packages/core/network/relayMutations").RelayMutationResult
+  ) => void;
+  let saved = relay;
+  const saving = session.save((mutation) => {
+    if (mutation.type !== "add" || mutation.configuration.kind !== "managed")
+      throw Error("expected_add");
+    saved = mutation.configuration;
+    return new Promise((resolve) => {
+      settle = resolve;
+    });
+  });
+
+  session.dismiss();
+  session.begin(saved);
+  session.change("name", "Newer editor");
+  settle({
+    status: "partial",
+    configurations: [saved],
+    configurationApplied: true,
+    credentialsRemoved: [],
+  });
+  await saving;
+  session.dismiss();
+
+  expect(retained?.resume()).toBe(saved.key);
+  expect(session.getSnapshot()).toMatchObject({
+    key: saved.key,
+    active: true,
+    raw: { name: "Newer editor" },
+  });
+
+  session.discard();
+  session.begin(saved);
+  session.change("name", "Replacement editor");
+  session.dismiss();
+  expect(retained?.resume()).toBeNull();
+  expect(session.getSnapshot()).toMatchObject({
+    key: saved.key,
+    active: false,
+    raw: { name: "Replacement editor" },
+  });
+});

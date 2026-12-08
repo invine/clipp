@@ -340,6 +340,11 @@ export function createUiSession() {
         state.tasks.forEach(dismissTask);
       transition({ type: "open-task", task });
     },
+    openRelayAdd(origin = "relay:add") {
+      const key = relay.getAddKey();
+      this.open({ kind: "relay", entity: key, origin });
+      if (!relay.retain(key)?.resume()) relay.begin();
+    },
     back(focusKey?: string) {
       if (!state.tasks.length && state.notificationReturn) {
         const { previous, ...returning } = state.notificationReturn;

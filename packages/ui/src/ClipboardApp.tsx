@@ -2776,14 +2776,8 @@ export function ClipboardApp({
                 className="primary-button relay-header-add"
                 data-session-focus="relay:add"
                 onClick={() => {
-                  if (onMutateManagedRelay) {
-                    session.open({
-                      kind: "relay",
-                      entity: "new",
-                      origin: "relay:add",
-                    });
-                    session.relay.begin();
-                  } else beginAddRelay();
+                  if (onMutateManagedRelay) session.openRelayAdd();
+                  else beginAddRelay();
                 }}
                 disabled={relaySaving}
               >
@@ -3290,7 +3284,7 @@ export function ClipboardApp({
             focusVersion={sessionState.navigationVersion}
             pending={false}
             originKey={activeTask?.origin}
-            returnLabel="Back to History"
+            returnLabel="Close details"
             onDismiss={() => session.back()}
             cancelLabel="Close details"
             onCancel={() => session.back()}

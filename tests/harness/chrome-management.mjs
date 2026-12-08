@@ -446,18 +446,20 @@ try {
     .click();
   await page.getByRole("button", { name: "Add relay", exact: true }).click();
   const relay = page.getByRole("dialog");
-  await relay.getByLabel("Name", { exact: true }).fill("Retained relay");
+  await relay
+    .getByLabel("Name (optional)", { exact: true })
+    .fill("Retained relay");
   await relay
     .getByLabel("HTTPS discovery URL", { exact: true })
     .fill("https://relay.example/v1/relay");
   await relay.getByRole("button", { name: "Save", exact: true }).click();
   await relay.getByText(/controlled-relay-save/).waitFor();
-  await relay.getByLabel("Name", { exact: true }).press("Escape");
+  await relay.getByLabel("Name (optional)", { exact: true }).press("Escape");
   await page.getByRole("button", { name: "Add relay", exact: true }).click();
   assert.equal(
     await page
       .getByRole("dialog")
-      .getByLabel("Name", { exact: true })
+      .getByLabel("Name (optional)", { exact: true })
       .inputValue(),
     "Retained relay"
   );

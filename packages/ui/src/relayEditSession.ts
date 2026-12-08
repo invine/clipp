@@ -15,12 +15,15 @@ export type RelayDraft = {
     endpoint: string;
     peerId: string;
   };
-  dirty: string[];
+  dirty: RelayField[];
   pending: boolean;
   error: string | null;
   unavailable: boolean;
   recoveryRequired: boolean;
 };
+type RelayField = keyof RelayDraft["raw"];
+type FieldVersions = Partial<Record<RelayField, number>>;
+
 function rawFields(config?: RelayConfiguration): RelayDraft["raw"] {
   return {
     name: config?.name ?? "",
@@ -44,8 +47,11 @@ export function createRelayEditSession() {
   type Draft = {
     state: RelayDraft;
     version: number;
-    fieldVersions: Record<string, number>;
+    fieldVersions: FieldVersions;
+    fromAdd: boolean;
     newKey?: string;
+    recoveryFields?: FieldVersions;
+    consolidatedInto?: Draft;
   };
   const drafts = new Map<string, Draft>();
   let state: RelayDraft | null = null;
@@ -76,21 +82,94 @@ export function createRelayEditSession() {
     if (state?.key === next.key) state = next;
     notify();
   }
-  function adoptKey(draft: Draft, key: string) {
+  function fieldsChangedSince(draft: Draft, submitted?: FieldVersions) {
+    return draft.state.dirty.filter(
+      (field) => draft.fieldVersions[field] !== submitted?.[field]
+    );
+  }
+  function adoptKey(draft: Draft, key: string, remaining: RelayField[]) {
     const previous = draft.state.key;
-    if (previous === key) return;
+    const selected = state?.key === previous;
+    const newer = drafts.get(key);
     drafts.delete(previous);
+    if (newer) {
+      draft.consolidatedInto = newer;
+      const raw = { ...newer.state.raw };
+      const dirty = [...newer.state.dirty];
+      // Keep a newer editor's connection details together. A type change,
+      // endpoint or Peer ID can invalidate the other connection fields.
+      const keepConnection =
+        newer.fieldVersions.kind !== undefined ||
+        newer.fieldVersions.endpoint !== undefined ||
+        newer.fieldVersions.peerId !== undefined ||
+        (raw.kind !== draft.state.raw.kind && !remaining.includes("kind"));
+      if (!keepConnection && remaining.includes("kind")) {
+        raw.endpoint = draft.state.raw.endpoint;
+        raw.peerId = draft.state.raw.peerId;
+      }
+      let transferred = false;
+      for (const field of remaining) {
+        if (
+          field === "name"
+            ? newer.fieldVersions.name !== undefined
+            : keepConnection
+        )
+          continue;
+        Object.assign(raw, { [field]: draft.state.raw[field] });
+        if (!dirty.includes(field)) dirty.push(field);
+        newer.fieldVersions[field] = ++newer.version;
+        transferred = true;
+      }
+      if (transferred || (selected && draft.state.active)) newer.fromAdd = true;
+      if (selected) state = newer.state;
+      update(newer, {
+        ...newer.state,
+        active: newer.state.active || (selected && draft.state.active),
+        raw,
+        dirty,
+      });
+      return false;
+    }
     drafts.set(key, draft);
     draft.state = { ...draft.state, key };
-    if (state?.key === previous) state = { ...state, key };
+    if (selected) state = draft.state;
+    return true;
   }
-  function resumeDraft(draft: Draft): string | null {
+  function resumeDraft(retained: Draft): string | null {
+    const draft = retained.consolidatedInto ?? retained;
     if (drafts.get(draft.state.key) !== draft) return null;
     draft.state = { ...draft.state, active: true };
     publish(draft.state);
     return draft.state.key;
   }
+  function reconcileDraft(draft: Draft, configs: RelayConfiguration[]) {
+    if (draft.state.key === "new") return;
+    const config = configs.find((config) => config.key === draft.state.key);
+    if (!config) {
+      update(draft, {
+        ...draft.state,
+        unavailable: true,
+        error:
+          "This relay was removed. Close to return to the relay list; Save cannot recreate it.",
+      });
+      return;
+    }
+    const raw = rawFields(config);
+    for (const field of Object.keys(raw) as (keyof typeof raw)[])
+      if (draft.state.dirty.includes(field))
+        Object.assign(raw, { [field]: draft.state.raw[field] });
+    update(draft, { ...draft.state, raw });
+  }
+  function getAddKey() {
+    if (!drafts.has("new")) {
+      for (const draft of drafts.values()) {
+        if (draft.fromAdd && !draft.state.active) return draft.state.key;
+      }
+    }
+    return "new";
+  }
   return {
+    getAddKey,
     hasWork: () =>
       [...drafts.values()].some(
         (draft) =>
@@ -100,7 +179,7 @@ export function createRelayEditSession() {
           draft.state.recoveryRequired
       ),
     getSnapshot: () => state,
-    /** Retain the existing edit, never whichever later edit reuses its old key. */
+    /** Follow key adoption or consolidation without resuming a replacement draft. */
     retain(key: string): RelayEditHandle | null {
       const draft = drafts.get(key);
       return draft ? { resume: () => resumeDraft(draft) } : null;
@@ -119,6 +198,7 @@ export function createRelayEditSession() {
         draft = {
           version: 0,
           fieldVersions: {},
+          fromAdd: !config,
           state: {
             key,
             active: true,
@@ -135,7 +215,7 @@ export function createRelayEditSession() {
       draft.state = { ...draft.state, active: true };
       publish(draft.state);
     },
-    change(field: keyof RelayDraft["raw"], value: string) {
+    change(field: RelayField, value: string) {
       const draft = state ? drafts.get(state.key) : null;
       if (!draft) return;
       draft.version++;
@@ -160,24 +240,7 @@ export function createRelayEditSession() {
       publish(null);
     },
     reconcile(configs: RelayConfiguration[]) {
-      for (const draft of drafts.values()) {
-        if (draft.state.key === "new") continue;
-        const config = configs.find((config) => config.key === draft.state.key);
-        if (!config) {
-          update(draft, {
-            ...draft.state,
-            unavailable: true,
-            error:
-              "This relay was removed. Close to return to the relay list; Save cannot recreate it.",
-          });
-          continue;
-        }
-        const raw = rawFields(config);
-        for (const field of Object.keys(raw) as (keyof typeof raw)[])
-          if (draft.state.dirty.includes(field))
-            Object.assign(raw, { [field]: draft.state.raw[field] });
-        update(draft, { ...draft.state, raw });
-      }
+      for (const draft of drafts.values()) reconcileDraft(draft, configs);
     },
     async refresh(action: () => Promise<RelayConfiguration[]>) {
       const draft = state ? drafts.get(state.key) : null;
@@ -186,20 +249,27 @@ export function createRelayEditSession() {
       try {
         const configurations = await action();
         if (drafts.get(draft.state.key) !== draft) return;
-        if (
-          draft.state.key === "new" &&
-          draft.newKey &&
-          configurations.some((config) => config.key === draft.newKey)
-        )
-          adoptKey(draft, draft.newKey);
-        this.reconcile(configurations);
+        let message =
+          "Current relay configuration refreshed. Review its current status before saving again.";
+        if (draft.state.key === "new" && draft.newKey) {
+          if (configurations.some((config) => config.key === draft.newKey)) {
+            const remaining = fieldsChangedSince(draft, draft.recoveryFields);
+            if (!adoptKey(draft, draft.newKey, remaining)) return;
+            draft.state = { ...draft.state, dirty: remaining };
+            message =
+              "Your relay was found. Review its current configuration before saving changes.";
+          } else {
+            message =
+              "No saved relay was found. Review your draft before trying Save again.";
+          }
+        }
+        delete draft.recoveryFields;
+        reconcileDraft(draft, configurations);
         update(draft, {
           ...draft.state,
           pending: false,
           recoveryRequired: false,
-          error: draft.state.unavailable
-            ? draft.state.error
-            : "Current relay configuration refreshed. Review its current status before saving again.",
+          error: draft.state.unavailable ? draft.state.error : message,
         });
       } catch {
         if (drafts.get(draft.state.key) === draft)
@@ -213,7 +283,8 @@ export function createRelayEditSession() {
       }
     },
     async save(
-      action: (mutation: RelayMutation) => Promise<RelayMutationResult>
+      action: (mutation: RelayMutation) => Promise<RelayMutationResult>,
+      presentation?: "add"
     ) {
       const draft = state ? drafts.get(state.key) : null;
       if (
@@ -310,7 +381,8 @@ export function createRelayEditSession() {
         };
       if (drafts.get(key) !== draft) return;
       if (result.configurationApplied) {
-        if (key === "new") adoptKey(draft, newKey);
+        const remaining = fieldsChangedSince(draft, submittedVersions);
+        if (key === "new" && !adoptKey(draft, newKey, remaining)) return;
         if (result.status === "applied" && draft.version === version) {
           drafts.delete(draft.state.key);
           if (state?.key === draft.state.key) publish(null);
@@ -320,21 +392,28 @@ export function createRelayEditSession() {
             ...draft.state,
             pending: false,
             recoveryRequired: false,
-            dirty: draft.state.dirty.filter(
-              (field) => draft.fieldVersions[field] !== submittedVersions[field]
-            ),
+            dirty: remaining,
             error:
               result.status === "applied" ? null : relayMutationMessage(result),
           });
-          this.reconcile(result.configurations);
+          // This operation may have started before another relay draft existed.
+          reconcileDraft(draft, result.configurations);
         }
-      } else
+      } else {
+        if (key === "new" && result.status === "unconfirmed")
+          draft.recoveryFields = submittedVersions;
         update(draft, {
           ...draft.state,
           pending: false,
           recoveryRequired: result.status === "unconfirmed",
-          error: relayMutationMessage(result),
+          error:
+            presentation === "add" &&
+            result.status === "rejected" &&
+            !result.credentialsRemoved.length
+              ? `Could not save this relay. Review your details and try again.${result.error ? ` ${result.error}` : ""}`
+              : relayMutationMessage(result),
         });
+      }
     },
   };
 }
