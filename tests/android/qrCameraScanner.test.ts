@@ -335,3 +335,23 @@ it("automatic and manual scans share real pending decode and settle once", async
     browser.restore();
   }
 });
+
+it("a disconnected camera releases capture and reports its loss", async () => {
+  const browser = scannerBrowserBoundary();
+  try {
+    const result = scanPairingQrWithCamera();
+    const stopped = browser.acquire();
+    await browser.flush();
+    browser.disconnectCamera();
+    expect(browser.overlayCount()).toBe(0);
+    expect(await result).toEqual({
+      status: "failed",
+      error: "camera_not_found",
+    });
+    expect(stopped()).toBe(1);
+    expect(browser.frameCount()).toBe(0);
+  } finally {
+    browser.button("Cancel")?.click();
+    browser.restore();
+  }
+});

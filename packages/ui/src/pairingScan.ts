@@ -12,7 +12,16 @@ export type PairingScanResult =
 
 export type PairingScanOptions = { signal: AbortSignal };
 export type CameraPermissionState = "granted" | "denied" | "unknown";
+export type PairingCameraAvailability =
+  "available" | "absent" | "unknown" | "unsupported";
+
+export type PairingCameraAvailabilitySource = {
+  read(): Promise<PairingCameraAvailability>;
+  subscribeChange(listener: () => void): () => void;
+};
+
 export type PairingCameraPermission = {
+  settingsHint?: string;
   read(): Promise<CameraPermissionState>;
   subscribeReturn(listener: () => void): () => void;
 };
@@ -20,7 +29,7 @@ export type PairingCameraPermission = {
 export function pairingScanErrorMessage(error: PairingScanError): string {
   switch (error) {
     case "camera_permission_denied":
-      return "Camera permission is required. Allow Camera in Android Settings → Apps → Clipp → Permissions, then choose Scan QR again. You can also paste pairing text.";
+      return "Camera permission is required. Allow camera access for Clipp or use pairing text.";
     case "camera_not_found":
       return "No camera was found. Connect an available camera and try again, or paste pairing text.";
     case "camera_decode_failed":

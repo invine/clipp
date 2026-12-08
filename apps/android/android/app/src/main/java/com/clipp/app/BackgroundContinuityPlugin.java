@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
+import android.hardware.camera2.CameraManager;
 import android.provider.Settings;
 import android.os.Build;
 import android.os.Handler;
@@ -459,6 +460,19 @@ public final class BackgroundContinuityPlugin extends Plugin {
             call.resolve(result);
 
         } catch (Exception error) { call.reject("identity_reset_native_operation_unavailable"); }
+    }
+
+    /** Camera device presence is independent of the permission to open one. */
+    @PluginMethod
+    public void getCameraAvailability(PluginCall call) {
+        String state = "unknown";
+        try {
+            CameraManager cameras = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            if (cameras != null) state = cameras.getCameraIdList().length == 0 ? "absent" : "available";
+        } catch (Exception ignored) { }
+        JSObject result = new JSObject();
+        result.put("state", state);
+        call.resolve(result);
     }
 
     /** Passive OS permission state only; never requests permission or opens capture. */

@@ -6,6 +6,7 @@ export type SessionTask = {
     | "alias"
     | "relay"
     | "pairing"
+    | "camera-permission"
     | "paste"
     | "qr"
     | "clear"
@@ -48,7 +49,7 @@ export type UiSessionNavigationState = {
 export type UiSessionNavigationEvent =
   | { type: "patch"; fields: Partial<UiSessionNavigationState> }
   | { type: "open-task"; task: SessionTask }
-  | { type: "back-task" }
+  | { type: "back-task"; focusKey?: string }
   | { type: "close-tasks"; focusKey?: string | null }
   | {
       type: "suspend-for-notification";
@@ -85,7 +86,8 @@ export function createInitialUiSessionNavigationState(): UiSessionNavigationStat
 }
 
 const isSubtask = (parent: SessionTask, child: SessionTask) =>
-  (parent.kind === "pairing" && child.kind === "paste") ||
+  (parent.kind === "pairing" &&
+    (child.kind === "paste" || child.kind === "camera-permission")) ||
   (parent.kind === "issues" && child.kind === "pairing-recovery");
 
 /** Pure workflow transitions for the document-lived UI navigation owner. */
@@ -114,16 +116,17 @@ export function reduceUiSessionNavigation<T extends UiSessionNavigationState>(
     case "back-task": {
       const task = state.tasks[state.tasks.length - 1];
       if (!task) return state;
+      const focusKey = event.focusKey ?? task.origin;
       return {
         ...state,
         tasks: state.tasks
           .slice(0, -1)
           .map((parent, index) =>
             index === state.tasks.length - 2
-              ? { ...parent, initialFocusKey: task.origin }
+              ? { ...parent, initialFocusKey: focusKey }
               : parent
           ),
-        focusKey: task.origin,
+        focusKey,
       };
     }
     case "close-tasks": {

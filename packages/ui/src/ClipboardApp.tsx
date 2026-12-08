@@ -11,6 +11,7 @@ import {
   type PairingScanOptions,
   type PairingScanResult,
   type PairingCameraPermission,
+  type PairingCameraAvailabilitySource,
 } from "./pairingScan";
 import { usePairingScanBehavior } from "./pairingScanBehavior";
 import { ClipDetails } from "./ClipDetails";
@@ -324,6 +325,7 @@ export type ClipboardAppProps = {
   backgroundContinuityDiagnostics?: React.ReactNode;
   onScanPairingCode?(options: PairingScanOptions): Promise<PairingScanResult>;
   scanCameraPermission?: PairingCameraPermission;
+  scanCameraAvailability?: PairingCameraAvailabilitySource;
   onRequestPairingCode(): Promise<PairingCode | null>;
   onCopyPairingText(text: string): Promise<PayloadCopyResult>;
   onReuseClip(id: string): ReuseClipOutcome | Promise<ReuseClipOutcome>;
@@ -429,6 +431,7 @@ export function ClipboardApp({
   pairingImport,
   onScanPairingCode,
   scanCameraPermission,
+  scanCameraAvailability,
   onRequestPairingCode,
   onCopyPairingText,
   onReuseClip,
@@ -523,6 +526,7 @@ export function ClipboardApp({
     pairingTask.getSnapshot,
     pairingTask.getSnapshot
   );
+  const recoveringCameraPermission = activeTask?.kind === "camera-permission";
   const pairingScan = usePairingScanBehavior({
     session,
     identityId: identity?.deviceId,
@@ -531,8 +535,11 @@ export function ClipboardApp({
     scan: onScanPairingCode,
     submit: onPairText,
     permission: scanCameraPermission,
+    recoveringPermission: recoveringCameraPermission,
+    availability: scanCameraAvailability,
   });
   const {
+    canScan,
     isScanning: isScanningPairing,
     error: scanError,
     cameraPermission,
@@ -3312,162 +3319,203 @@ export function ClipboardApp({
           </details>,
           document.body
         )}
-      {activeTask?.kind === "pairing" &&
+      {(activeTask?.kind === "pairing" || recoveringCameraPermission) &&
         createPortal(
           <PairingTaskDialog
-            title="Pair another device"
+            title={
+              recoveringCameraPermission
+                ? "Camera access needed"
+                : "Pair another device"
+            }
             lead={
-              onScanPairingCode
-                ? "On the other device, open Devices and select the QR icon. Scan its code here or paste its pairing text."
-                : "On the other device, open Devices, select the QR icon, and copy its pairing text."
+              recoveringCameraPermission ? (
+                <span
+                  role={cameraPermission === "granted" ? "status" : "alert"}
+                >
+                  {cameraPermission === "granted"
+                    ? "Camera permission is now allowed. Try scanning again, or paste pairing text."
+                    : scanCameraPermission?.settingsHint
+                      ? `${cameraPermission === "unknown" ? "Camera permission could not be confirmed." : "Camera permission is required."} ${scanCameraPermission.settingsHint}`
+                      : pairingScanErrorMessage("camera_permission_denied")}
+                </span>
+              ) : canScan ? (
+                "On the other device, open Devices and select the QR icon. Scan its code here or paste its pairing text."
+              ) : (
+                "On the other device, open Devices, select the QR icon, and copy its pairing text."
+              )
             }
             focusVersion={sessionState.navigationVersion}
             initialFocusKey={activeTask.initialFocusKey}
             originKey={activeTask.origin}
-            returnLabel="Close Pairing"
+            returnLabel={
+              recoveringCameraPermission
+                ? "Close Camera access"
+                : "Close Pairing"
+            }
             onDismiss={() => session.back()}
           >
-            {(onScanPairingCode || pairingImport) && (
-              <>
-                <fieldset
-                  className="pairing-receive-actions"
-                  disabled={
-                    !identityReady ||
-                    isScanningPairing ||
-                    pair.pending ||
-                    sessionState.pairingImport.pending
-                  }
-                >
-                  {onScanPairingCode && (
-                    <button
-                      type="button"
-                      className="primary-button"
-                      data-session-focus="pairing-scan"
-                      onClick={scanPairingCode}
-                    >
-                      {isScanningPairing ? "Scanning…" : "Scan QR code"}
-                    </button>
-                  )}
-                  {pairingImport}
-                </fieldset>
-                <p className="pairing-receive-divider">Or use pairing text</p>
-              </>
-            )}
-            <form
-              className="pairing-receive-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitPairText();
-              }}
-            >
-              <label>
-                Pairing text
-                <textarea
-                  aria-label="Pairing text"
-                  data-session-focus="pairing-text"
-                  placeholder="Paste the pairing text from the other device"
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  value={pair.raw}
-                  onChange={(event) => pairingTask.change(event.target.value)}
-                />
-              </label>
-              {scanError && (
-                <p role="alert">
-                  {scanError === "camera_permission_denied" &&
-                  cameraPermission === "granted"
-                    ? "Camera permission is now allowed. Choose Scan QR code to try again, or paste pairing text."
-                    : scanError === "camera_permission_denied" &&
-                        scanCameraPermission &&
-                        cameraPermission === "unknown"
-                      ? "Camera permission could not be confirmed. Check Camera in Android Settings, then choose Scan QR code to try again, or paste pairing text."
-                      : pairingScanErrorMessage(scanError)}
-                </p>
-              )}
-              {sessionState.pairingImport.error && (
-                <div className="pairing-receive-import-issue">
-                  <p role="alert">{sessionState.pairingImport.error}</p>
-                  <button
-                    type="button"
-                    className="pairing-receive-secondary text-button"
-                    disabled={
-                      !identityReady || pair.pending || isScanningPairing
-                    }
-                    onClick={() => void session.retryPairingImport()}
-                  >
-                    Retry import
-                  </button>
-                </div>
-              )}
-              {pair.pending ? (
-                <p role="status">Submitting pairing text…</p>
-              ) : sessionState.pairingImport.pending ? (
-                <p role="status">Reading pairing input…</p>
-              ) : pair.result ? (
-                <p
-                  role="status"
-                  className={
-                    pair.result.ok ? undefined : "pairing-receive-error"
-                  }
-                >
-                  {pairingSubmissionMessage(pair.result)}
-                </p>
-              ) : null}
+            {recoveringCameraPermission ? (
               <div className="pairing-receive-actions">
                 <button
-                  type="submit"
+                  type="button"
                   className="primary-button"
-                  disabled={
-                    !identityReady ||
-                    !pair.raw.trim() ||
-                    pair.pending ||
-                    isScanningPairing ||
-                    sessionState.pairingImport.pending
-                  }
+                  data-session-focus="pairing-camera-text"
+                  onClick={() => session.back("pairing-text")}
                 >
-                  Send pairing request
+                  Use pairing text
                 </button>
-                {pair.result?.ok === false &&
-                  pair.result.error === "outcome_unconfirmed" && (
-                    <button
-                      type="button"
-                      className="pairing-receive-secondary text-button"
-                      onClick={() => {
-                        session.back();
-                        if (sessionState.destination !== "devices")
-                          session.update({
-                            destination: "devices",
-                            showNav: false,
-                            focusKey: "pairing-start",
-                          });
-                      }}
-                    >
-                      Check Devices
-                    </button>
-                  )}
-                {pair.raw && (
-                  <button
-                    type="button"
-                    className="pairing-receive-secondary text-button"
-                    disabled={
-                      pair.pending ||
-                      isScanningPairing ||
-                      sessionState.pairingImport.pending
-                    }
-                    onClick={(event) => {
-                      event.currentTarget.form
-                        ?.querySelector("textarea")
-                        ?.focus();
-                      session.discardPairingInput();
-                      pairingScan.clearError();
-                    }}
-                  >
-                    Discard text
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="pairing-receive-secondary text-button"
+                  disabled={!canScan}
+                  onClick={() => {
+                    session.back();
+                    void scanPairingCode();
+                  }}
+                >
+                  Try scanner again
+                </button>
               </div>
-            </form>
+            ) : (
+              <>
+                {(canScan || pairingImport) && (
+                  <>
+                    <fieldset
+                      className="pairing-receive-actions"
+                      disabled={
+                        !identityReady ||
+                        isScanningPairing ||
+                        pair.pending ||
+                        sessionState.pairingImport.pending
+                      }
+                    >
+                      {canScan && (
+                        <button
+                          type="button"
+                          className="primary-button"
+                          data-session-focus="pairing-scan"
+                          onClick={scanPairingCode}
+                        >
+                          {isScanningPairing ? "Scanning…" : "Scan QR code"}
+                        </button>
+                      )}
+                      {pairingImport}
+                    </fieldset>
+                    <p className="pairing-receive-divider">
+                      Or use pairing text
+                    </p>
+                  </>
+                )}
+                <form
+                  className="pairing-receive-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitPairText();
+                  }}
+                >
+                  <label>
+                    Pairing text
+                    <textarea
+                      aria-label="Pairing text"
+                      data-session-focus="pairing-text"
+                      placeholder="Paste the pairing text from the other device"
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={pair.raw}
+                      onChange={(event) =>
+                        pairingTask.change(event.target.value)
+                      }
+                    />
+                  </label>
+                  {scanError && (
+                    <p role="alert">{pairingScanErrorMessage(scanError)}</p>
+                  )}
+                  {sessionState.pairingImport.error && (
+                    <div className="pairing-receive-import-issue">
+                      <p role="alert">{sessionState.pairingImport.error}</p>
+                      <button
+                        type="button"
+                        className="pairing-receive-secondary text-button"
+                        disabled={
+                          !identityReady || pair.pending || isScanningPairing
+                        }
+                        onClick={() => void session.retryPairingImport()}
+                      >
+                        Retry import
+                      </button>
+                    </div>
+                  )}
+                  {pair.pending ? (
+                    <p role="status">Submitting pairing text…</p>
+                  ) : sessionState.pairingImport.pending ? (
+                    <p role="status">Reading pairing input…</p>
+                  ) : pair.result ? (
+                    <p
+                      role="status"
+                      className={
+                        pair.result.ok ? undefined : "pairing-receive-error"
+                      }
+                    >
+                      {pairingSubmissionMessage(pair.result)}
+                    </p>
+                  ) : null}
+                  <div className="pairing-receive-actions">
+                    <button
+                      type="submit"
+                      className="primary-button"
+                      disabled={
+                        !identityReady ||
+                        !pair.raw.trim() ||
+                        pair.pending ||
+                        isScanningPairing ||
+                        sessionState.pairingImport.pending
+                      }
+                    >
+                      Send pairing request
+                    </button>
+                    {pair.result?.ok === false &&
+                      pair.result.error === "outcome_unconfirmed" && (
+                        <button
+                          type="button"
+                          className="pairing-receive-secondary text-button"
+                          onClick={() => {
+                            session.back();
+                            if (sessionState.destination !== "devices")
+                              session.update({
+                                destination: "devices",
+                                showNav: false,
+                                focusKey: "pairing-start",
+                              });
+                          }}
+                        >
+                          Check Devices
+                        </button>
+                      )}
+                    {pair.raw && (
+                      <button
+                        type="button"
+                        className="pairing-receive-secondary text-button"
+                        disabled={
+                          pair.pending ||
+                          isScanningPairing ||
+                          sessionState.pairingImport.pending
+                        }
+                        onClick={(event) => {
+                          event.currentTarget.form
+                            ?.querySelector("textarea")
+                            ?.focus();
+                          session.discardPairingInput();
+                          pairingScan.clearError();
+                        }}
+                      >
+                        Discard text
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </>
+            )}
             {pairingTaskDiagnostics}
           </PairingTaskDialog>,
           document.body

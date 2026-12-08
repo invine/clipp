@@ -235,10 +235,10 @@ test("permission recovery waits for a new user scan and scanned text uses Pairin
 }) => {
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
-  await page
-    .getByRole("dialog", { name: "Pair another device" })
-    .getByRole("button", { name: "Scan QR code" })
-    .click();
+  const pair = page.getByRole("dialog", { name: "Pair another device" });
+  const text = pair.getByRole("textbox", { name: "Pairing text" });
+  await text.fill("draft before camera permission");
+  await pair.getByRole("button", { name: "Scan QR code" }).click();
   const controls = page.getByTestId("pairing-code-controls");
   await controls.locator("summary").click();
   await expect(
@@ -247,19 +247,36 @@ test("permission recovery waits for a new user scan and scanned text uses Pairin
   await controls
     .getByRole("button", { name: "Resolve scan: permission denied" })
     .click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Camera permission could not be confirmed"
-  );
+  const recovery = page.getByRole("dialog", { name: "Camera access needed" });
+  await expect(recovery).toBeVisible();
+  await expect(
+    recovery.getByText("Camera permission could not be confirmed", {
+      exact: false,
+    })
+  ).toBeVisible();
+  await expect(
+    recovery.getByRole("button", { name: "Use pairing text" })
+  ).toBeFocused();
+  await recovery.getByRole("button", { name: "Use pairing text" }).click();
+  await expect(text).toHaveValue("draft before camera permission");
+  await expect(text).toBeFocused();
+  await pair.getByRole("button", { name: "Scan QR code" }).click();
+  await controls
+    .getByRole("button", { name: "Resolve scan: permission denied" })
+    .click();
+  await expect(recovery).toBeVisible();
 
   await controls
     .getByRole("button", { name: "Return from permission settings: granted" })
     .click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Camera permission is now allowed"
-  );
-  await expect(controls.getByTestId("scan-effects")).toContainText("1");
+  await expect(
+    recovery
+      .getByRole("status")
+      .filter({ hasText: "Camera permission is now allowed" })
+  ).toBeVisible();
+  await expect(controls.getByTestId("scan-effects")).toHaveText("2");
 
-  await page.getByRole("button", { name: "Scan QR code" }).click();
+  await recovery.getByRole("button", { name: "Try scanner again" }).click();
   await controls.getByRole("button", { name: "Resolve scan: target" }).click();
   await expect(page.getByText("Submitting pairing text…")).toBeVisible();
   await expect(page.getByTestId("pairing-effects")).toContainText(
@@ -498,4 +515,36 @@ test("import recovery leaves the direct Pair draft editable and decoded QR uses 
       hasText: "Request submitted. Waiting for approval.",
     })
   ).toBeVisible();
+});
+
+test("a known missing camera leaves a text-only form and connecting one preserves the draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 731 });
+  await page.goto("/pairing-code.html?camera=absent");
+  await page.getByRole("button", { name: "Pair this device" }).click();
+  const pair = page.getByRole("dialog", { name: "Pair another device" });
+  const scan = pair.getByRole("button", { name: "Scan QR code" });
+  const text = pair.getByRole("textbox", { name: "Pairing text" });
+  await expect(scan).toHaveCount(0);
+  await expect(pair.getByText("Or use pairing text")).toHaveCount(0);
+  await text.fill("unfinished manual target");
+  const controls = pair.getByTestId("pairing-code-controls");
+  await controls.locator("summary").click();
+  await controls
+    .getByRole("button", { name: "Connect camera", exact: true })
+    .click();
+  await expect(scan).toBeVisible();
+  await expect(controls.getByTestId("scan-effects")).toHaveText("0");
+  await expect(text).toHaveValue("unfinished manual target");
+
+  await scan.click();
+  await controls
+    .getByRole("button", { name: "Disconnect camera", exact: true })
+    .click();
+  await expect(scan).toHaveCount(0);
+  await expect(controls.getByTestId("scan-aborted")).toHaveText("true");
+  await controls.getByRole("button", { name: "Resolve scan: target" }).click();
+  await expect(controls.getByTestId("pairing-effects")).toHaveText("[]");
+  await expect(text).toHaveValue("unfinished manual target");
 });
