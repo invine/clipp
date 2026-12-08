@@ -41,21 +41,70 @@ export async function checkCompactHistory({ page, nav, report, out }) {
       exact: true,
     });
     await details.waitFor();
-    assert.ok(await details.getAttribute("aria-modal"));
+    assert.equal(await details.getAttribute("aria-modal"), "true");
+    const close = details.getByRole("button", {
+      name: "Close details",
+      exact: true,
+    });
     assert.equal(
-      await details
-        .getByRole("button", {
-          name: "Share current clipboard now",
-          exact: true,
-        })
-        .count(),
-      1,
-      "supported Share Now is presented in details"
+      await close.evaluate((element) => document.activeElement === element),
+      true
     );
+    const copy = details.getByRole("button", {
+      name: "Copy Clip",
+      exact: true,
+    });
+    const pin = details.getByRole("button", { name: "Pin Clip", exact: true });
+    assert.equal(await copy.count(), 1);
+    assert.equal(await pin.count(), 1);
+    assert.equal(
+      await details.locator(".clip-details-actions button").count(),
+      2
+    );
+    const actionBounds = await details
+      .locator(".clip-details-actions")
+      .boundingBox();
+    assert.ok(
+      actionBounds && actionBounds.y + actionBounds.height <= 700,
+      "long content leaves the primary actions reachable"
+    );
+    const share = details.getByRole("button", {
+      name: "Share current clipboard now",
+      exact: true,
+    });
+    const disclosure = details.getByText("More Clip actions and information", {
+      exact: true,
+    });
+    assert.equal(await share.count(), 0);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(
+      await disclosure.evaluate(
+        (element) => document.activeElement === element
+      ),
+      true
+    );
+    await page.keyboard.press("Tab");
+    assert.equal(
+      await close.evaluate((element) => document.activeElement === element),
+      true
+    );
+    await disclosure.press("Enter");
+    await share.waitFor();
     assert.match(
       await details.locator(".clip-details-share .control-hint").textContent(),
-      /This Clip is not sent by this action\./,
+      /Sends your current system clipboard only; it does not send this Clip\./,
       "the current clipboard scope is explicit"
+    );
+    await page.setViewportSize({ width: 320, height: 420 });
+    await details
+      .getByRole("button", { name: "Delete Clip", exact: true })
+      .focus();
+    assert.equal(
+      await details.evaluate(
+        (element) => element.scrollWidth > element.clientWidth
+      ),
+      false,
+      "the open disclosure wraps within the short dialog"
     );
     assert.equal(
       await details
@@ -63,18 +112,6 @@ export async function checkCompactHistory({ page, nav, report, out }) {
         .evaluate((element) => element.scrollWidth > element.clientWidth),
       false,
       "long content wraps within the dialog"
-    );
-    assert.equal(
-      await details.locator(".clip-details-actions button").count(),
-      4,
-      "details actions are independent from the row actions"
-    );
-    const actionBounds = await details
-      .locator(".clip-details-actions")
-      .boundingBox();
-    assert.ok(
-      actionBounds && actionBounds.y + actionBounds.height <= 700,
-      "long content leaves the action row reachable in the narrow dialog"
     );
     await page.screenshot({ path: `${out}/clip-details-dialog-narrow.png` });
     await page.keyboard.press("Escape");

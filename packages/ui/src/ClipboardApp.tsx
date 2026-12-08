@@ -3232,13 +3232,14 @@ export function ClipboardApp({
           <TaskDialog
             title="Clip details"
             className="clip-details-dialog"
+            brandedHeader
             fullOnNarrow={false}
             headerDismiss
             showCancel={false}
             focusVersion={sessionState.navigationVersion}
             pending={false}
             originKey={activeTask?.origin}
-            returnLabel="Back to History"
+            returnLabel="Close details"
             onDismiss={() => session.back()}
             cancelLabel="Close details"
             onCancel={() => session.back()}

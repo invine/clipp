@@ -1,5 +1,18 @@
 import { findSessionFocus, restoreSessionFocus } from "./sessionFocus";
 
+function isInsideCollapsedDetails(element: HTMLElement) {
+  // Collapsed disclosure children can still report nonempty layout rectangles.
+  for (
+    let details = element.closest("details:not([open])");
+    details;
+    details = details.parentElement?.closest("details:not([open])") ?? null
+  ) {
+    if (!details.querySelector(":scope > summary")?.contains(element))
+      return true;
+  }
+  return false;
+}
+
 /** One focus owner for both React tasks and host-created task surfaces. */
 export function bindTaskDialogFocus(
   dialog: HTMLElement,
@@ -67,6 +80,7 @@ export function bindTaskDialogFocus(
       (element) =>
         element.tabIndex >= 0 &&
         element.getClientRects().length > 0 &&
+        !isInsideCollapsedDetails(element) &&
         !element.closest("[inert], [hidden]")
     );
     if (!controls.length) {

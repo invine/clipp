@@ -21,8 +21,11 @@ const targetListeners = new Set<() => void>();
 let requestedEffects: string[] = [];
 let requestedTargets: string[] = [];
 const session = createUiSession();
+const query = new URLSearchParams(window.location.search);
+const referencePreview = query.has("reference");
+const longDetails = query.has("long-details");
 session.update(
-  window.location.search.includes("history")
+  query.has("history")
     ? { destination: "history" }
     : { destination: "settings", settingsCategory: "advanced" }
 );
@@ -47,8 +50,12 @@ function request(kind: string): Promise<unknown> {
 const clip: Clip = {
   id: "clip-one",
   type: "text",
-  content: "History mutation target",
-  originPeerId: "scenario-device",
+  content: longDetails
+    ? `First Clip line\n${"long-unbroken-value".repeat(120)}\nLast Clip line`
+    : query.has("multiline")
+      ? "First Clip line\nSecond Clip line"
+      : "History mutation target",
+  originPeerId: longDetails ? `peer-${"x".repeat(120)}` : "scenario-device",
   capturedAt: 1,
   shareExpiresAt: 2,
 };
@@ -80,13 +87,19 @@ const mondayAt = (hours: number, minutes: number) => {
 const referenceClips: Clip[] = [
   [1, "text", "77082497161", "scenario-device", atLocalTime(11, 22)],
   [2, "text", "77082497161", "scenario-device", atLocalTime(11, 14)],
-  [3, "url", "https://clipp.app/notes/device-sync", "pixel-nine", atLocalTime(11, 7)],
+  [3, "url", "https://clipp.app/notes/device-sync", "scenario-device", atLocalTime(11, 7)],
   [4, "text", "7082497161", "scenario-device", atLocalTime(11, 5)],
   [5, "text", "576097", "scenario-device", atLocalTime(10, 58)],
   [6, "text", "0xdaa2b3b9fb5932bea5ece173c1aced92269f3c48", "scenario-device", atLocalTime(10, 57)],
   [7, "text", "Pick up the documents before the meeting.", "pixel-nine", atLocalDayTime(1, 18, 32)],
   [8, "url", "https://developer.mozilla.org/en-US/docs/Web", "scenario-device", atLocalDayTime(1, 15, 10)],
-  [9, "text", "Meeting notes: review the mobile layout, test the connection states, and share the updated design with the team before Friday.", "scenario-device", atLocalDayTime(1, 13, 45)],
+  [
+    9,
+    "text",
+    "Meeting notes\nReview the mobile layout and test the connection states before Friday.",
+    "scenario-device",
+    atLocalDayTime(1, 13, 45),
+  ],
   [10, "text", "23 Orchard Street, Dubai", "pixel-nine", atLocalDayTime(1, 11, 28)],
   [11, "url", "https://example.com/articles/designing-for-small-screens", "pixel-nine", mondayAt(16, 12)],
   [12, "text", "Remember to bring the charger.", "scenario-device", mondayAt(9, 6)],
@@ -174,6 +187,21 @@ function ScenarioControls() {
       <button type="button" onClick={() => resolveNext("delete")}>
         Resolve Delete: success
       </button>
+      <button type="button" onClick={() => resolveNext("send")}>
+        Resolve Share Now: success
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          dynamicProps = {
+            ...dynamicProps,
+            clips: dynamicProps.clips.filter((item) => item.id !== clip.id),
+          };
+          historyStore.publish(dynamicProps);
+        }}
+      >
+        Remove Clip from History adapter
+      </button>
       <output data-testid="history-effects">{JSON.stringify(effects)}</output>
       <output data-testid="history-targets">{targets}</output>
     </aside>
@@ -181,8 +209,7 @@ function ScenarioControls() {
 }
 
 let dynamicProps: ClipboardAppProps;
-const previewConnection = new URLSearchParams(window.location.search).get("connection");
-const referencePreview = new URLSearchParams(window.location.search).has("reference");
+const previewConnection = query.get("connection");
 const connectedPreview = previewConnection === "direct" || previewConnection === "relay";
 const previewPeerId = referencePreview ? "pixel-nine" : "remote-device";
 const props: ClipboardAppProps = {
@@ -202,7 +229,7 @@ const props: ClipboardAppProps = {
     : {}),
   identity: { deviceId: "scenario-device", deviceName: referencePreview || connectedPreview ? "Desktop" : "Scenario Device" },
   pinnedIds: referencePreview
-    ? ["reference-clip-3", "reference-clip-7", "reference-clip-12"]
+    ? ["reference-clip-3", "reference-clip-9", "reference-clip-12"]
     : connectedPreview
       ? ["clip-one"]
       : [],
@@ -227,7 +254,14 @@ const props: ClipboardAppProps = {
     noteTarget(`copy:${id}`);
     return (await request("copy")) as "complete";
   },
-  onShareNow: unavailable,
+  ...(referencePreview
+    ? {}
+    : {
+        onShareNow: async () => {
+          noteTarget("send:current");
+          await request("send");
+        },
+      }),
   onSetPinned: async (id, pinned) => {
     noteTarget(`pin:${id}`);
     await request("pin");
@@ -261,10 +295,10 @@ createRoot(document.getElementById("root")!).render(
     adapter={adapter}
     session={session}
     pairingDiagnostics={
-      window.location.search.includes("history") ? (
+      query.has("history") && !referencePreview ? (
         <ScenarioControls />
       ) : undefined
     }
-    historyDiagnostics={<ScenarioControls />}
+    historyDiagnostics={referencePreview ? undefined : <ScenarioControls />}
   />
 );
