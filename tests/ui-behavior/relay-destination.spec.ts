@@ -1077,3 +1077,44 @@ for (const outcome of ["applied", "partial", "refresh"]) {
     await expect(name).toHaveValue("");
   });
 }
+
+test("notification Back restores an Add draft consolidated into the saved relay's editor", async ({
+  page,
+}) => {
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  const add = page.getByRole("button", { name: "Add relay", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  const name = dialog.getByLabel("Name (optional)");
+  const url = dialog.getByLabel("HTTPS discovery URL");
+  const clickAdapter = (name: string) =>
+    page
+      .getByRole("button", { name, exact: true })
+      .evaluate((button: HTMLButtonElement) => button.click());
+
+  await add.click();
+  await name.fill("Office relay");
+  await url.fill("https://office.example/v1/relay");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await url.fill("https://updated.example/v1/relay");
+  await clickAdapter("Persist relay mutation and hold the response");
+  await dialog.getByRole("button", { name: "Close relay editor" }).click();
+  await page.getByRole("button", { name: "Office relay actions" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Relay configuration" });
+  await editor.getByLabel("Name", { exact: true }).fill("Newer inventory name");
+  await editor.getByRole("button", { name: "Close relay editor" }).click();
+
+  await add.click();
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+  await clickAdapter("Open Requests notification");
+  await clickAdapter("Deliver held relay mutation response");
+  await page.getByRole("button", { name: "Back to previous task" }).click();
+  await expect(name).toHaveValue("Newer inventory name");
+  await expect(url).toHaveValue("https://updated.example/v1/relay");
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
+
+  await dialog.getByRole("button", { name: "Close relay editor" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(add).toBeFocused();
+  await expect(page.locator(".managed-relay-item")).toHaveCount(1);
+});

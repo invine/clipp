@@ -51,6 +51,7 @@ export function createRelayEditSession() {
     fromAdd: boolean;
     newKey?: string;
     recoveryFields?: FieldVersions;
+    consolidatedInto?: Draft;
   };
   const drafts = new Map<string, Draft>();
   let state: RelayDraft | null = null;
@@ -92,6 +93,7 @@ export function createRelayEditSession() {
     const newer = drafts.get(key);
     drafts.delete(previous);
     if (newer) {
+      draft.consolidatedInto = newer;
       const raw = { ...newer.state.raw };
       const dirty = [...newer.state.dirty];
       // Keep a newer editor's connection details together. A type change,
@@ -133,7 +135,8 @@ export function createRelayEditSession() {
     if (selected) state = draft.state;
     return true;
   }
-  function resumeDraft(draft: Draft): string | null {
+  function resumeDraft(retained: Draft): string | null {
+    const draft = retained.consolidatedInto ?? retained;
     if (drafts.get(draft.state.key) !== draft) return null;
     draft.state = { ...draft.state, active: true };
     publish(draft.state);
@@ -176,7 +179,7 @@ export function createRelayEditSession() {
           draft.state.recoveryRequired
       ),
     getSnapshot: () => state,
-    /** Retain the existing edit, never whichever later edit reuses its old key. */
+    /** Follow key adoption or consolidation without resuming a replacement draft. */
     retain(key: string): RelayEditHandle | null {
       const draft = drafts.get(key);
       return draft ? { resume: () => resumeDraft(draft) } : null;
