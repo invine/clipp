@@ -496,16 +496,17 @@ test("import recovery leaves the direct Pair draft editable and decoded QR uses 
   if (!code.image)
     throw new Error("The signed target fixture must fit a QR image");
   await pickImage(Buffer.from(code.image.split(",")[1], "base64"));
-  await expect(text).toHaveValue(/^clipp:pair:/i);
-  expect(decodePairingTarget(await text.inputValue())).toEqual(
-    decodePairingTarget(code.text)
-  );
+  await expect(text).toHaveValue("retained manual text");
   await expect(
     dialog.getByRole("button", { name: "Send pairing request" })
   ).toBeDisabled();
   await controls.locator("summary").click();
-  await expect(controls.getByTestId("pairing-effects")).toHaveText(
-    JSON.stringify([await text.inputValue()])
+  const sent = controls.getByTestId("pairing-effects");
+  await expect(sent).not.toHaveText("[]");
+  const submissions: string[] = JSON.parse(await sent.innerText());
+  expect(submissions).toHaveLength(1);
+  expect(decodePairingTarget(submissions[0])).toEqual(
+    decodePairingTarget(code.text)
   );
   await controls
     .getByRole("button", { name: "Resolve Pairing: tracked" })
@@ -577,4 +578,108 @@ test("a failed QR submission leaves the manual Pairing draft editable", async ({
   await expect(controls.getByTestId("pairing-effects")).toHaveText(
     '["scanned-target","draft from the other device"]'
   );
+});
+
+test("Chrome keeps imports after camera loss and offers permission recovery beside its draft", async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices;
+    let cameraAvailable = true;
+    media.enumerateDevices = async () =>
+      cameraAvailable
+        ? [
+            {
+              kind: "videoinput",
+              label: "",
+              deviceId: "",
+              groupId: "",
+              toJSON: () => ({}),
+            },
+          ]
+        : [];
+    media.getUserMedia = async () => {
+      document.documentElement.dataset.fixtureCameraRequest = "true";
+      throw new Error("Opening Pair must not request media");
+    };
+    window.addEventListener("fixture-camera-removed", () => {
+      cameraAvailable = false;
+      media.dispatchEvent(new Event("devicechange"));
+    });
+  });
+  const screenshotStyle =
+    '.ui-scenario-controls, [data-testid="pairing-code-controls"], [data-testid="late-scan-controls"] { display: none !important; }';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/pairing-code.html?camera=chrome&imports");
+  await page.getByRole("button", { name: "Pair this device" }).click();
+
+  const pair = page.getByRole("dialog", { name: "Pair another device" });
+  const methods = pair.locator("fieldset button");
+  await expect(methods).toHaveText([
+    "Scan QR code",
+    "Import QR image",
+    "Read clipboard",
+  ]);
+  await expect(page.locator("html")).not.toHaveAttribute(
+    "data-fixture-camera-request",
+    "true"
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("chrome-management-layout.png"),
+    style: screenshotStyle,
+  });
+  await page.setViewportSize({ width: 440, height: 560 });
+  await page.screenshot({
+    path: testInfo.outputPath("compact-chrome-camera.png"),
+    style: screenshotStyle,
+  });
+  const draft = pair.getByRole("textbox", { name: "Pairing text" });
+  await draft.fill("Chrome manual draft");
+  await pair.getByRole("button", { name: "Scan QR code" }).click();
+  const controls = pair.getByTestId("pairing-code-controls");
+  await controls.locator("summary").click();
+  await controls
+    .getByRole("button", { name: "Resolve scan: permission denied" })
+    .click();
+  const permission = page.getByRole("dialog", { name: "Camera access needed" });
+  await expect(permission.getByRole("alert")).toContainText(
+    "Chrome’s site settings"
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("chrome-permission-recovery.png"),
+    style: screenshotStyle,
+  });
+  await permission.getByRole("button", { name: "Use pairing text" }).click();
+  await expect(draft).toHaveValue("Chrome manual draft");
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture-camera-removed"))
+  );
+  await expect(methods).toHaveText(["Import QR image", "Read clipboard"]);
+  await expect(draft).toHaveValue("Chrome manual draft");
+  await page.screenshot({
+    path: testInfo.outputPath("compact-chrome-no-camera.png"),
+    style: screenshotStyle,
+  });
+});
+
+test("the receiving camera task starts once and cancellation restores the transferred draft", async ({
+  page,
+}) => {
+  await page.goto("/pairing-code.html?camera-handoff&imports");
+  const pair = page.getByRole("dialog", { name: "Pair another device" });
+  const controls = pair.getByTestId("pairing-code-controls");
+  await controls.locator("summary").click();
+  await expect(controls.getByTestId("scan-effects")).toHaveText("1");
+  await controls
+    .getByRole("button", { name: "Resolve scan: cancelled" })
+    .click();
+  await expect(
+    pair.getByRole("button", { name: "Scan QR code" })
+  ).toBeEnabled();
+  await expect(pair.getByRole("textbox", { name: "Pairing text" })).toHaveValue(
+    "camera handoff draft"
+  );
+  await expect(controls.getByTestId("scan-effects")).toHaveText("1");
+  await expect(controls.getByTestId("pairing-effects")).toHaveText("[]");
 });

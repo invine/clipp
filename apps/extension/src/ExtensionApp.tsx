@@ -1,4 +1,10 @@
-import React, { useMemo, useState, useSyncExternalStore } from "react";
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
 import { useKeyboardNavigation } from "../../../packages/ui/src/useKeyboardNavigation";
@@ -8,8 +14,15 @@ import {
   ManagementNavigationView,
 } from "./ManagementNavigation";
 import { createExtensionBrowserUiAdapter } from "./uiRuntimeAdapter";
+import type { PairingCameraIntent } from "./pairingCameraHandoff";
 
-export function ExtensionApp({ surface }: { surface: "popup" | "page" }) {
+export function ExtensionApp({
+  surface,
+  pairingCameraIntent,
+}: {
+  surface: "popup" | "page";
+  pairingCameraIntent?: PairingCameraIntent;
+}) {
   const keyboardNavigation = useKeyboardNavigation();
   const [session] = useState(createUiSession);
   const adapter = useMemo(
@@ -21,6 +34,47 @@ export function ExtensionApp({ surface }: { surface: "popup" | "page" }) {
     adapter.getSnapshot,
     adapter.getSnapshot
   );
+  const initialNavigation = useRef(session.getSnapshot().navigationVersion);
+  const intentHandled = useRef(false);
+  useEffect(() => {
+    if (
+      !pairingCameraIntent ||
+      intentHandled.current ||
+      !state.identity ||
+      state.initializationError ||
+      state.identityRotationRecovery ||
+      state.runtimeError
+    )
+      return;
+    const identityId = state.identity.deviceId;
+    const resume = () => {
+      if (intentHandled.current || document.visibilityState !== "visible")
+        return;
+      intentHandled.current = true;
+      if (
+        identityId !== pairingCameraIntent.identityId ||
+        session.getSnapshot().navigationVersion !== initialNavigation.current
+      )
+        return;
+      session.update({ destination: "devices" });
+      session.pairing.change(pairingCameraIntent.draft);
+      session.open({
+        kind: "pairing",
+        origin: "pairing-start",
+        cameraRequestId: crypto.randomUUID(),
+      });
+    };
+    resume();
+    document.addEventListener("visibilitychange", resume);
+    return () => document.removeEventListener("visibilitychange", resume);
+  }, [
+    pairingCameraIntent,
+    session,
+    state.identity,
+    state.initializationError,
+    state.identityRotationRecovery,
+    state.runtimeError,
+  ]);
   return (
     <div
       style={{ width: "100%", height: "100%" }}

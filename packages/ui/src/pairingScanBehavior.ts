@@ -27,6 +27,7 @@ export function usePairingScanBehavior(options: {
   permission?: PairingCameraPermission;
   recoveringPermission: boolean;
   availability?: PairingCameraAvailabilitySource;
+  requestedCapture?: string;
 }) {
   const {
     session,
@@ -50,6 +51,7 @@ export function usePairingScanBehavior(options: {
     cameraAvailability !== "absent" &&
     cameraAvailability !== "unsupported";
   const active = useRef<Capture | null>(null);
+  const startedRequest = useRef<string>(undefined);
   const identityRef = useRef(identityId);
   const ownerRef = useRef(runtimeOwner);
   identityRef.current = identityId;
@@ -198,6 +200,14 @@ export function usePairingScanBehavior(options: {
       }
     }
   }
+
+  useEffect(() => {
+    const request = options.requestedCapture;
+    if (!request || request === startedRequest.current || !ready || !canScan)
+      return;
+    startedRequest.current = request;
+    void start();
+  });
 
   return {
     canScan,

@@ -554,6 +554,7 @@ export function ClipboardApp({
     permission: scanCameraPermission,
     recoveringPermission: recoveringCameraPermission,
     availability: scanCameraAvailability,
+    requestedCapture: activeTask?.cameraRequestId,
   });
   const {
     canScan,

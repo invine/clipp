@@ -13,6 +13,7 @@ import {
 import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
 import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
+import { createExtensionPairingCamera } from "../../../apps/extension/src/pairingCamera";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
 import type { ClipboardAppProps } from "../../../packages/ui/src/ClipboardApp";
@@ -40,8 +41,21 @@ const publicPairingTarget = encodePairingTarget({
 });
 const incomingPeer = "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex";
 
+const scenario = new URLSearchParams(location.search);
+const chromeCamera =
+  scenario.get("camera") === "chrome"
+    ? createExtensionPairingCamera("page")
+    : undefined;
 const session = createUiSession();
 session.update({ destination: "devices" });
+if (scenario.has("camera-handoff")) {
+  session.pairing.change("camera handoff draft");
+  session.open({
+    kind: "pairing",
+    origin: "pairing-start",
+    cameraRequestId: "transferred-capture",
+  });
+}
 let identityGeneration = 0;
 let permission: CameraPermissionState = "unknown";
 const permissionListeners = new Set<() => void>();
@@ -125,14 +139,14 @@ const props: ClipboardAppProps = {
       scanResults.push({ resolve });
     });
   },
-  scanCameraAvailability: {
+  scanCameraAvailability: chromeCamera?.availability ?? {
     read: async () => camera,
     subscribeChange(listener) {
       cameraListeners.add(listener);
       return () => cameraListeners.delete(listener);
     },
   },
-  scanCameraPermission: {
+  scanCameraPermission: chromeCamera?.permission ?? {
     settingsHint:
       "Check Camera in Android Settings → Apps → Clipp → Permissions, or paste pairing text.",
     read: async () => permission,
@@ -395,13 +409,10 @@ function PairingCodeScenario() {
       adapter={runtimeAdapter}
       session={session}
       pairingImport={
-        new URLSearchParams(location.search).has("imports") ? (
+        scenario.has("imports") ? (
           <QRScanner
             session={session}
-            onScan={async (text) => {
-              session.pairing.change(text);
-              await session.pairing.submit(submitPairing);
-            }}
+            onScan={(text) => session.pairing.submit(submitPairing, text)}
           />
         ) : undefined
       }

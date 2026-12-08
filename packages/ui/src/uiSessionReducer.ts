@@ -15,6 +15,7 @@ export type SessionTask = {
   entity?: string;
   origin: string;
   initialFocusKey?: string;
+  cameraRequestId?: string;
 };
 
 export type RelayTaskResume = { resume(): string | null };
