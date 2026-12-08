@@ -883,11 +883,7 @@ try {
     });
   }
   if (process.argv.includes("--relay-task")) {
-    await nav.getByRole("button", { name: "Settings", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "Settings categories" })
-      .getByRole("button", { name: "Connections", exact: true })
-      .click();
+    await chooseDestination("Relays");
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     const relay = page.getByRole("dialog", {
       name: "Add relay",
