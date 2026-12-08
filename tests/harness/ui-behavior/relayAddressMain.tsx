@@ -53,6 +53,7 @@ const mutationOutcomes = [
   ["applied", "Complete relay mutation"],
   ["partial", "Persist partial relay mutation"],
   ["partial-held", "Persist relay mutation and hold the response"],
+  ["applied-held", "Persist successful relay mutation and hold the response"],
   ["unconfirmed-saved", "Persist unconfirmed relay mutation"],
   ["unconfirmed-absent", "Fail to confirm unwritten relay mutation"],
 ] as const;
@@ -99,17 +100,17 @@ function Scenario() {
             return;
           }
           setSaved(configurations);
+          const applied = outcome === "applied" || outcome === "applied-held";
           const finish = () =>
             resolve({
-              status: outcome === "applied" ? "applied" : "partial",
+              status: applied ? "applied" : "partial",
               configurations,
-              ...(outcome !== "applied"
-                ? { error: "Relay setup timed out." }
-                : {}),
+              ...(!applied ? { error: "Relay setup timed out." } : {}),
               configurationApplied: true,
               credentialsRemoved: [],
             });
-          if (outcome === "partial-held") setHeldMutation(() => finish);
+          if (outcome === "partial-held" || outcome === "applied-held")
+            setHeldMutation(() => finish);
           else finish();
         } catch (error) {
           resolve({
@@ -194,6 +195,12 @@ function Scenario() {
             </button>
             <button disabled={!heldMutation} onClick={() => heldMutation?.()}>
               Deliver held relay mutation response
+            </button>
+            <button
+              disabled={!settleRefresh}
+              onClick={() => setSaved(persisted.current)}
+            >
+              Publish refreshed relay inventory
             </button>
             <button
               onClick={() => settleRefresh?.(false)}

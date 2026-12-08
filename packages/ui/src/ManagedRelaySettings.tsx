@@ -138,7 +138,7 @@ export function ManagedRelaySettings({
   };
   const save = async () => {
     const key = draft?.key;
-    await session.relay.save(onMutate);
+    await session.relay.save(onMutate, adding ? "add" : undefined);
     if (!session.relay.getSnapshot()) session.complete("relay", key);
   };
   const remove = async (key: string) => {

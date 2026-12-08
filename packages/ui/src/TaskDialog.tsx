@@ -39,7 +39,7 @@ export function TaskDialog({
   brandedHeader = false,
   showCancel = true,
   initialFocusKey,
-  returnLabel = headerDismiss ? "Close details" : "Close",
+  returnLabel = "Close",
   focusVersion,
 }: TaskDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);

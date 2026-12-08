@@ -674,6 +674,7 @@ test("authenticated discovery rejects the invalid endpoint, then saves once on c
     element.click()
   );
   const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Could not save this relay.");
   await expect(alert).toContainText("exact HTTPS /v1/relay endpoint");
   await expect(url).toHaveValue(badEndpoint);
   expect((await alert.boundingBox())?.y).toBeLessThan(
@@ -996,3 +997,83 @@ test("a rejected explicit address stays in its raw multiline draft for correctio
     dialog.getByRole("button", { name: "Discard draft" })
   ).toBeInViewport();
 });
+
+for (const outcome of ["applied", "partial", "refresh"]) {
+  test(`a late ${outcome} Add response preserves a newer edit on the same relay`, async ({
+    page,
+  }) => {
+    await page.goto("/relay-address.html?managed&empty&controlled");
+    const add = page.getByRole("button", { name: "Add relay", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Add relay" });
+    const name = dialog.getByLabel("Name (optional)");
+    const url = dialog.getByLabel("HTTPS discovery URL");
+    const mutations = page.getByTestId("relay-mutations");
+    const rows = page.locator(".managed-relay-item");
+    const clickAdapter = (name: string) =>
+      page
+        .getByRole("button", { name, exact: true })
+        .evaluate((button: HTMLButtonElement) => button.click());
+
+    await add.click();
+    await name.fill("Office relay");
+    await url.fill("https://office.example/v1/relay");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await name.fill("Later Add name");
+    await url.fill("https://updated.example/v1/relay");
+    if (outcome === "refresh") {
+      await clickAdapter("Persist unconfirmed relay mutation");
+      await dialog
+        .getByRole("button", { name: "Refresh relay configuration" })
+        .click();
+      await clickAdapter("Publish refreshed relay inventory");
+    } else {
+      await clickAdapter(
+        outcome === "applied"
+          ? "Persist successful relay mutation and hold the response"
+          : "Persist relay mutation and hold the response"
+      );
+    }
+    await dialog.getByRole("button", { name: "Close relay editor" }).click();
+    await page.getByRole("button", { name: "Office relay actions" }).click();
+    await rows.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Relay configuration" });
+    const newerName = editor.getByLabel("Name", { exact: true });
+    await newerName.fill("Newer inventory name");
+    await clickAdapter(
+      outcome === "refresh"
+        ? "Complete relay refresh"
+        : "Deliver held relay mutation response"
+    );
+
+    await expect(newerName).toHaveValue("Newer inventory name");
+    await expect(editor.getByLabel("HTTPS discovery URL")).toHaveValue(
+      "https://updated.example/v1/relay"
+    );
+    await expect(editor.getByRole("alert")).toHaveCount(0);
+    if (outcome === "partial") {
+      await editor.getByRole("button", { name: "Close relay editor" }).click();
+      await add.click();
+      await expect(name).toHaveValue("Newer inventory name");
+      await expect(url).toHaveValue("https://updated.example/v1/relay");
+      await dialog.getByRole("button", { name: "Save" }).click();
+    } else await editor.getByRole("button", { name: "Save" }).click();
+    const requested = JSON.parse((await mutations.textContent()) ?? "[]");
+    expect(requested).toHaveLength(2);
+    expect(requested[1]).toEqual({
+      type: "edit",
+      key: requested[0].configuration.key,
+      fields: {
+        name: "Newer inventory name",
+        discoveryUrl: "https://updated.example/v1/relay",
+      },
+    });
+    await clickAdapter("Complete relay mutation");
+    await expect(editor).toBeHidden();
+    await expect(dialog).toBeHidden();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("Newer inventory name");
+    await expect(rows).toContainText("https://updated.example/v1/relay");
+    await add.click();
+    await expect(name).toHaveValue("");
+  });
+}
