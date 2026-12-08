@@ -15,7 +15,7 @@ await build({
   stdin: {
     resolveDir: repo,
     loader: "tsx",
-    contents: `import React from 'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{createHostTaskInput,bindHostOverlayKeyboard}from'${repo}/packages/ui/src/hostTaskInput';import{bindElectronHostTaskInput}from'${repo}/apps/electron/src/hostTaskInput';import{bindAndroidHostTaskInput}from'${repo}/apps/android/src/hostTaskInputNative';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';window.session=createUiSession();window.input=createHostTaskInput(window.session);window.input.setReady(true);let nativeBack,completeBack,backSequence=0;window.disposeNative=bindAndroidHostTaskInput(window.input,{addListener:async(_,listener)=>{nativeBack=listener;return{remove:async()=>{nativeBack=null}}},setReady:async()=>{},completeBack:async result=>{completeBack?.(result);completeBack=null}},"source-native-port");window.fireNative=imeVisible=>new Promise(resolve=>{completeBack=resolve;nativeBack({owner:"source-native-port",sequence:++backSequence,imeVisible})});window.disposeKeyboard=bindHostOverlayKeyboard(window.input,document);let activation;window.disposeActivation=bindElectronHostTaskInput({onTaskActivation:fn=>{activation=fn;return()=>activation=null},setTaskInputReady:async()=>{}},window.session,undefined,"source-fixture");window.activate=()=>activation?.();createRoot(document.getElementById('root')).render(<ClipboardApp taskInput={window.input} session={window.session} clips={[{id:"source-clip",type:"text",content:"Synthetic public Clip",originPeerId:"synthetic-local",capturedAt:1700000000000,shareExpiresAt:4102444800000}]} devices={[]} pending={[]} peers={[]} pinnedIds={[]} identity={{deviceId:'synthetic-local',deviceName:'Synthetic local'}} onDeleteClip={()=>{}} onUnpair={()=>{}} onAccept={async()=>({ok:true,admitted:true})} onReject={async()=>({ok:true,admitted:false})} onPairText={async()=>({ok:false,error:'invalid_input'})} onRequestPairingCode={async()=>({text:'public synthetic code'})} onCopyPairingText={async()=>({status:'copied'})} onReuseClip={()=>'complete'} onShareNow={()=>{}} onSetPinned={()=>{}} onClearAll={()=>new Promise((resolve,reject)=>{window.resolveClear=resolve;window.rejectClear=reject})} onRenameIdentity={async()=>{throw Error('synthetic_failed_save')}} />);`,
+    contents: `import React from 'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{createHostTaskInput,bindHostOverlayKeyboard}from'${repo}/packages/ui/src/hostTaskInput';import{bindElectronHostTaskInput}from'${repo}/apps/electron/src/hostTaskInput';import{bindAndroidHostTaskInput}from'${repo}/apps/android/src/hostTaskInputNative';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';window.session=createUiSession();window.input=createHostTaskInput(window.session);window.input.setReady(true);let nativeBack,completeBack,backSequence=0;window.disposeNative=bindAndroidHostTaskInput(window.input,{addListener:async(_,listener)=>{nativeBack=listener;return{remove:async()=>{nativeBack=null}}},setReady:async()=>{},completeBack:async result=>{completeBack?.(result);completeBack=null}},"source-native-port");window.fireNative=imeVisible=>new Promise(resolve=>{completeBack=resolve;nativeBack({owner:"source-native-port",sequence:++backSequence,imeVisible})});window.disposeKeyboard=bindHostOverlayKeyboard(window.input,document);let activation;window.disposeActivation=bindElectronHostTaskInput({onTaskActivation:fn=>{activation=fn;return()=>activation=null},setTaskInputReady:async()=>{}},window.session,undefined,"source-fixture");window.activate=()=>activation?.();createRoot(document.getElementById('root')).render(<ClipboardApp taskInput={window.input} session={window.session} clips={[{id:"source-clip",type:"text",content:"Synthetic public Clip",originPeerId:"synthetic-local",capturedAt:1700000000000,shareExpiresAt:4102444800000}]} devices={[]} pending={[]} peers={[]} pinnedIds={[]} identity={{deviceId:'synthetic-local',deviceName:'Synthetic local'}} onDeleteClip={()=>{}} onUnpair={()=>{}} onAccept={async()=>({ok:true,admitted:true})} onReject={async()=>({ok:true,admitted:false})} onPairText={async()=>({ok:false,error:'invalid_target'})} onRequestPairingCode={async()=>({image:null,text:'public synthetic code'})} onCopyPairingText={async()=>({status:'copied'})} onReuseClip={()=>'complete'} onShareNow={()=>{}} onSetPinned={()=>{}} onClearAll={()=>new Promise((resolve,reject)=>{window.resolveClear=resolve;window.rejectClear=reject})} onRenameIdentity={async()=>{throw Error('synthetic_failed_save')}} />);`,
   },
   bundle: true,
   platform: "browser",
@@ -53,7 +53,7 @@ let context;
 try {
   context = await chromium.launchPersistentContext(profile, {
     headless: true,
-    viewport: { width: 720, height: 700 },
+    viewport: { width: 1280, height: 700 },
   });
   report.chromium = context.browser()?.version();
   await context.route("**/*", (route) => {
@@ -70,14 +70,11 @@ try {
   await page.addStyleTag({ path: join(out, "consumer.css") });
   await page.addScriptTag({ path: join(out, "consumer.js") });
   const nav = page.getByRole("navigation", { name: "Clipp destinations" });
-  const filters = page.getByRole("button", { name: "Filters", exact: true });
-  if ((await filters.getAttribute("aria-expanded")) === "false")
-    await filters.click();
   await page
     .getByRole("group", { name: "History filters" })
-    .getByRole("button", { name: "All time", exact: true })
+    .getByRole("button", { name: "Source: All", exact: true })
     .click();
-  await page.locator(".time-filter-wrap .time-menu").waitFor();
+  await page.locator(".source-filter-wrap .source-menu").waitFor();
   assert.equal(
     await page.evaluate(() =>
       window
@@ -87,7 +84,7 @@ try {
     "overlay"
   );
   await page
-    .locator(".time-filter-wrap .time-menu")
+    .locator(".source-filter-wrap .source-menu")
     .waitFor({ state: "hidden" });
   assert.deepEqual(
     await page.evaluate(() => window.session.getSnapshot().tasks),
@@ -122,10 +119,20 @@ try {
   }
 
   await nav.getByRole("button", { name: /^Devices/ }).click();
-  await page
-    .getByRole("button", { name: "Pair this device", exact: true })
-    .click();
-  const pairing = page.getByRole("dialog", { name: "Pairing", exact: true });
+  const pairOpener = page.getByRole("button", {
+    name: "Pair this device",
+    exact: true,
+  });
+  const qrOpener = page.getByRole("button", {
+    name: "Show my QR",
+    exact: true,
+  });
+  const pairing = page.getByRole("dialog", {
+    name: "Pair another device",
+    exact: true,
+  });
+  const field = pairing.getByLabel("Pairing text", { exact: true });
+  await pairOpener.click();
   await pairing.waitFor();
   assert.equal(
     await pairing
@@ -137,18 +144,20 @@ try {
     await page.evaluate(() => document.activeElement.matches("input,textarea")),
     false
   );
-  report.cases.push(
-    "Pairing chooser entry focuses Close without summoning input"
-  );
+  report.cases.push("Pairing entry focuses Close without summoning input");
+
   // A disappearing or hidden last action must not let Tab escape its shared task.
+  await field.fill("retained failed target");
   await pairing
-    .getByRole("button", { name: "Discard pairing input", exact: true })
+    .getByRole("button", { name: "Discard text", exact: true })
     .evaluate((el) => {
       el.hidden = true;
     });
-  await pairing
-    .getByRole("button", { name: "Show my QR", exact: true })
-    .focus();
+  const send = pairing.getByRole("button", {
+    name: "Send pairing request",
+    exact: true,
+  });
+  await send.focus();
   await page.keyboard.press("Tab");
   assert.equal(
     await pairing
@@ -159,18 +168,55 @@ try {
   );
   await page.keyboard.press("Shift+Tab");
   assert.equal(
-    await pairing
-      .getByRole("button", { name: "Show my QR", exact: true })
-      .evaluate((el) => el === document.activeElement),
+    await send.evaluate((el) => el === document.activeElement),
     true,
     "Shift-Tab wraps past hidden last control"
   );
   report.cases.push("Tab/Shift-Tab containment ignores hidden controls");
-  await pairing
-    .getByRole("button", { name: "Show my QR", exact: true })
-    .click();
+  await field.focus();
+  await page.evaluate(() => {
+    window.releaseOverlay = window.input.registerOverlay({});
+  });
+  await page.keyboard.press("Escape");
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.session.getSnapshot().tasks.map((task) => task.kind)
+    ),
+    ["pairing"],
+    "unqualified overlay consumes Escape before parent task"
+  );
+  await page.evaluate(() => window.releaseOverlay());
+  report.cases.push(
+    "unqualified overlay consumes Escape and protects parent task"
+  );
+  await send.click();
+  await page.waitForFunction(
+    () => window.session.pairing.getSnapshot().result?.ok === false
+  );
+
+  // Activation restores the field and preserves the failed draft.
+  await field.focus();
+  await page.evaluate(() => {
+    document.activeElement.blur();
+    window.activate();
+  });
+  assert.equal(
+    await field.evaluate((el) => el === document.activeElement),
+    true
+  );
+  await page.keyboard.down("Escape");
+  await pairing.waitFor({ state: "hidden" });
+  await page.keyboard.down("Escape"); // Held-key repeat belongs to the same dismissal.
+  await page.keyboard.up("Escape");
+  assert.equal(
+    await pairOpener.evaluate((el) => el === document.activeElement),
+    true
+  );
+  report.cases.push("Escape closes Pair once and restores its opener");
+
+  await qrOpener.click();
   const qr = page.getByRole("dialog", {
-    name: "Pair this device",
+    name: "Share pairing text",
     exact: true,
   });
   await qr.waitFor();
@@ -184,76 +230,20 @@ try {
     true
   );
   await qr.waitFor({ state: "hidden" });
-  await pairing.waitFor();
   assert.deepEqual(
-    await page.evaluate(() =>
-      window.session.getSnapshot().tasks.map((task) => task.kind)
-    ),
-    ["pairing"]
+    await page.evaluate(() => window.session.getSnapshot().tasks),
+    []
   );
-  report.cases.push(
-    "actual native adapter IME protects displayed QR; next Back closes only QR child"
-  );
-
-  await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .focus();
-  await page.keyboard.press("Enter");
-  const paste = page.getByRole("dialog", {
-    name: "Paste pairing text",
-    exact: true,
-  });
-  const field = paste.getByLabel("Pairing text", { exact: true });
-  await field.fill("retained failed target");
-  await page.evaluate(() => {
-    window.releaseOverlay = window.input.registerOverlay({});
-  });
-  await page.keyboard.press("Escape");
-  assert.deepEqual(
-    await page.evaluate(() =>
-      window.session.getSnapshot().tasks.map((task) => task.kind)
-    ),
-    ["pairing", "paste"],
-    "unqualified overlay consumes Escape before parent task"
-  );
-  await page.evaluate(() => window.releaseOverlay());
-  report.cases.push(
-    "unqualified overlay consumes Escape and protects parent task"
-  );
-  await paste
-    .getByRole("button", { name: "Submit pairing text", exact: true })
-    .click();
-  await page.waitForFunction(
-    () => window.session.pairing.getSnapshot().result?.ok === false
-  );
-  await page.keyboard.down("Escape");
-  await pairing.waitFor();
-  await page.keyboard.down("Escape"); // Held-key repeat belongs to the same dismissal.
-  await page.keyboard.up("Escape");
-  assert.deepEqual(
-    await page.evaluate(() =>
-      window.session.getSnapshot().tasks.map((task) => task.kind)
-    ),
-    ["pairing"]
-  );
-  await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
-  assert.equal(await field.inputValue(), "retained failed target");
-  // Activation shares TaskDialog entry and retains the live renderer draft.
-  await page.evaluate(() => {
-    document.activeElement.blur();
-    window.activate();
-  });
   assert.equal(
-    await field.evaluate((el) => el === document.activeElement),
+    await qrOpener.evaluate((el) => el === document.activeElement),
     true
   );
   report.cases.push(
-    "Enter opens Paste; Escape returns one level; activation restores field and failed draft"
+    "Native IME Back preserves the QR task and the next Back restores its opener"
   );
-  await page.keyboard.press("Escape");
-  await pairing.waitFor();
+
+  await pairOpener.click();
+  assert.equal(await field.inputValue(), "retained failed target");
   await page.evaluate(() => {
     document
       .querySelector("[data-session-focus=pairing-start]")
@@ -267,15 +257,13 @@ try {
     await page.evaluate(() => document.activeElement.dataset.sessionFocus),
     "workspace"
   );
-  await page
-    .getByRole("button", { name: "Pair this device", exact: true })
-    .evaluate((element) =>
-      element.setAttribute("data-session-focus", "pairing-start")
-    );
+  await pairOpener.evaluate((element) =>
+    element.setAttribute("data-session-focus", "pairing-start")
+  );
   report.cases.push("unavailable invoker focus key returns to workspace");
   // Real ClipboardApp/RecoveryIssues: the failed public Pairing submission above
   // creates its own closed Technical details disclosure, never a seeded issue.
-  await page.locator("button.issue-summary").click();
+  await page.locator('[data-session-focus="issues-summary"]').click();
   const issues = page.getByRole("dialog", {
     name: "Issues and recovery",
     exact: true,
@@ -314,13 +302,7 @@ try {
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await pairing.waitFor();
-  await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
-  await paste.waitFor();
   assert.equal(await field.inputValue(), "retained failed target");
-  await page.keyboard.press("Escape");
-  await pairing.waitFor();
   await page.keyboard.press("Escape");
   await pairing.waitFor({ state: "hidden" });
   report.cases.push(

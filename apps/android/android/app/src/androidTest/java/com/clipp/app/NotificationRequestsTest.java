@@ -171,13 +171,13 @@ public final class NotificationRequestsTest {
     public void genuinePeerNotificationSelectsCurrentRequestsAndBackRestoresDirtyPaste() throws Exception {
         web.tap(web.button("Devices"));
         web.tap(web.button("Pair this device"));
-        web.tap(web.button("Paste pairing text"));
         String textarea = "document.querySelector('textarea[aria-label=\"Pairing text\"]')";
         web.tap(textarea);
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
-        web.tap(web.button("Submit pairing text"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.tap(web.button("Send pairing request"));
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -191,7 +191,7 @@ public final class NotificationRequestsTest {
         logOwnNotificationEligibility("posted", posted);
         assertEquals("Pairing channel, not continuity", "default", posted.getNotification().getChannelId());
         assertEquals("Arrival alone cannot replace dirty editor", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Arrival keeps the task visible", "Paste pairing text", web.evaluate(
+        assertEquals("Arrival keeps the task visible", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         expandNotificationsWithCompletionWitness();
         try {
@@ -209,9 +209,9 @@ public final class NotificationRequestsTest {
             }
             throw failure;
         }
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         Log.i(TAG, "genuine-notification-requests-back-pass nonce=" + nonce + " notificationId=" + posted.getId());
@@ -223,13 +223,13 @@ public final class NotificationRequestsTest {
         windowedTimeOrigin = web.evaluate("performance.timeOrigin");
         web.tap(web.button("Devices"));
         web.tap(web.button("Pair this device"));
-        web.tap(web.button("Paste pairing text"));
         String textarea = "document.querySelector('textarea[aria-label=\"Pairing text\"]')";
         web.tap(textarea);
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
-        web.tap(web.button("Submit pairing text"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.tap(web.button("Send pairing request"));
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -243,13 +243,13 @@ public final class NotificationRequestsTest {
         logOwnNotificationEligibility("posted", posted);
         assertEquals("Pairing channel, not continuity", "default", posted.getNotification().getChannelId());
         assertEquals("Arrival alone cannot replace dirty editor", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Arrival keeps the task visible", "Paste pairing text", web.evaluate(
+        assertEquals("Arrival keeps the task visible", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         expandNotificationsWithCompletionWitness();
         awaitWindowedRootSelection(posted, textarea, draft);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         assertTrue("Original150s method boundary remains authoritative", SystemClock.uptimeMillis() < windowedJourneyEnd);
@@ -263,13 +263,13 @@ public final class NotificationRequestsTest {
         windowedTimeOrigin = web.evaluate("performance.timeOrigin");
         web.tap(web.button("Devices"));
         web.tap(web.button("Pair this device"));
-        web.tap(web.button("Paste pairing text"));
         String textarea = "document.querySelector('textarea[aria-label=\"Pairing text\"]')";
         web.tap(textarea);
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
-        web.tap(web.button("Submit pairing text"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.tap(web.button("Send pairing request"));
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -283,12 +283,12 @@ public final class NotificationRequestsTest {
         logOwnNotificationEligibility("posted", posted);
         assertEquals("Pairing channel, not continuity", "default", posted.getNotification().getChannelId());
         assertEquals("Arrival alone cannot replace dirty editor", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Arrival keeps the task visible", "Paste pairing text", web.evaluate(
+        assertEquals("Arrival keeps the task visible", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         selectCurrentNativeNotificationBody(posted, textarea, draft);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         assertTrue("Original150s method boundary remains authoritative", SystemClock.uptimeMillis() < windowedJourneyEnd);
@@ -303,13 +303,13 @@ public final class NotificationRequestsTest {
         windowedTimeOrigin = web.evaluate("performance.timeOrigin");
         web.tap(web.button("Devices"));
         web.tap(web.button("Pair this device"));
-        web.tap(web.button("Paste pairing text"));
         String textarea = "document.querySelector('textarea[aria-label=\"Pairing text\"]')";
         web.tap(textarea);
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
-        web.tap(web.button("Submit pairing text"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.tap(web.button("Send pairing request"));
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -323,7 +323,7 @@ public final class NotificationRequestsTest {
         logOwnNotificationEligibility("posted", posted);
         assertEquals("Pairing channel, not continuity", "default", posted.getNotification().getChannelId());
         assertEquals("Arrival alone cannot replace dirty editor", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Arrival keeps the task visible", "Paste pairing text", web.evaluate(
+        assertEquals("Arrival keeps the task visible", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         if(systemUiKnownTextOnly)observeSystemUiKnownText(posted,textarea,draft);
         else if(systemUiReadiness)observeSystemUiNotificationWithReadiness(posted,textarea,draft);
@@ -408,7 +408,7 @@ public final class NotificationRequestsTest {
         assertTrue("Separate passive SystemUI route required", systemUiObservationOnly && !windowedRootSelection);
         assertWindowedRootOwner();
         assertEquals("Observation alone retains original dirty task", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Observation starts in retained Paste task", "Paste pairing text", web.evaluate(
+        assertEquals("Observation starts in retained Paste task", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         long ready = SystemClock.uptimeMillis(), readyElapsed = SystemClock.elapsedRealtime();
         long end = Math.min(windowedJourneyEnd, ready + 60_000), endElapsed = readyElapsed + (end - ready);
@@ -527,7 +527,7 @@ public final class NotificationRequestsTest {
         assertTrue("Separate passive SystemUI route required", systemUiObservationOnly && !windowedRootSelection);
         assertWindowedRootOwner();
         assertEquals("Observation alone retains original dirty task", draft, web.evaluate(textarea + ".value"));
-        assertEquals("Observation starts in retained Paste task", "Paste pairing text", web.evaluate(
+        assertEquals("Observation starts in retained Paste task", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         NotificationSystemUiReadiness.Budget budget=new NotificationSystemUiReadiness.Budget(new NotificationSystemUiReadiness.Clock() {
             public long uptime(){return SystemClock.uptimeMillis();}
@@ -870,7 +870,7 @@ public final class NotificationRequestsTest {
         assertTrue("Separate explicit root CUA route required", windowedRootSelection);
         assertWindowedRootOwner();
         assertEquals("The original dirty task remains until a real OS selection", draft, web.evaluate(textarea + ".value"));
-        assertEquals("The original task remains until a real OS selection", "Paste pairing text", web.evaluate(
+        assertEquals("The original task remains until a real OS selection", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         Context context = instrumentation.getTargetContext();
         assertEquals("Own delivered notification only", context.getPackageName(), posted.getPackageName());
@@ -897,13 +897,13 @@ public final class NotificationRequestsTest {
             .put("nonce", nonce).put("package", posted.getPackageName()).put("notificationId", posted.getId())
             .put("channel", "default").put("peerId", peerId).put("peerName", peerName)
             .put("appPid", android.os.Process.myPid()).put("appUid", android.os.Process.myUid())
-            .put("task", "Paste pairing text").put("route", "LIVE_CUA_SYSTEMUI_BODY")
+            .put("task", "Pair another device").put("route", "LIVE_CUA_SYSTEMUI_BODY")
             .put("readyUptimeMs", ready).put("expiresUptimeMs", end).put("maximumManualSelectionMs", 60_000)
             .put("readyElapsedRealtimeMs", readyElapsed).put("expiresElapsedRealtimeMs", endElapsed);
         assertTrue("Bounded known readiness fields only", metadata.toString().getBytes(StandardCharsets.UTF_8).length <= 4096);
         Log.i(TAG, "root-selection-ready nonce=" + nonce + " metadata=" + metadata);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        String actualRequests = "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')";
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        String actualRequests = "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')";
         do {
             assertTrue("The one manual selection interval never refreshes", SystemClock.uptimeMillis() < end && SystemClock.elapsedRealtime() < endElapsed);
             assertWindowedRootOwner();

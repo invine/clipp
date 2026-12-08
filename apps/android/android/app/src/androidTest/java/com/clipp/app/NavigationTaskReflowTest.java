@@ -258,13 +258,13 @@ public final class NavigationTaskReflowTest {
         String badge = "document.querySelector('nav[aria-label=\"Clipp destinations\"] [data-session-focus=\"destination:devices\"] span:last-child')";
         openDestination("devices");
         tap(web.button("Pair this device"));
-        tap(web.button("Paste pairing text"));
         replaceText(textarea, signedTarget);
-        tap(web.button("Submit pairing text"));
-        awaitUi("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        tap(web.button("Send pairing request"));
+        awaitUi("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
         awaitUi("outgoing request does not add an incoming badge", "!!(" + badge + ") && (" + badge + ").textContent.trim() === 'Devices'");
         int beforeIncoming = 0;
         String raw = "  retained manual draft " + nonce + "  ";
+        tap(web.button("Back to pairing"));
         replaceText(textarea, raw);
         assertSameDocument();
         observe("n6-dirty-paste-before-genuine-arrival");
@@ -272,14 +272,12 @@ public final class NavigationTaskReflowTest {
         emit("n6-awaiting-genuine-reverse-request nonce=" + nonce);
         awaitUi("genuine incoming changes the existing public request count", "!!(" + badge + ") && Number((" + badge + ").textContent.replace(/[^0-9]/g,'')) > " + beforeIncoming);
         assertEquals("Arrival alone retains exact raw draft", raw, web.evaluate(textarea + ".value"));
-        assertEquals("Arrival alone retains the actual task", "Paste pairing text", web.evaluate(dialogTitle));
+        assertEquals("Arrival alone retains the actual task", "Pair another device", web.evaluate(dialogTitle));
         assertSameDocument();
         manualPending.put("badgeBeforeIncoming", beforeIncoming).put("badgeAfterIncoming",
             Integer.parseInt(web.evaluate("(" + badge + ").textContent.replace(/[^0-9]/g,'')")));
         observe("n6-genuine-arrival-retains-dirty-task");
         hideIme();
-        tap(web.button("Back to Pairing"));
-        awaitUi("public task return retains Pairing", dialogTitle + " === 'Pairing'");
         tap(web.button("Close Pairing"));
         awaitUi("public Close dismisses without Discard", "!document.querySelector('[role=dialog][aria-modal=true]')");
         openDestination("history");
@@ -293,17 +291,16 @@ public final class NavigationTaskReflowTest {
         // Manual Requests has no notification-return context. Reopen via ordinary Devices controls.
         openDestination("devices");
         tap(web.button("Pair this device"));
-        tap(web.button("Paste pairing text"));
-        awaitUi("public reopen retains exact raw draft and editor focus", textarea + ".value === " + JSONObject.quote(raw) + " && document.activeElement === (" + textarea + ")");
+        awaitUi("public reopen retains the draft and focuses the Close control", textarea + ".value === " + JSONObject.quote(raw) + " && document.activeElement === (" + web.button("Close Pairing") + ")");
         tap(textarea);
         awaitIme(true);
         nativeBack();
         awaitIme(false);
-        awaitUi("IME-first Back keeps dirty Paste", dialogTitle + " === 'Paste pairing text' && " + textarea + ".value === " + JSONObject.quote(raw));
+        awaitUi("IME-first Back keeps dirty Paste", dialogTitle + " === 'Pair another device' && " + textarea + ".value === " + JSONObject.quote(raw));
         nativeBack();
-        awaitUi("normal task Back returns one level to Pairing", dialogTitle + " === 'Pairing' && document.activeElement === (" + web.button("Paste pairing text") + ")");
-        tap(web.button("Paste pairing text"));
-        awaitUi("task Back and public reopen retain raw text and focus", textarea + ".value === " + JSONObject.quote(raw) + " && document.activeElement === (" + textarea + ")");
+        awaitUi("normal task Back restores the Pair opener", dialogTitle + " === null && document.activeElement === (" + web.button("Pair this device") + ")");
+        tap(web.button("Pair this device"));
+        awaitUi("task Back and public reopen retain raw text and focus", textarea + ".value === " + JSONObject.quote(raw) + " && document.activeElement === (" + web.button("Close Pairing") + ")");
         assertSameDocument();
         observe("n6-public-reopen-normal-task-back-retained-raw-focus");
         manualPending.put("rawDraftLength", raw.length()).put("rawDraftSha256", sha(raw.getBytes(StandardCharsets.UTF_8)))

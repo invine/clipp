@@ -805,64 +805,53 @@ try {
     });
   }
   if (process.argv.includes("--pairing-task")) {
-    await nav.getByRole("button", { name: /^Devices(?: \(\d+\))?$/ }).click();
+    await chooseDestination("Devices");
     await page
       .getByRole("button", { name: "Pair this device", exact: true })
       .click();
-    const chooser = page.getByRole("dialog", { name: "Pairing", exact: true });
-    await chooser.waitFor({ timeout: 3000 });
-    if (process.argv.includes("--initial-return-focus"))
-      assert.equal(
-        await chooser
-          .getByRole("button", { name: "Close Pairing", exact: true })
-          .evaluate((element) => document.activeElement === element),
-        true,
-        "non-editor tasks begin at their visible return/title area"
-      );
-    assert.equal(
-      await chooser.locator("input,textarea").count(),
-      0,
-      "chooser does not focus a paste field"
-    );
-    assert.equal(
-      await chooser.evaluate((element) =>
-        element.contains(document.activeElement)
-      ),
-      true
-    );
-    await chooser
-      .getByRole("button", { name: "Paste pairing text", exact: true })
-      .click();
-    const paste = page.getByRole("dialog", {
-      name: "Paste pairing text",
+    const pairing = page.getByRole("dialog", {
+      name: "Pair another device",
       exact: true,
     });
-    const field = paste.getByLabel("Pairing text", { exact: true });
-    await field.waitFor();
-    assert.equal(
-      await field.evaluate((element) => document.activeElement === element),
-      true
-    );
+    await pairing.waitFor({ timeout: 3000 });
+    const close = pairing.getByRole("button", {
+      name: "Close Pairing",
+      exact: true,
+    });
+    const field = pairing.getByLabel("Pairing text", { exact: true });
+    if (process.argv.includes("--initial-return-focus"))
+      assert.equal(
+        await close.evaluate((element) => document.activeElement === element),
+        true,
+        "the receiving form opens without summoning a keyboard"
+      );
     await field.fill(" retained pairing text ");
     await field.press("Escape");
-    await chooser.waitFor();
-    await chooser
-      .getByRole("button", { name: "Paste pairing text", exact: true })
-      .click();
-    assert.equal(await field.inputValue(), " retained pairing text ");
-    await paste
-      .getByRole("button", { name: "Submit pairing text", exact: true })
-      .click();
-    await paste.getByRole("status").waitFor();
-    assert.equal(await field.inputValue(), " retained pairing text ");
-    await paste
-      .getByRole("button", { name: "Back to Pairing", exact: true })
-      .click();
-    await chooser
-      .getByRole("button", { name: "Show my QR", exact: true })
-      .click();
-    const qr = page.getByRole("dialog", {
+    await pairing.waitFor({ state: "hidden" });
+    const opener = page.getByRole("button", {
       name: "Pair this device",
+      exact: true,
+    });
+    assert.equal(
+      await opener.evaluate((element) => document.activeElement === element),
+      true
+    );
+    await opener.click();
+    assert.equal(await field.inputValue(), " retained pairing text ");
+    await pairing
+      .getByRole("button", { name: "Send pairing request", exact: true })
+      .click();
+    await pairing.getByRole("status").waitFor();
+    assert.equal(await field.inputValue(), " retained pairing text ");
+    await close.click();
+
+    const qrOpener = page.getByRole("button", {
+      name: "Show my QR",
+      exact: true,
+    });
+    await qrOpener.click();
+    const qr = page.getByRole("dialog", {
+      name: "Your pairing code",
       exact: true,
     });
     await qr.getByRole("img", { name: "Pairing QR", exact: true }).waitFor();
@@ -872,13 +861,13 @@ try {
     await qr
       .getByRole("button", { name: "Close QR dialog", exact: true })
       .click();
-    await chooser.waitFor();
-    await chooser
-      .getByRole("button", { name: "Close Pairing", exact: true })
-      .click();
+    assert.equal(
+      await qrOpener.evaluate((element) => document.activeElement === element),
+      true
+    );
     report.cases.push({
       label:
-        "real Pairing chooser, deliberate Paste focus, retained failed input, QR/Copy/Close and one-level return",
+        "direct Pair and QR routes, retained failed text, actual opener focus and Copy",
       passed: true,
     });
   }
@@ -1435,7 +1424,7 @@ try {
     }
     await page.getByRole("button", { name: "Show my QR", exact: true }).click();
     const qr = page.getByRole("dialog", {
-      name: "Pair this device",
+      name: "Your pairing code",
       exact: true,
     });
     const image = qr.getByRole("img", { name: "Pairing QR", exact: true });
@@ -1458,10 +1447,6 @@ try {
     });
     await close.scrollIntoViewIfNeeded();
     await close.click();
-    await page
-      .getByRole("dialog", { name: "Pairing", exact: true })
-      .getByRole("button", { name: "Close Pairing", exact: true })
-      .click();
     report.cases.push({
       label: `${host} 200% text-spacing/no-match/scope clear/newer pending name/QR complete image and final Copy/Close`,
       passed: true,

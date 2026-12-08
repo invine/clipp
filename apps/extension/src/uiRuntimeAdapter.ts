@@ -14,6 +14,10 @@ import {
   browserUiHost,
   getUiRuntimeCapabilities,
 } from "../../../packages/ui/src/runtimeAdapter";
+import {
+  createExtensionPairingCamera,
+  type ExtensionPairingCamera,
+} from "./pairingCamera";
 import { createExtensionUiControls } from "./extensionUiControls";
 import type { UiSession } from "../../../packages/ui/src/uiSession";
 import {
@@ -82,6 +86,7 @@ export type ExtensionUiOptions = {
     writeText(text: string): Promise<void>;
   };
   host?: UiHostEffects;
+  pairingCamera?: ExtensionPairingCamera;
   focus: { hasFocus(): boolean; subscribe(listener: () => void): () => void };
   subscribeReturn?: (listener: () => void) => () => void;
   poll?: (listener: () => void) => () => void;
@@ -239,6 +244,7 @@ export function createExtensionUiAdapter(
       waiting: waiting,
       pairingErrors: pairingErrors,
       pairingOutcomes: pairingState?.outcomes,
+      pairingState: pairingState,
       peers: peers,
       connectionStateKnown: connectionStateKnown && !recovery.unavailable,
       peerConnections: peerConnections,
@@ -473,7 +479,22 @@ export function createExtensionUiAdapter(
     });
     return response?.text ? createPairingCode(response.text) : null;
   }
+  const camera = options.pairingCamera;
   const actions: UiRuntimeActions = {
+    scanCameraAvailability: camera?.availability,
+    scanCameraPermission: camera?.permission,
+    onScanPairingCode: camera
+      ? ({ signal }) =>
+          active && identity
+            ? camera.scan(
+                { signal },
+                {
+                  identityId: identity.deviceId,
+                  draft: session.pairing.getSnapshot().raw,
+                }
+              )
+            : Promise.resolve({ status: "cancelled" })
+      : undefined,
     identityResetActions: identityResetActions,
     onPairAfterIdentityReset: () =>
       session.open({ kind: "pairing", origin: "identity-reset-complete" }),
@@ -658,8 +679,7 @@ export function createExtensionUiAdapter(
         throw new Error(
           "Pairing is unavailable until Clipp has refreshed its current state. Retry the import after recovery."
         );
-      session.pairing.change(text);
-      await session.pairing.submit(handlePairingText);
+      await session.pairing.submit(handlePairingText, text);
     },
     start() {
       if (active) return;
@@ -773,6 +793,7 @@ export function createExtensionBrowserUiAdapter(
 ) {
   return createExtensionUiAdapter({
     runtime: chrome.runtime,
+    pairingCamera: createExtensionPairingCamera(surface),
     downloadTroubleshootingReport(report) {
       const url = URL.createObjectURL(
         new Blob([report], { type: "text/plain;charset=utf-8" })

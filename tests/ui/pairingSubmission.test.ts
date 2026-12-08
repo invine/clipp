@@ -57,3 +57,38 @@ it("late successful submission preserves newer typing and reports waiting, not c
     result: { ok: true },
   });
 });
+
+it.each([undefined, "typed during validation"])(
+  "retains rejected scanned text as an editable fallback only for an unchanged empty draft (%s)",
+  async (newerDraft) => {
+    const task = createPairingSubmission();
+    let finish!: (result: { ok: false; error: string }) => void;
+    const submitting = task.submit((text) => {
+      expect(text).toBe("scanned target");
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }, " scanned target ");
+    expect(task.getSnapshot().raw).toBe("");
+    if (newerDraft) task.change(newerDraft);
+    finish({ ok: false, error: "invalid" });
+    await submitting;
+    expect(task.getSnapshot()).toMatchObject({
+      raw: newerDraft ?? "scanned target",
+      pending: false,
+      result: { ok: false, error: "invalid" },
+    });
+  }
+);
+
+it("a successful scan leaves the manual draft available for its own send", async () => {
+  const task = createPairingSubmission();
+  task.change("manual target");
+  const submit = jest.fn(async (_text: string) => ({ ok: true as const }));
+  await task.submit(submit, "scanned target");
+  expect(submit).toHaveBeenLastCalledWith("scanned target");
+  expect(task.getSnapshot().raw).toBe("manual target");
+  await task.submit(submit);
+  expect(submit).toHaveBeenLastCalledWith("manual target");
+  expect(task.getSnapshot().raw).toBe("");
+});

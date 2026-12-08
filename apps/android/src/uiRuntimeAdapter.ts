@@ -234,6 +234,7 @@ export function createAndroidUiRuntimeAdapter(
     waiting: state.waiting || [],
     pairingErrors: state.pairingErrors || [],
     pairingOutcomes: state.pairingState?.outcomes,
+    pairingState: state.pairingState,
     requestsLoading: recovery.loading,
     requestsUnavailable: recovery.unavailable || !state.pairingState,
     onRetryRequests: () => owner.retry(),
@@ -302,6 +303,7 @@ export function createAndroidUiRuntimeAdapter(
     onScanPairingCode: (options: PairingScanOptions) =>
       pairingScanner.scan(options),
     scanCameraPermission: pairingScanner.permission,
+    scanCameraAvailability: pairingScanner.availability,
     onRequestPairingCode: () => client.getPairingCode(),
     onCopyPairingText: (text) => client.copyPairingText(text),
     onReuseClip: (id) => client.reuseClip(id),

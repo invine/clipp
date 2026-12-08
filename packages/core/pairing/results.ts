@@ -1,6 +1,14 @@
+export type PairingSubmissionReceipt = {
+  targetPeerId: string;
+  deviceNameHint?: string;
+  sessionId: string;
+  revision: number;
+};
+
 /** Immediate submission is not completed Pairing or remote receipt. */
 export type PairingSubmissionResult =
-  { ok: true } | { ok: false; error: string };
+  | { ok: true; submission?: PairingSubmissionReceipt }
+  | { ok: false; error: string };
 
 export type PairingApprovalResult =
   | { ok: true; admitted: boolean }

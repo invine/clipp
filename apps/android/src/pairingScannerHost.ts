@@ -3,6 +3,7 @@ import type {
   PairingScanOptions,
   PairingScanResult,
   PairingCameraPermission,
+  PairingCameraAvailabilitySource,
 } from "../../../packages/ui/src/pairingScan";
 import {
   createAndroidBackgroundNative,
@@ -15,7 +16,7 @@ export function createAndroidPairingScanner(
   input: HostTaskInput,
   native: Pick<
     AndroidBackgroundNative,
-    "on" | "cameraPermission"
+    "on" | "cameraPermission" | "cameraAvailability"
   > = createAndroidBackgroundNative()
 ) {
   let disposed = false;
@@ -24,28 +25,47 @@ export function createAndroidPairingScanner(
     active?.controller.abort();
     active?.release();
   }
+  function subscribeActivityReturn(listener: () => void) {
+    let removed = false;
+    let unsubscribe: (() => void) | undefined;
+    void native
+      .on("activityState", (event) => {
+        if (!removed && event.resumed === true) listener();
+      })
+      .then((remove) => {
+        if (removed) remove();
+        else unsubscribe = remove;
+      })
+      .catch(() => undefined);
+    return () => {
+      removed = true;
+      unsubscribe?.();
+    };
+  }
   return {
+    availability: {
+      async read() {
+        if (!globalThis.navigator?.mediaDevices?.getUserMedia)
+          return "unsupported";
+        return (await native.cameraAvailability?.()) ?? "unknown";
+      },
+      subscribeChange(listener) {
+        const media = globalThis.navigator?.mediaDevices;
+        media?.addEventListener?.("devicechange", listener);
+        const unsubscribeActivity = subscribeActivityReturn(listener);
+        return () => {
+          media?.removeEventListener?.("devicechange", listener);
+          unsubscribeActivity();
+        };
+      },
+    } satisfies PairingCameraAvailabilitySource,
     permission: {
+      settingsHint:
+        "Check Camera in Android Settings → Apps → Clipp → Permissions, or paste pairing text.",
       async read() {
         return (await native.cameraPermission?.()) ?? "unknown";
       },
-      subscribeReturn(listener) {
-        let removed = false;
-        let unsubscribe: (() => void) | undefined;
-        void native
-          .on("activityState", (event) => {
-            if (!removed && event.resumed === true) listener();
-          })
-          .then((remove) => {
-            if (removed) remove();
-            else unsubscribe = remove;
-          })
-          .catch(() => undefined);
-        return () => {
-          removed = true;
-          unsubscribe?.();
-        };
-      },
+      subscribeReturn: subscribeActivityReturn,
     } satisfies PairingCameraPermission,
     async scan({ signal }: PairingScanOptions): Promise<PairingScanResult> {
       if (disposed || signal.aborted) return { status: "cancelled" };

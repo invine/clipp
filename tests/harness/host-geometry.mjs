@@ -54,7 +54,7 @@ try {
       ),
     });
     await page.addScriptTag({ path: `${out}/host-geometry-fixture.js` });
-    await page.locator(".app-logo").waitFor();
+    await page.locator(".app-shell").waitFor();
     if (viewport.width === 1280) {
       assert.equal(
         await page
@@ -104,30 +104,43 @@ try {
         ])
       )
     );
-    await page.locator(".app-logo").click();
-    await page.locator(".drawer-pane").waitFor();
-    assert.equal(
+    async function openDestination(name) {
+      const openNav = page.getByRole("button", {
+        name: "Open navigation",
+        exact: true,
+      });
+      if (await openNav.isVisible()) await openNav.click();
       await page
-        .locator(".drawer-pane")
-        .evaluate(
-          (e) =>
-            e.clientHeight <=
-            parseFloat(
-              document.documentElement.style.getPropertyValue(
-                "--clipp-content-height"
-              )
+        .getByRole("navigation", { name: "Clipp destinations" })
+        .getByRole("button", { name, exact: true })
+        .click();
+    }
+    const relay = page.getByRole("dialog", {
+      name: "Relay configuration",
+      exact: true,
+    });
+    const addRelay = page.getByRole("button", {
+      name: "Add relay",
+      exact: true,
+    });
+    await openDestination("Relays");
+    await addRelay.click();
+    await relay.waitFor();
+    assert.equal(
+      await relay.evaluate(
+        (e) =>
+          e.clientHeight <=
+          parseFloat(
+            document.documentElement.style.getPropertyValue(
+              "--clipp-content-height"
             )
-        ),
+          )
+      ),
       true,
       "task scroller must fit effective content height even when native cutout narrows a wide viewport"
     );
-    await page
-      .locator(".drawer-pane")
-      .getByRole("button", { name: "Add relay", exact: true })
-      .click();
-    await page
-      .locator('.drawer-pane [data-session-focus="relay:name"]')
-      .fill("retained-through-safe-geometry");
+    const relayName = relay.getByLabel("Name", { exact: true });
+    await relayName.fill("retained-through-safe-geometry");
     await page.evaluate(() => {
       window.snapshot = {
         ...window.snapshot,
@@ -140,43 +153,34 @@ try {
     });
     await page.waitForTimeout(60);
     assert.equal(
-      await page
-        .locator(".drawer-pane")
-        .evaluate(
-          (e) =>
-            e.clientHeight <=
-            parseFloat(
-              document.documentElement.style.getPropertyValue(
-                "--clipp-content-height"
-              )
+      await relay.evaluate(
+        (e) =>
+          e.clientHeight <=
+          parseFloat(
+            document.documentElement.style.getPropertyValue(
+              "--clipp-content-height"
             )
-        ),
+          )
+      ),
       true,
       "task scroller remains within the effective IME content height"
     );
-    await page
-      .locator(".drawer-pane .managed-relay-editor")
-      .getByRole("button", { name: "Save", exact: true })
-      .scrollIntoViewIfNeeded();
+    const saveRelay = relay.getByRole("button", { name: "Save", exact: true });
+    await saveRelay.scrollIntoViewIfNeeded();
     await page.evaluate(() =>
       window.geometryChanged({ ...window.snapshot, sequence: 3 })
     );
     await page.waitForTimeout(60);
-    const action = await page
-      .locator(".drawer-pane .managed-relay-editor")
-      .getByRole("button", { name: "Save", exact: true })
-      .boundingBox();
+    const action = await saveRelay.boundingBox();
     assert.ok(action.y >= 24 && action.y + action.height <= 189);
     assert.equal(
-      await page
-        .locator('.drawer-pane [data-session-focus="relay:name"]')
-        .inputValue(),
+      await relayName.inputValue(),
       "retained-through-safe-geometry"
     );
-    await page
-      .locator(".drawer-pane .managed-relay-editor")
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
+    const cancelRelay = relay.getByRole("button", {
+      name: "Cancel relay edit",
+    });
+    await cancelRelay.click();
     await page.evaluate(() => {
       window.snapshot = {
         ...window.snapshot,
@@ -189,37 +193,37 @@ try {
       };
       window.geometryChanged(window.snapshot);
     });
-    await page
-      .locator(".drawer-pane")
-      .getByRole("button", { name: "Show my QR" })
-      .click();
-    await page.locator(".qr-modal-image").waitFor();
-    await page
-      .locator(".qr-modal")
+    await openDestination("Devices");
+    const showQr = page.getByRole("button", {
+      name: "Show my QR",
+      exact: true,
+    });
+    await showQr.click();
+    const qr = page.getByRole("dialog", {
+      name: "Your pairing code",
+      exact: true,
+    });
+    await qr.getByRole("img", { name: "Pairing QR", exact: true }).waitFor();
+    await qr
       .getByRole("button", { name: "Close QR dialog", exact: true })
       .scrollIntoViewIfNeeded();
-    const close = await page
-      .locator(".qr-modal")
+    const close = await qr
       .getByRole("button", { name: "Close QR dialog", exact: true })
       .boundingBox();
     assert.ok(
       close.y >= safe.top && close.y + close.height <= safe.top + safe.height
     );
-    await page
-      .locator(".qr-modal")
+    await qr
       .getByRole("button", { name: "Close QR dialog", exact: true })
       .click();
-    await page
-      .locator(".drawer-pane")
-      .getByRole("button", { name: "Add relay", exact: true })
-      .click();
-    await page
-      .locator('.drawer-pane [data-session-focus="relay:name"]')
-      .waitFor();
-    await page
-      .locator(".drawer-pane .managed-relay-editor")
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
+    assert.equal(
+      await showQr.evaluate((element) => element === document.activeElement),
+      true
+    );
+    await openDestination("Relays");
+    await addRelay.click();
+    await relayName.waitFor();
+    await cancelRelay.click();
     await page.evaluate(() => (window.scan = window.fixture.scanner()));
     const scanner = await page
       .locator("#clipp-android-qr-scanner")
@@ -232,7 +236,7 @@ try {
     assert.equal(await page.locator("#clipp-android-qr-scanner").count(), 0);
     await page.evaluate(() => window.disposeGeometry());
     results.push({
-      name: "rendered owning shell/drawer/task/QR/scanner responds to controlled nonzero bars/cutout/IME; draft and final actions reachable",
+      name: "rendered owning shell/relay task/QR/scanner responds to controlled nonzero bars/cutout/IME; draft and final actions reachable",
       viewport,
       result: "passed",
       safe,

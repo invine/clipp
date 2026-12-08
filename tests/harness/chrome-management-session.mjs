@@ -203,27 +203,21 @@ queueMicrotask(()=>callback?.(reply));}}};`,
   await page
     .getByRole("button", { name: "Pair this device", exact: true })
     .click();
-  const pairing = page.getByRole("dialog", { name: "Pairing", exact: true });
-  await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
-  const paste = page.getByRole("dialog", {
-    name: "Paste pairing text",
+  const pairing = page.getByRole("dialog", {
+    name: "Pair another device",
     exact: true,
   });
-  await paste
+  await pairing
     .getByLabel("Pairing text", { exact: true })
     .fill("retained invalid pairing");
-  await paste
-    .getByRole("button", { name: "Submit pairing text", exact: true })
+  await pairing
+    .getByRole("button", { name: "Send pairing request", exact: true })
     .click();
   await page.waitForFunction(() =>
     fixture.messages.some((m) => m.type === "pairDevice")
   );
-  await page.keyboard.press("Escape");
-  await pairing.waitFor();
   await pairing
-    .getByRole("button", { name: "Paste QR/Text from Clipboard", exact: true })
+    .getByRole("button", { name: "Read clipboard", exact: true })
     .click();
   await pairing
     .getByText("Clipboard is empty. Paste pairing text instead.", {
@@ -239,15 +233,12 @@ queueMicrotask(()=>callback?.(reply));}}};`,
       exact: true,
     })
     .waitFor();
-  await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
   assert.equal(
-    await paste.getByLabel("Pairing text", { exact: true }).inputValue(),
+    await pairing.getByLabel("Pairing text", { exact: true }).inputValue(),
     "retained invalid pairing"
   );
+  await pairing.getByLabel("Pairing text", { exact: true }).focus();
   await page.evaluate(() => {
-    document.activeElement.blur();
     fixture.deliver({
       id: "matching-pairing",
       destination: { kind: "pairing" },
@@ -257,19 +248,26 @@ queueMicrotask(()=>callback?.(reply));}}};`,
     () => document.activeElement?.getAttribute("aria-label") === "Pairing text"
   );
   assert.equal(
-    await paste.getByLabel("Pairing text", { exact: true }).inputValue(),
+    await pairing.getByLabel("Pairing text", { exact: true }).inputValue(),
     "retained invalid pairing"
   );
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  await pairing.waitFor({ state: "hidden" });
   report.cases.push(
-    "Pairing chooser/Paste/DOM Escape parent and retained invalid text/import failure after reopening; matching destination focuses retained subtask"
+    "Direct receiving task retains invalid text and import failure after reopening and focuses the active field on matching navigation"
   );
   await page
     .getByRole("button", { name: "Pair this device", exact: true })
     .click();
   await pairing
-    .getByRole("button", { name: "Discard pairing input", exact: true })
+    .getByRole("button", { name: "Discard text", exact: true })
+    .click();
+  assert.equal(
+    await pairing.getByLabel("Pairing text", { exact: true }).inputValue(),
+    ""
+  );
+  await pairing
+    .getByRole("button", { name: "Close Pairing", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Rename this device", exact: true })
@@ -304,16 +302,13 @@ queueMicrotask(()=>callback?.(reply));}}};`,
     .getByRole("button", { name: "Pair this device", exact: true })
     .click();
   await pairing
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
-  await paste
     .getByLabel("Pairing text", { exact: true })
     .fill("former identity target");
   await page.evaluate(() => (fixture.deferPending = true));
-  await paste
-    .getByRole("button", { name: "Submit pairing text", exact: true })
+  await pairing
+    .getByRole("button", { name: "Send pairing request", exact: true })
     .click();
-  await paste
+  await pairing
     .getByText("Invalid pairing payload. Edit the text and try again.", {
       exact: true,
     })

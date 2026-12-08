@@ -1,6 +1,6 @@
 # Pair and Show my QR
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Problem Statement
 

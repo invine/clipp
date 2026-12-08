@@ -39,6 +39,11 @@
     ],
     "mac": {
       "icon": "assets/icons/clipp-appicon.icns",
+      "entitlements": "assets/entitlements.mac.plist",
+      "entitlementsInherit": "assets/entitlements.mac.plist",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Clipp uses the camera when you choose to scan another device’s pairing code."
+      },
       "target": [
         "dmg"
       ]

@@ -1,7 +1,41 @@
-import { importPairingTargetAndRequest } from "../../../packages/core/pairing/target";
+import {
+  importPairingTargetAndRequest,
+  preflightPairingTarget,
+} from "../../../packages/core/pairing/target";
 import { encodePairingTarget } from "../../../packages/core/pairing/v2";
 
 const peerId = "12D3KooWJ7cZsGHAw84d9JLU6V3bqm1SGUvDg68RTNWJyPCduyfv";
+
+describe("Pairing Target preflight", () => {
+  const text = encodePairingTarget({
+    targetPeerId: peerId,
+    signedPeerRecord: Uint8Array.of(1),
+  });
+
+  it("rejects malformed text before asking for the local identity", async () => {
+    const identity = jest.fn(async () => peerId);
+    expect(await preflightPairingTarget("invalid text", identity)).toEqual({
+      ok: false,
+      error: "invalid_pairing_target",
+    });
+    expect(identity).not.toHaveBeenCalled();
+  });
+
+  it("rejects the local target and missing local identity before import", async () => {
+    expect(await preflightPairingTarget(text, peerId)).toEqual({
+      ok: false,
+      error: "self_target",
+    });
+    expect(await preflightPairingTarget(text, async () => null)).toEqual({
+      ok: false,
+      error: "identity_unavailable",
+    });
+    expect(await preflightPairingTarget(text, "another-local")).toMatchObject({
+      ok: true,
+      target: { targetPeerId: peerId, signedPeerRecord: Uint8Array.of(1) },
+    });
+  });
+});
 
 describe("Pairing Target import", () => {
   it("imports verified reachability, dials the named identity, then sends immediately", async () => {
@@ -10,8 +44,10 @@ describe("Pairing Target import", () => {
       targetPeerId: peerId,
       signedPeerRecord: new Uint8Array([1]),
     });
+    const preflight = await preflightPairingTarget(text, "another-local");
+    if (!preflight.ok) throw new Error(preflight.error);
     await importPairingTargetAndRequest({
-      text,
+      target: preflight.target,
       network: {
         start: async () => undefined,
         stop: async () => undefined,

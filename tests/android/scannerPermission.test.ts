@@ -1,7 +1,12 @@
 let mockPermission: unknown = "granted";
+let mockAvailability: unknown = "available";
 jest.mock("@capacitor/core", () => ({
   Capacitor: { getPlatform: () => "android" },
   registerPlugin: () => ({
+    getCameraAvailability: async () => {
+      if (mockAvailability instanceof Error) throw mockAvailability;
+      return { state: mockAvailability };
+    },
     getCameraPermission: async () => {
       if (mockPermission instanceof Error) throw mockPermission;
       return { state: mockPermission };
@@ -26,5 +31,21 @@ it.each(["unrecognized", null, new Error("native service unavailable")])(
     expect(await createAndroidBackgroundNative().cameraPermission!()).toBe(
       "unknown"
     );
+  }
+);
+
+it.each([
+  ["available", "denied", "available"],
+  ["absent", "granted", "absent"],
+  [null, "granted", "unknown"],
+  [new Error("native camera service unavailable"), "denied", "unknown"],
+])(
+  "projects physical camera state %s independently of permission %s",
+  async (camera, permission, expected) => {
+    mockAvailability = camera;
+    mockPermission = permission;
+    const native = createAndroidBackgroundNative();
+    expect(await native.cameraAvailability!()).toBe(expected);
+    expect(await native.cameraPermission!()).toBe(permission);
   }
 );
