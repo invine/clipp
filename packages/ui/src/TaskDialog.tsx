@@ -16,6 +16,7 @@ export type TaskDialogProps = {
   className?: string;
   fullOnNarrow?: boolean;
   headerDismiss?: boolean;
+  brandedHeader?: boolean;
   showCancel?: boolean;
   initialFocusKey?: string;
   returnLabel?: string;
@@ -35,9 +36,10 @@ export function TaskDialog({
   className,
   fullOnNarrow = true,
   headerDismiss = false,
+  brandedHeader = false,
   showCancel = true,
   initialFocusKey,
-  returnLabel = "Close",
+  returnLabel = headerDismiss ? "Close details" : "Close",
   focusVersion,
 }: TaskDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -102,20 +104,22 @@ export function TaskDialog({
         onKeyDown={handleKeyDown}
       >
         <header className="task-dialog-header">
+          {brandedHeader && <span className="task-dialog-brand">Clipp</span>}
           {onDismiss && (
             <button
               data-task-return=""
               ref={returnRef}
               type="button"
-              aria-label={headerDismiss ? "Close details" : undefined}
+              aria-label={headerDismiss ? returnLabel : undefined}
               className={headerDismiss ? "task-dialog-header-close" : undefined}
               onClick={onDismiss}
             >
               {headerDismiss ? "×" : returnLabel}
             </button>
           )}
-          <h2 id={titleId}>{title}</h2>
+          {!brandedHeader && <h2 id={titleId}>{title}</h2>}
         </header>
+        {brandedHeader && <h2 id={titleId}>{title}</h2>}
         {children}
         {showCancel && (
           <button

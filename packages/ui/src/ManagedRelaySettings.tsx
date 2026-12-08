@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useSyncExternalStore } from "react";
+import React, { useState, useEffect, useId, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { TaskDialog } from "./TaskDialog";
 import { Icon } from "./controls";
@@ -81,6 +81,9 @@ export function ManagedRelaySettings({
     endpoint = "",
     peerId = "",
   } = draft?.raw ?? {};
+  const adding = taskPresentation && editing === "new";
+  const descriptionId = useId();
+  const endpointHintId = useId();
   const busy = Boolean(draft?.pending);
   useEffect(() => {
     session.relay.reconcile(configurations);
@@ -159,12 +162,25 @@ export function ManagedRelaySettings({
     session.relay.dismiss();
     session.back();
   };
+  function discard() {
+    session.relay.discard();
+    session.back();
+  }
   function renderEditor() {
+    const Editor = adding ? "form" : "div";
     return (
-      <div
-        className="relay-card relay-card-editing managed-relay-editor"
+      <Editor
+        className={
+          adding
+            ? "relay-add-form"
+            : "relay-card relay-card-editing managed-relay-editor"
+        }
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (!taskPresentation && event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
             dismiss();
@@ -180,8 +196,15 @@ export function ManagedRelaySettings({
           </>
         )}
         <label>
-          Name{" "}
+          {adding ? (
+            <span>
+              Name <small>(optional)</small>
+            </span>
+          ) : (
+            "Name"
+          )}
           <input
+            placeholder={adding ? "e.g. Office relay" : undefined}
             data-session-focus="relay:name"
             value={name}
             onChange={(event) =>
@@ -205,8 +228,10 @@ export function ManagedRelaySettings({
         </label>
         {kind === "explicit" && (
           <label>
-            Peer ID{" "}
+            Peer ID
             <input
+              spellCheck={false}
+              autoCapitalize="none"
               data-session-focus="relay:peer-id"
               value={peerId}
               onChange={(event) =>
@@ -219,19 +244,46 @@ export function ManagedRelaySettings({
           {kind === "managed"
             ? "HTTPS discovery URL"
             : "Complete multiaddrs, one per line"}
-          <textarea
-            data-session-focus="relay:endpoint"
-            value={endpoint}
-            onChange={(event) =>
-              session.relay.change("endpoint", event.target.value)
-            }
-          />
+          {adding && kind === "managed" ? (
+            <input
+              data-session-focus="relay:endpoint"
+              type="text"
+              inputMode="url"
+              spellCheck={false}
+              autoCapitalize="none"
+              placeholder="https://relay.example.com/v1/relay"
+              aria-describedby={endpointHintId}
+              value={endpoint}
+              onChange={(event) =>
+                session.relay.change("endpoint", event.target.value)
+              }
+            />
+          ) : (
+            <textarea
+              data-session-focus="relay:endpoint"
+              spellCheck={false}
+              autoCapitalize="none"
+              aria-describedby={adding ? endpointHintId : undefined}
+              value={endpoint}
+              onChange={(event) =>
+                session.relay.change("endpoint", event.target.value)
+              }
+            />
+          )}
         </label>
+        {adding && (
+          <p id={endpointHintId} className="relay-endpoint-hint">
+            {kind === "managed"
+              ? "Use the /v1/relay URL from your relay operator."
+              : "Each address must end with /p2p/ followed by the Peer ID above."}
+          </p>
+        )}
+        {adding && renderFeedback()}
         <div className="managed-relay-editor-actions">
           <button
             className="primary-button compact-button"
-            type="button"
-            onClick={() => void save()}
+            type={adding ? "submit" : "button"}
+            onClick={adding ? undefined : () => void save()}
             disabled={
               busy ||
               draft?.unavailable ||
@@ -241,23 +293,18 @@ export function ManagedRelaySettings({
           >
             Save
           </button>
-          {!taskPresentation && (
-            <>
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => {
-                  session.relay.discard();
-                  session.back();
-                }}
-                disabled={busy}
-              >
-                Cancel
-              </button>
-            </>
+          {(adding || !taskPresentation) && (
+            <button
+              className="text-button"
+              type="button"
+              onClick={discard}
+              disabled={busy}
+            >
+              {adding ? "Discard draft" : "Cancel"}
+            </button>
           )}
         </div>
-      </div>
+      </Editor>
     );
   }
   function renderFeedback() {
@@ -488,20 +535,27 @@ export function ManagedRelaySettings({
         (taskPresentation
           ? createPortal(
               <TaskDialog
-                title="Relay configuration"
+                title={adding ? "Add relay" : "Relay configuration"}
+                className={adding ? "relay-add-dialog" : undefined}
+                brandedHeader={adding}
+                headerDismiss={adding}
+                descriptionId={adding ? descriptionId : undefined}
+                showCancel={!adding}
                 pending={busy}
                 initialFocusKey="relay:name"
                 originKey={activeTask?.origin}
                 returnLabel="Close relay editor"
                 onDismiss={dismiss}
                 cancelLabel="Cancel relay edit"
-                onCancel={() => {
-                  session.relay.discard();
-                  session.back();
-                }}
+                onCancel={discard}
               >
+                {adding && (
+                  <p id={descriptionId} className="relay-add-lead">
+                    Connect devices when a direct connection is unavailable.
+                  </p>
+                )}
                 {renderEditor()}
-                {renderFeedback()}
+                {!adding && renderFeedback()}
               </TaskDialog>,
               document.body
             )

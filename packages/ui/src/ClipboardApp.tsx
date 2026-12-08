@@ -3238,7 +3238,7 @@ export function ClipboardApp({
             focusVersion={sessionState.navigationVersion}
             pending={false}
             originKey={activeTask?.origin}
-            returnLabel="Back to History"
+            returnLabel="Close details"
             onDismiss={() => session.back()}
             cancelLabel="Close details"
             onCancel={() => session.back()}

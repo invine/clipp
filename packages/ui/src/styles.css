@@ -5431,3 +5431,105 @@ html[data-host-geometry="android"] .android-host {
 .history-grid .history-card:last-child {
   border-bottom: 0;
 }
+
+/* Add relay follows the compact form and branded header used for pairing. */
+.task-dialog-backdrop:has(.relay-add-dialog) {
+  background: rgb(22 21 28 / 32%);
+  backdrop-filter: none;
+}
+.task-dialog.relay-add-dialog {
+  --relay-gutter: 24px;
+  width: min(478px, 100%);
+  padding: 0 0 var(--relay-gutter);
+  border-radius: 12px;
+  background: var(--clipp-field);
+  box-shadow: 0 3px 10px rgb(20 20 32 / 6%);
+}
+.relay-add-dialog .task-dialog-header {
+  margin: 0 0 var(--relay-gutter);
+  padding: 4px 12px 4px var(--relay-gutter);
+  border-bottom: 1px solid var(--clipp-border);
+}
+.task-dialog-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.task-dialog-brand::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  background: url("../../../clipp-electron-icons-bundle/clipp-purple-64.png")
+    center / contain no-repeat;
+}
+.relay-add-dialog > :is(h2, .relay-add-lead, .relay-add-form) {
+  width: min(calc(100% - 2 * var(--relay-gutter)), 640px);
+  margin-inline: auto;
+}
+.relay-add-dialog > h2 {
+  margin-block: 0;
+  font-size: 1.625rem;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+.relay-add-lead {
+  margin-block: 8px 20px;
+  color: var(--clipp-text-muted);
+  font-size: 0.9375rem;
+}
+.relay-add-form {
+  display: grid;
+  gap: 16px;
+}
+.relay-add-form label {
+  gap: 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.relay-add-form small,
+.relay-endpoint-hint {
+  color: var(--clipp-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.relay-add-form :is(input, select, textarea) {
+  padding: 9px 12px;
+  border: 1px solid var(--clipp-border);
+  border-radius: var(--md-radius-md);
+  background: var(--clipp-field);
+  color: var(--clipp-text);
+  font: 400 0.9375rem/1.4 var(--clipp-font);
+}
+.relay-add-dialog .relay-add-form :is(input, select) {
+  min-height: max(42px, var(--clipp-target-min));
+}
+.relay-add-form textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+.relay-endpoint-hint {
+  margin: -10px 0 0;
+}
+.relay-add-form .managed-relay-editor-actions button {
+  min-height: max(42px, var(--clipp-target-min));
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+}
+.relay-add-form .managed-relay-editor-actions .text-button {
+  background: var(--clipp-surface-raised);
+  color: var(--clipp-text);
+}
+.task-dialog-full .relay-add-dialog {
+  --relay-gutter: 18px;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.task-dialog-full .relay-add-dialog h2 {
+  font-size: 1.5rem;
+}

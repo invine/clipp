@@ -4,6 +4,12 @@ import { ClipboardApp } from "../../../packages/ui/src/ClipboardApp";
 import { parseUiDestination } from "../../../packages/ui/src/uiDestination";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
 import type { RelayActionResult } from "../../../packages/core/network/relayActions";
+import type { RelayConfiguration } from "../../../packages/core/network/managedRelays";
+import {
+  applyRelayMutation,
+  type RelayMutation,
+  type RelayMutationResult,
+} from "../../../packages/core/network/relayMutations";
 import type { ClipboardAppProps } from "../../../packages/ui/src/ClipboardApp";
 import "../../../packages/ui/src/styles.css";
 import "../../../packages/ui/src/host.css";
@@ -13,6 +19,7 @@ const managed = new URLSearchParams(location.search).has("managed");
 const summary = new URLSearchParams(location.search).has("summary");
 const emptyManaged = new URLSearchParams(location.search).has("empty");
 const longIdentity = new URLSearchParams(location.search).has("long");
+const controlled = new URLSearchParams(location.search).has("controlled");
 let resolveSave: ((value?: string[]) => void) | undefined;
 let rejectSave: ((reason: Error) => void) | undefined;
 const session = createUiSession();
@@ -46,6 +53,36 @@ function Scenario() {
   const [owner, setOwner] = useState<object>({});
   const [changed, setChanged] = useState(false);
   const [effects, setEffects] = useState<string[]>([]);
+  const [saved, setSaved] = useState<RelayConfiguration[]>([]);
+  const [mutations, setMutations] = useState<RelayMutation[]>([]);
+  const [settle, setSettle] = useState<(() => void) | null>(null);
+
+  function requestMutation(mutation: RelayMutation) {
+    setMutations((previous) => [...previous, mutation]);
+    return new Promise<RelayMutationResult>((resolve) => {
+      setSettle(() => () => {
+        setSettle(null);
+        try {
+          const configurations = applyRelayMutation(saved, mutation);
+          setSaved(configurations);
+          resolve({
+            status: "applied",
+            configurations,
+            configurationApplied: true,
+            credentialsRemoved: [],
+          });
+        } catch (error) {
+          resolve({
+            status: "rejected",
+            configurations: saved,
+            configurationApplied: false,
+            credentialsRemoved: [],
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+    });
+  }
   return (
     <>
       <div className="ui-scenario-controls" data-task-scenario-controls>
@@ -74,6 +111,16 @@ function Scenario() {
         <output data-testid="relay-workspace-effects">
           {effects.join(",")}
         </output>
+        {controlled && (
+          <>
+            <output data-testid="relay-mutations">
+              {JSON.stringify(mutations)}
+            </output>
+            <button onClick={() => settle?.()} disabled={!settle}>
+              Complete relay mutation
+            </button>
+          </>
+        )}
         <button onClick={() => setOwner({})}>Replace runtime owner</button>
         <button onClick={() => setChanged(true)}>
           Update relay observations
@@ -130,6 +177,7 @@ function Scenario() {
         {...(managed
           ? {
               managedRelayConfigurations: [
+                ...saved,
                 ...(summary
                   ? ["b", "c", "d"].map((key) => ({
                       key,
@@ -154,6 +202,12 @@ function Scenario() {
                     ]),
               ],
               managedRelayStates: [
+                ...saved.map(({ key, name, kind }) => ({
+                  key,
+                  name,
+                  kind,
+                  status: "connecting" as const,
+                })),
                 ...(summary
                   ? [
                       {
@@ -179,13 +233,15 @@ function Scenario() {
                   status: "login_needed" as const,
                 },
               ],
-              onMutateManagedRelay: async () => ({
-                status: "rejected" as const,
-                configurations: [],
-                configurationApplied: false,
-                credentialsRemoved: [],
-                error: "Rejected",
-              }),
+              onMutateManagedRelay: controlled
+                ? requestMutation
+                : async () => ({
+                    status: "rejected" as const,
+                    configurations: [],
+                    configurationApplied: false,
+                    credentialsRemoved: [],
+                    error: "Rejected",
+                  }),
               onManagedRelayAccount: async (key: string) => {
                 setEffects((previous) => [...previous, `account:${key}`]);
                 return { status: "portal-opened" as const };

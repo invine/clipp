@@ -519,3 +519,173 @@ test("empty relay state is centered and offers setup for both relay surfaces", a
       ).toBeVisible();
   }
 });
+
+test("Add relay keeps the selected type and draft across compact dismissal, then discards on request", async ({
+  page,
+}) => {
+  await page.goto("/relay-address.html?managed&empty");
+  const add = page.getByRole("button", { name: "Add relay", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  await add.click();
+  await expect(dialog.getByLabel("Name (optional)")).toBeFocused();
+  await dialog.getByRole("combobox").selectOption("explicit");
+  const addresses = dialog.getByRole("textbox", {
+    name: /Complete multiaddrs/,
+  });
+  await addresses.fill("/ip4/192.0.2.1/tcp/4001/p2p/example");
+  await page.setViewportSize({ width: 390, height: 520 });
+  await addresses.press("Escape");
+  await expect(add).toBeFocused();
+  await add.press("Enter");
+  await expect(addresses).toHaveValue("/ip4/192.0.2.1/tcp/4001/p2p/example");
+  await dialog.getByRole("button", { name: "Discard draft" }).click();
+  await add.click();
+  const url = dialog.getByRole("textbox", { name: "HTTPS discovery URL" });
+  await expect(url).toHaveValue("");
+  await url.fill("https://relay.example/v1/relay");
+  await url.press("Enter");
+  await expect(dialog.getByRole("alert")).toContainText("Rejected");
+  await expect(url).toHaveValue("https://relay.example/v1/relay");
+});
+
+test("authenticated discovery returns focus to each opener and preserves its draft across widths", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1101, height: 800 });
+  await page.goto("/relay-address.html?managed&empty");
+  const headerAdd = page.getByRole("button", {
+    name: "Add relay",
+    exact: true,
+  });
+  const emptyAdd = page.getByRole("button", {
+    name: "+ Add relay",
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  const close = dialog.getByRole("button", { name: "Close relay editor" });
+  const discard = dialog.getByRole("button", { name: "Discard draft" });
+  const name = dialog.getByRole("textbox", { name: "Name (optional)" });
+  const url = dialog.getByRole("textbox", { name: "HTTPS discovery URL" });
+
+  await emptyAdd.click();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("");
+  await expect(url).toHaveValue("");
+  const type = dialog.getByLabel("Type");
+  await expect(type).toHaveValue("managed");
+  for (const field of [name, type, url])
+    expect((await field.boundingBox())!.height).toBeGreaterThanOrEqual(42);
+  await page.keyboard.press("Shift+Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(discard).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+
+  await name.fill("Office relay");
+  await url.fill("https://office.example/v1/relay");
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBe(478);
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBe(1100);
+  await page.setViewportSize({ width: 390, height: 315 });
+  await discard.scrollIntoViewIfNeeded();
+  await expect(discard).toBeInViewport();
+  await close.click();
+  await expect(emptyAdd).toBeFocused();
+
+  await headerAdd.press("Enter");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("Office relay");
+  await expect(url).toHaveValue("https://office.example/v1/relay");
+  await url.press("Escape");
+  await expect(headerAdd).toBeFocused();
+  await headerAdd.click();
+  await expect(url).toHaveValue("https://office.example/v1/relay");
+  await discard.click();
+  await headerAdd.click();
+  await expect(name).toHaveValue("");
+  await expect(url).toHaveValue("");
+});
+
+test("authenticated discovery rejects the invalid endpoint, then saves once on correction", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  const add = page.getByRole("button", { name: "Add relay", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  const url = dialog.getByRole("textbox", { name: "HTTPS discovery URL" });
+  const name = dialog.getByRole("textbox", { name: "Name (optional)" });
+  const save = dialog.getByRole("button", { name: "Save" });
+  const discard = dialog.getByRole("button", { name: "Discard draft" });
+  const mutations = page.getByTestId("relay-mutations");
+  const completeMutation = page.getByText("Complete relay mutation", {
+    exact: true,
+  });
+
+  await add.click();
+  await expect(name).toHaveValue("");
+  await expect(url).toHaveValue("");
+  await expect(mutations).toHaveText("[]");
+  const badEndpoint = "http://relay.example.com/relay";
+  await url.fill(badEndpoint);
+  await url.press("Enter");
+  await expect(save).toBeDisabled();
+  await expect(discard).toBeDisabled();
+  await url.press("Enter");
+  await save.press("Enter");
+  await expect
+    .poll(async () => JSON.parse((await mutations.textContent()) ?? "[]"))
+    .toEqual([
+      {
+        type: "add",
+        configuration: {
+          key: expect.any(String),
+          kind: "managed",
+          name: "",
+          discoveryUrl: badEndpoint,
+        },
+      },
+    ]);
+  await completeMutation.evaluate((element: HTMLButtonElement) =>
+    element.click()
+  );
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("exact HTTPS /v1/relay endpoint");
+  await expect(url).toHaveValue(badEndpoint);
+  expect((await alert.boundingBox())?.y).toBeLessThan(
+    (await save.boundingBox())!.y
+  );
+
+  const endpoint = "https://relay.example.com/v1/relay";
+  await url.fill(endpoint);
+  await url.press("Enter");
+  await expect(save).toBeDisabled();
+  await completeMutation.evaluate((element: HTMLButtonElement) =>
+    element.click()
+  );
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(endpoint, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Connecting", { exact: true })).toBeVisible();
+
+  await add.click();
+  await name.fill("Office relay");
+  await url.fill("https://office.example.com/v1/relay");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await completeMutation.evaluate((element: HTMLButtonElement) =>
+    element.click()
+  );
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Office relay", { exact: true })).toBeVisible();
+  const requested = JSON.parse((await mutations.textContent()) ?? "[]");
+  expect(requested.map(({ type }: { type: string }) => type)).toEqual([
+    "add",
+    "add",
+    "add",
+  ]);
+  expect(requested[1].configuration).toMatchObject({
+    name: "",
+    discoveryUrl: endpoint,
+  });
+});
