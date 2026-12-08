@@ -1,6 +1,6 @@
 # Add relay
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Problem Statement
 
@@ -51,4 +51,4 @@ The Relays inventory layout, existing relay edit and legacy relay-address interf
 
 ## Further Notes
 
-The shared implementation and a compact draft regression are already present as working-tree changes. The tickets describe the acceptance and remaining integration work for the next chat. See the [handoff](README.md) for checkout state and prior verification.
+Both tickets are resolved on the integration branch. The [implementation record](README.md#implementation) identifies the verified source revision and evidence. The [original handoff](README.md#original-handoff) records the starting checkout and prior verification.
