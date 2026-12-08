@@ -31,7 +31,9 @@ function browserFixture() {
 it("delivers the exact popup draft to the newly activated tab only once", async () => {
   const { browser, activatePage, entries } = browserFixture();
   const intent = { identityId: "local", draft: "  a partially typed target\n" };
-  expect(await browser.open(intent, new AbortController().signal)).toBe(true);
+  expect(await browser.open(intent, new AbortController().signal)).toBe(
+    "opened"
+  );
   expect(activatePage).toHaveBeenCalledWith(71);
   const claim = await Promise.all([
     browser.claim(72),
@@ -48,7 +50,9 @@ it("lets the activated page claim the draft before popup activation returns", as
   activatePage.mockImplementationOnce(async (tabId) => {
     expect(await browser.claim(tabId)).toEqual(intent);
   });
-  expect(await browser.open(intent, new AbortController().signal)).toBe(true);
+  expect(await browser.open(intent, new AbortController().signal)).toBe(
+    "opened"
+  );
 });
 
 it("retires a refused tab activation and closes the unused tab", async () => {
@@ -62,6 +66,22 @@ it("retires a refused tab activation and closes the unused tab", async () => {
   expect(entries).toEqual({});
   expect(closePage).toHaveBeenCalledWith(71);
   controller.abort();
-  expect(await browser.open(draft, controller.signal)).toBe(false);
+  expect(await browser.open(draft, controller.signal)).toBe("cancelled");
   expect(createPage).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the first pending popup draft when a second popup tries to open before the first claim", async () => {
+  const { browser, createPage, activatePage } = browserFixture();
+  createPage.mockResolvedValueOnce(71).mockResolvedValueOnce(72);
+  const first = { identityId: "local", draft: "first target" };
+  const second = { identityId: "local", draft: "second target" };
+  const signal = new AbortController().signal;
+
+  await browser.open(first, signal);
+  expect(await browser.open(second, signal)).toBe("busy");
+  expect(activatePage).toHaveBeenCalledTimes(1);
+  expect(await browser.claim(71)).toEqual(first);
+
+  await browser.open(second, signal);
+  expect(await browser.claim(72)).toEqual(second);
 });

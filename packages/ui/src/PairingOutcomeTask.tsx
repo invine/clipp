@@ -59,11 +59,17 @@ function outcomeView({
       (entry) => entry.targetPeerId === submission.targetPeerId
     )
   )
-    return {
-      title: "No response observed",
-      lead: "Waiting ended without an observed response. Check the other device before sending another request.",
-      action: "Back to pairing",
-    };
+    return outcome?.waitingEnded
+      ? {
+          title: "No response observed",
+          lead: "Waiting ended without an observed response. Check the other device before sending another request.",
+          action: "Back to pairing",
+        }
+      : {
+          title: "Pairing status unavailable",
+          lead: "Check Devices for current pairing status, or return to pairing with a fresh code.",
+          action: "Back to Devices",
+        };
   return {
     title: "Waiting for approval",
     lead: `Open Devices on ${remoteName || "the other device"} and approve the request from ${localDeviceName}. You can close this window while you wait.`,

@@ -109,7 +109,7 @@ test("a stale rejection does not replace waiting and a lost response is distinct
       .first()
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Waiting disappeared" }).click();
+  await page.getByRole("button", { name: "Target wait expired" }).click();
   const ended = page.getByRole("dialog", { name: "No response observed" });
   await expect(ended).toContainText(
     "Waiting ended without an observed response"
@@ -125,6 +125,25 @@ test("a stale rejection does not replace waiting and a lost response is distinct
   await expect(
     page.getByRole("dialog", { name: "Pair another device" })
   ).toBeVisible();
+});
+
+test("a dismissed decline does not become an unobserved response", async ({
+  page,
+}) => {
+  await submitTrackedPairing(page);
+  await page.getByRole("button", { name: "Target declined" }).click();
+  const decline = page.getByRole("dialog", { name: "Request declined" });
+  await decline.getByRole("button", { name: "Close Pairing" }).click();
+  await page.getByRole("button", { name: /^Dismiss notice for / }).click();
+  await expect(page.getByText("Rejection response received.")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Pair this device" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Pairing status unavailable" })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "No response observed" })
+  ).toHaveCount(0);
 });
 
 test("starting another draft leaves the signed request active even when a newer task opens", async ({

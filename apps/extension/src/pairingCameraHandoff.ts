@@ -37,24 +37,39 @@ export function createPairingCameraHandoff({
     });
   }
   return {
-    async open(intent: PairingCameraIntent, signal: AbortSignal) {
-      if (signal.aborted) return false;
-      const tabId = await createPage();
+    async open(
+      intent: PairingCameraIntent,
+      signal: AbortSignal
+    ): Promise<"opened" | "cancelled" | "busy"> {
+      if (signal.aborted) return "cancelled";
+      let tabId: number | undefined;
       let activated = false;
       try {
-        await serialize(async () => {
-          if (signal.aborted) return;
+        const staged = await serialize(async () => {
+          const entry = (await storage.get(mailbox))[mailbox] as
+            { createdAt?: unknown } | undefined;
+          if (signal.aborted) return "cancelled";
+          if (
+            typeof entry?.createdAt === "number" &&
+            Date.now() - entry.createdAt <= lifetimeMs
+          )
+            return "busy";
+          const id = await createPage();
+          tabId = id;
+          if (signal.aborted) return "cancelled";
           await storage.set({
-            [mailbox]: { tabId, createdAt: Date.now(), ...intent },
+            [mailbox]: { tabId: id, createdAt: Date.now(), ...intent },
           });
+          return id;
         });
-        if (signal.aborted) return false;
+        if (typeof staged !== "number") return staged;
+        if (signal.aborted) return "cancelled";
         // Activating the tab closes the popup. Save and release the lock first.
-        await activatePage(tabId);
+        await activatePage(staged);
         activated = true;
-        return true;
+        return "opened";
       } finally {
-        if (!activated)
+        if (!activated && tabId !== undefined)
           await Promise.allSettled([take(tabId), closePage(tabId)]);
       }
     },

@@ -33,6 +33,11 @@ const props: ClipboardAppProps = {
   onAccept: unavailable,
   onReject: unavailable,
   onPairText: async () => ({ ok: false, error: "outcome_unconfirmed" }),
+  onDismissPairingOutcome: async (target) => {
+    if (target !== firstPeer) return false;
+    publishOutgoing({ revision: 15, waiting: [], outcomes: [] });
+    return true;
+  },
   onRequestPairingCode: unavailable,
   onCopyPairingText: unavailable,
   onReuseClip: unavailable,
@@ -382,10 +387,22 @@ function ScenarioControls() {
       <button
         type="button"
         onClick={() =>
-          publishOutgoing({ revision: 21, waiting: [], outcomes: [rejection] })
+          publishOutgoing({
+            revision: 21,
+            waiting: [],
+            outcomes: [
+              rejection,
+              {
+                ...rejection,
+                targetPeerId: secondPeer,
+                response: null,
+                waitingEnded: true,
+              },
+            ],
+          })
         }
       >
-        Waiting disappeared
+        Target wait expired
       </button>
       <button
         type="button"

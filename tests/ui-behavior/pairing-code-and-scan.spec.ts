@@ -328,6 +328,29 @@ test("scan cancellation and camera failure stay distinct from a scanned Pairing 
   await expect(controls.getByTestId("pairing-effects")).toContainText("[]");
 });
 
+test("a busy camera leaves actionable feedback and retains the draft", async ({
+  page,
+}) => {
+  await page.goto("/pairing-code.html");
+  await page.getByRole("button", { name: "Pair this device" }).click();
+  const pairing = page.getByRole("dialog", { name: "Pair another device" });
+  const draft = pairing.getByRole("textbox", { name: "Pairing text" });
+  await draft.fill("other device draft");
+  const scan = pairing.getByRole("button", { name: "Scan QR code" });
+  await scan.click();
+  const controls = pairing.getByTestId("pairing-code-controls");
+  await controls.locator("summary").click();
+  await controls
+    .getByRole("button", { name: "Resolve scan: camera busy" })
+    .click();
+  await expect(pairing.getByRole("alert")).toContainText(
+    "Finish it, then retry, or paste pairing text."
+  );
+  await expect(scan).toBeEnabled();
+  await expect(draft).toHaveValue("other device draft");
+  await expect(controls.getByTestId("pairing-effects")).toHaveText("[]");
+});
+
 test("leaving the scan task retires capture so a late scan cannot submit", async ({
   page,
 }) => {

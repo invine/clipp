@@ -285,6 +285,16 @@ function PairingCodeControls() {
         onClick={() =>
           scanResults
             .shift()
+            ?.resolve({ status: "failed", error: "camera_busy" })
+        }
+      >
+        Resolve scan: camera busy
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          scanResults
+            .shift()
             ?.resolve({ status: "scanned", text: " scanned-target " })
         }
       >

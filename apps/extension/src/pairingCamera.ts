@@ -84,8 +84,10 @@ export function createExtensionPairingCamera(
       if (signal.aborted || document.visibilityState !== "visible")
         return { status: "cancelled" };
       if (surface === "popup") {
-        if (await browserPairingCameraHandoff().open(intent, signal))
-          window.close();
+        const result = await browserPairingCameraHandoff().open(intent, signal);
+        if (result === "busy")
+          return { status: "failed", error: "camera_busy" };
+        if (result === "opened") window.close();
         return { status: "cancelled" };
       }
       // The toolbar popup can lose its document to Chrome's permission prompt.
@@ -98,7 +100,7 @@ export function createExtensionPairingCamera(
             ? scanPairingQrWithCamera({ signal })
             : {
                 status: "failed" as const,
-                error: "camera_unavailable" as const,
+                error: "camera_busy" as const,
               }
       );
     },

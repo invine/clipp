@@ -289,13 +289,7 @@ async function performPairing({ electron, chrome }, bounded, until, discovery) {
     "pairing_fresh_counterpart_required"
   );
   await bounded(() => electron.click("Devices"));
-  await bounded(() => electron.click("Pair this device"));
-  await bounded(() =>
-    electron.click(
-      "Show my QR",
-      '[role="dialog"][aria-modal="true"]:has(h2:text-is("Pairing"))'
-    )
-  );
+  await bounded(() => electron.click("Show my QR"));
   await bounded(() => electron.click("Copy pairing text"));
   // The normal UI decoder and networking adapter validate this public signed
   // target before a request can arrive. Keep it in memory and out of receipts.
@@ -309,14 +303,11 @@ async function performPairing({ electron, chrome }, bounded, until, discovery) {
   await bounded(() =>
     electron.click("Close QR dialog", undefined, { ifPresent: true })
   );
-  await bounded(() =>
-    electron.click("Close Pairing", undefined, { ifPresent: true })
-  );
   await bounded(chrome.open);
-  for (const label of ["Devices", "Pair this device", "Paste pairing text"])
+  for (const label of ["Devices", "Pair this device"])
     await bounded(() => chrome.click(label));
   await bounded(() => chrome.typeTarget(target));
-  await bounded(() => chrome.click("Submit pairing text"));
+  await bounded(() => chrome.click("Send pairing request"));
   function route(state, peer) {
     const connection = state.peerConnections?.find(
       (value) => value.peerId === peer
@@ -343,11 +334,12 @@ async function performPairing({ electron, chrome }, bounded, until, discovery) {
       route(states[1], ids[0])
     );
   }, "pairing_signed_request_unobserved");
-  await bounded(() => chrome.click("Back to Pairing", { ifPresent: true }));
   await bounded(() => chrome.click("Close Pairing", { ifPresent: true }));
-  await bounded(() => electron.click("Requests"));
   await bounded(() =>
-    electron.click("Accept", `[data-session-focus="request:${ids[1]}"]`)
+    electron.click(
+      /^Approve request from /,
+      `[data-session-focus="request:${ids[1]}"]`
+    )
   );
   await until(async () => {
     const states = await read();
@@ -368,7 +360,6 @@ async function performPairing({ electron, chrome }, bounded, until, discovery) {
     );
   }, "pairing_reciprocal_membership_unobserved");
   await bounded(chrome.open);
-  await bounded(() => chrome.click("Requests"));
   await bounded(() => chrome.observeAcceptance(ids[0]));
   return {
     case: "chrome-electron-relay-accept",

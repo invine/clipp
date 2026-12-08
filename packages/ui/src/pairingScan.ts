@@ -2,6 +2,7 @@ export type PairingScanError =
   | "camera_permission_denied"
   | "camera_not_found"
   | "camera_unavailable"
+  | "camera_busy"
   | "camera_decode_failed";
 
 /** Capture completes before Pairing validation/submission starts. */
@@ -32,6 +33,8 @@ export function pairingScanErrorMessage(error: PairingScanError): string {
       return "Camera permission is required. Allow camera access for Clipp or use pairing text.";
     case "camera_not_found":
       return "No camera was found. Connect an available camera and try again, or paste pairing text.";
+    case "camera_busy":
+      return "Another camera scan is opening or in progress. Finish it, then retry, or paste pairing text.";
     case "camera_decode_failed":
       return "The camera frame could not be read. Try scanning again, or paste pairing text.";
     default:
