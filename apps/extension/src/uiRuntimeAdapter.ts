@@ -239,6 +239,7 @@ export function createExtensionUiAdapter(
       waiting: waiting,
       pairingErrors: pairingErrors,
       pairingOutcomes: pairingState?.outcomes,
+      pairingState: pairingState,
       peers: peers,
       connectionStateKnown: connectionStateKnown && !recovery.unavailable,
       peerConnections: peerConnections,

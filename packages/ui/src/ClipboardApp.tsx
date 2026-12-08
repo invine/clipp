@@ -48,6 +48,7 @@ import { TroubleshootingExport } from "./TroubleshootingExport";
 import type { RelayActionResult } from "../../core/network/relayActions";
 import { PairingCodeContent } from "./PairingCodeContent";
 import { PairingTaskDialog } from "./PairingTaskDialog";
+import { PairingOutcomeTask } from "./PairingOutcomeTask";
 import { usePairingCodeTask } from "./usePairingCodeTask";
 import type { PayloadCopyResult } from "../../core/clipboard/payloadCopy";
 import { pairingSubmissionMessage } from "./pairingFeedback";
@@ -376,6 +377,7 @@ export function ClipboardApp({
   waiting = [],
   pairingErrors = [],
   pairingOutcomes = [],
+  pairingState,
   requestsLoading = false,
   requestsUnavailable = false,
   onRetryRequests,
@@ -522,6 +524,21 @@ export function ClipboardApp({
     pairingTask.subscribe,
     pairingTask.getSnapshot,
     pairingTask.getSnapshot
+  );
+  const submission = pair.result?.ok ? pair.result.submission : undefined;
+  const outgoingPairing =
+    identityReady &&
+    submission &&
+    (!pairingState || pairingState.sessionId === submission.sessionId)
+      ? submission
+      : undefined;
+  const pairingMember = outgoingPairing
+    ? devices.find((device) => device.deviceId === outgoingPairing.targetPeerId)
+    : undefined;
+  const pairResult = submission && !outgoingPairing ? null : pair.result;
+  useLayoutEffect(
+    () => () => session.retirePairingActions(),
+    [runtimeOwner, session]
   );
   const pairingScan = usePairingScanBehavior({
     session,
@@ -1263,6 +1280,16 @@ export function ClipboardApp({
   function dismissNav() {
     session.close();
     setShowNav(false);
+  }
+
+  function returnFromPairing() {
+    session.back();
+    if (sessionState.destination !== "devices")
+      session.update({
+        destination: "devices",
+        showNav: false,
+        focusKey: "pairing-start",
+      });
   }
 
   async function submitPairText() {
@@ -3313,6 +3340,29 @@ export function ClipboardApp({
           document.body
         )}
       {activeTask?.kind === "pairing" &&
+        outgoingPairing &&
+        createPortal(
+          <PairingOutcomeTask
+            submission={outgoingPairing}
+            pairingState={pairingState}
+            member={pairingMember}
+            knownDevice={
+              pairingMember ??
+              pending.find(
+                (device) => device.deviceId === outgoingPairing.targetPeerId
+              )
+            }
+            localDeviceName={identity?.deviceName}
+            origin={activeTask.origin}
+            focusVersion={sessionState.navigationVersion}
+            onDevices={returnFromPairing}
+            onDismiss={() => session.back()}
+            onStartAgain={() => pairingTask.change(pair.raw)}
+          />,
+          document.body
+        )}
+      {activeTask?.kind === "pairing" &&
+        !outgoingPairing &&
         createPortal(
           <PairingTaskDialog
             title="Pair another device"
@@ -3404,14 +3454,14 @@ export function ClipboardApp({
                 <p role="status">Submitting pairing text…</p>
               ) : sessionState.pairingImport.pending ? (
                 <p role="status">Reading pairing input…</p>
-              ) : pair.result ? (
+              ) : pairResult ? (
                 <p
                   role="status"
                   className={
-                    pair.result.ok ? undefined : "pairing-receive-error"
+                    pairResult.ok ? undefined : "pairing-receive-error"
                   }
                 >
-                  {pairingSubmissionMessage(pair.result)}
+                  {pairingSubmissionMessage(pairResult)}
                 </p>
               ) : null}
               <div className="pairing-receive-actions">
@@ -3433,15 +3483,7 @@ export function ClipboardApp({
                     <button
                       type="button"
                       className="pairing-receive-secondary text-button"
-                      onClick={() => {
-                        session.back();
-                        if (sessionState.destination !== "devices")
-                          session.update({
-                            destination: "devices",
-                            showNav: false,
-                            focusKey: "pairing-start",
-                          });
-                      }}
+                      onClick={returnFromPairing}
                     >
                       Check Devices
                     </button>

@@ -185,6 +185,7 @@ export function createElectronUiRuntimeAdapter(
       waiting: state.waiting,
       pairingErrors: state.pairingErrors,
       pairingOutcomes: state.pairingState?.outcomes,
+      pairingState: state.pairingState,
       requestsLoading: recovery.loading,
       requestsUnavailable: recovery.unavailable || !state.pairingState,
       peers: state.peers,

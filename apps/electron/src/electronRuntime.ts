@@ -1757,12 +1757,21 @@ async function composeElectronRuntime(
       return { ok: false, error: "identity_unavailable" as const };
     try {
       await ensureMessagingStarted();
-      await importPairingTargetAndRequest({
+      const imported = await importPairingTargetAndRequest({
         text: txt,
         network: runtimeNetwork,
         request: pairingSessions.request,
       });
-      return { ok: true };
+      const { sessionId, revision } = pairingSessions.snapshot();
+      return {
+        ok: true,
+        submission: {
+          targetPeerId: imported.targetPeerId,
+          deviceNameHint: imported.deviceNameHint,
+          sessionId,
+          revision,
+        },
+      };
     } catch {
       return { ok: false, error: "dial_failed" as const };
     }

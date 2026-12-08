@@ -491,11 +491,12 @@ test("import recovery leaves the direct Pair draft editable and decoded QR uses 
     JSON.stringify([await text.inputValue()])
   );
   await controls
-    .getByRole("button", { name: "Resolve Pairing: success" })
+    .getByRole("button", { name: "Resolve Pairing: tracked" })
     .click();
   await expect(
-    dialog.getByRole("status").filter({
-      hasText: "Request submitted. Waiting for approval.",
-    })
+    page
+      .getByRole("dialog", { name: "Waiting for approval" })
+      .getByText(signedTarget.targetPeerId, { exact: true })
+      .first()
   ).toBeVisible();
 });

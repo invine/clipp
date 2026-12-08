@@ -95,8 +95,8 @@ public final class PairingElectronCounterpartTest {
         await("normal workspace", "!!document.querySelector('nav[aria-label=\"Clipp destinations\"]')");
         assertEquals("Normal HTTPS packaged origin", "https://localhost/", evaluate("location.origin + '/'"));
         destination("Devices");
-        await("full public local Peer ID", "!!document.querySelector('.peer-item.active .peer-sub[title]')");
-        selfPeer = evaluate("document.querySelector('.peer-item.active .peer-sub[title]').getAttribute('title')");
+        await("full public local Peer ID", "!!document.querySelector('.device-card-local .peer-sub[title]')");
+        selfPeer = evaluate("document.querySelector('.device-card-local .peer-sub[title]').getAttribute('title')");
         assertTrue("Actual public Android identity", selfPeer.matches("[A-Za-z0-9]{32,128}"));
         assertNotEquals("Independent actual applications", electronPeer, selfPeer);
         observations.put("androidPeerId", selfPeer).put("electronPeerId", electronPeer)
@@ -109,7 +109,6 @@ public final class PairingElectronCounterpartTest {
         assertTrue("Actual public QR-copy payload required", target.startsWith("clipp:pair:") && target.length() <= 65536);
         assertEquals("Fresh singleton Devices", "0", evaluate(remoteCards() + ".length"));
         openPaste(); replaceText(TEXT, target); submitAndRetain();
-        destination("Requests");
         await("current outgoing waiting", outcomeContains("Waiting for approval."));
         emit("request-waiting-root-electron-reject-required");
         await("validated rejection, no Membership", outcomeContains("Rejection response received.") + "&&"
@@ -119,7 +118,6 @@ public final class PairingElectronCounterpartTest {
         String dirty = "  newer unsubmitted " + nonce + "  ";
         // Create the newer raw draft BEFORE dismissing the terminal notice.
         replaceText(TEXT, dirty); backAndClosePairing();
-        destination("Requests");
         await("rejection notice still current", outcomeContains("Rejection response received."));
         tapButton("Dismiss notice for " + electronPeer);
         await("dismissed terminal notice", "!(" + outcomeCard() + ")");
@@ -127,7 +125,6 @@ public final class PairingElectronCounterpartTest {
         assertEquals("Unsubmitted whitespace-bearing draft retained", dirty, evaluate("(" + TEXT + ").value"));
         observations.put("dismissalAndNewerDraftRetained", true);
         replaceText(TEXT, target); submitAndRetain();
-        destination("Requests");
         await("fresh current waiting", outcomeContains("Waiting for approval."));
         emit("fresh-request-waiting-root-electron-accept-required");
         await("validated acceptance and authoritative Membership", outcomeContains("Acceptance response received.") + "&&"
@@ -195,15 +192,21 @@ public final class PairingElectronCounterpartTest {
     private void assertSoleCounterpart() throws Exception {
         await("one actual current Member in Devices", remoteCards() + ".length===1&&" + remoteCards()
             + "[0].querySelector('.peer-sub[title]')?.getAttribute('title')===" + JSONObject.quote(electronPeer));
-        assertEquals(selfPeer, evaluate("document.querySelector('.peer-item.active .peer-sub[title]').getAttribute('title')"));
+        assertEquals(selfPeer, evaluate("document.querySelector('.device-card-local .peer-sub[title]').getAttribute('title')"));
     }
-    private String remoteCards() { return "[...document.querySelectorAll('.peer-item:not(.active)')]"; }
+    private String remoteCards() { return "[...document.querySelectorAll('.device-card-trusted')]"; }
     private String outcomeCard() { return "document.querySelector('[data-pairing-target=" + JSONObject.quote(electronPeer) + "]')"; }
     private String outcomeContains(String text) { return "(!!(" + outcomeCard() + ")&&(" + outcomeCard() + ").textContent.includes(" + JSONObject.quote(text) + "))"; }
     private void destination(String name) throws Exception { tapButton(name); }
-    private void openPaste() throws Exception { destination("Devices"); tapButton("Pair this device"); await("Paste task", "!!(" + TEXT + ")"); }
+    private void openPaste() throws Exception {
+        tapButton("Pair this device");
+        String backToPairing = web.button("Back to pairing");
+        await("Pairing task", "!!(" + TEXT + ") || !!(" + backToPairing + ")");
+        if ("true".equals(evaluate("!!(" + backToPairing + ")"))) tapButton("Back to pairing");
+        await("Pairing form", "!!(" + TEXT + ")");
+    }
     private void backAndClosePairing() throws Exception { tapButton("Close Pairing"); await("no task", "!(" + DIALOG + ")"); }
-    private void submitAndRetain() throws Exception { tapButton("Send pairing request"); await("signed request sent", "[...document.querySelectorAll('[role=status]')].some(e=>e.textContent==='Request submitted. Waiting for approval.')"); backAndClosePairing(); }
+    private void submitAndRetain() throws Exception { tapButton("Send pairing request"); await("signed request sent", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'"); backAndClosePairing(); }
     private void replaceText(String element, String value) throws Exception {
         tap(element); check(); long down = SystemClock.uptimeMillis();
         for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {

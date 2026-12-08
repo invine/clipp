@@ -260,10 +260,11 @@ public final class NavigationTaskReflowTest {
         tap(web.button("Pair this device"));
         replaceText(textarea, signedTarget);
         tap(web.button("Send pairing request"));
-        awaitUi("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        awaitUi("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
         awaitUi("outgoing request does not add an incoming badge", "!!(" + badge + ") && (" + badge + ").textContent.trim() === 'Devices'");
         int beforeIncoming = 0;
         String raw = "  retained manual draft " + nonce + "  ";
+        tap(web.button("Back to pairing"));
         replaceText(textarea, raw);
         assertSameDocument();
         observe("n6-dirty-paste-before-genuine-arrival");

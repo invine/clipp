@@ -6,7 +6,10 @@ import {
   createPairingCode,
   type PairingCode,
 } from "../../../packages/core/pairing/qrCode";
-import { encodePairingTarget } from "../../../packages/core/pairing/v2";
+import {
+  decodePairingTarget,
+  encodePairingTarget,
+} from "../../../packages/core/pairing/v2";
 import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
 import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
@@ -254,6 +257,22 @@ function PairingCodeControls() {
         onClick={() => pairingResults.shift()?.resolve({ ok: true })}
       >
         Resolve Pairing: success
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const target = decodePairingTarget(pairingEffects.at(-1) ?? "");
+          pairingResults.shift()?.resolve({
+            ok: true,
+            submission: {
+              targetPeerId: target?.targetPeerId ?? incomingPeer,
+              sessionId: "pairing-code-runtime",
+              revision: 1,
+            },
+          });
+        }}
+      >
+        Resolve Pairing: tracked
       </button>
       <button type="button" onClick={replaceIdentity}>
         Replace Device Identity

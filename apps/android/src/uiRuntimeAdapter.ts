@@ -234,6 +234,7 @@ export function createAndroidUiRuntimeAdapter(
     waiting: state.waiting || [],
     pairingErrors: state.pairingErrors || [],
     pairingOutcomes: state.pairingState?.outcomes,
+    pairingState: state.pairingState,
     requestsLoading: recovery.loading,
     requestsUnavailable: recovery.unavailable || !state.pairingState,
     onRetryRequests: () => owner.retry(),

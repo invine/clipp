@@ -5,6 +5,11 @@ import { createUiSession } from "../../../packages/ui/src/uiSession";
 import type { ClipboardAppProps } from "../../../packages/ui/src/ClipboardApp";
 import { createScriptedUiRuntimeAdapter } from "../../../packages/ui/src/scriptedUiRuntimeAdapter";
 import type { PairingSubmissionResult } from "../../../packages/core/pairing/results";
+import type {
+  Device,
+  PairingOutcome,
+  PairingOutcomeSnapshot,
+} from "../../../packages/ui/src/types";
 import "../../../packages/ui/src/styles.css";
 import "../../../packages/ui/src/host.css";
 import "./scenario.css";
@@ -36,6 +41,48 @@ const props: ClipboardAppProps = {
   onClearAll: unavailable,
 };
 const adapter = createScriptedUiRuntimeAdapter(props);
+const firstPeer = "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex";
+const secondPeer = "12D3KooWMPoirWdaRggouABdceTnMFz2SXT7KbVw9N2mEuqfyzRC";
+const pairingSessionId = "outgoing-pairing-runtime";
+const pairingState: PairingOutcomeSnapshot = {
+  sessionId: pairingSessionId,
+  revision: 10,
+  waiting: [{ targetPeerId: firstPeer, expiresAtUnixMs: 1_900_000_000_000 }],
+  outcomes: [],
+  errors: [],
+};
+const firstPairing = {
+  ok: true as const,
+  submission: {
+    targetPeerId: firstPeer,
+    deviceNameHint: "Phone",
+    sessionId: pairingSessionId,
+    revision: 10,
+  },
+};
+
+function publishOutgoing(
+  state: Partial<PairingOutcomeSnapshot>,
+  devices: Device[] = []
+) {
+  const snapshot = { ...pairingState, ...state };
+  adapter.publish({
+    ...props,
+    devices,
+    pairingState: snapshot,
+    waiting: snapshot.waiting,
+    pairingOutcomes: snapshot.outcomes,
+    pairingErrors: snapshot.errors,
+  });
+}
+
+const otherPhone = { deviceId: secondPeer, deviceName: "Phone" };
+const rejection: PairingOutcome = {
+  targetPeerId: firstPeer,
+  response: "rejected",
+  waitingEnded: false,
+  recovering: false,
+};
 
 function publishConnection(
   mode:
@@ -245,6 +292,112 @@ function ScenarioControls() {
         Open Requests notification
       </button>
       <output data-testid="navigation-result">{navigationResult}</output>
+      <button
+        type="button"
+        onClick={() => {
+          publishOutgoing({});
+          settle(firstPairing);
+        }}
+      >
+        Resolve tracked Pairing
+      </button>
+      <button
+        type="button"
+        onClick={() => publishOutgoing({ revision: 11 }, [otherPhone])}
+      >
+        Other phone admitted
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          publishOutgoing(
+            {
+              revision: 12,
+              waiting: [],
+              outcomes: [
+                { ...rejection, response: "accepted", recovering: true },
+              ],
+            },
+            [otherPhone]
+          )
+        }
+      >
+        Target accepted with storage retry
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          publishOutgoing(
+            { revision: 13, waiting: [], outcomes: [rejection] },
+            [
+              otherPhone,
+              {
+                deviceId: firstPeer,
+                deviceName: "Phone",
+                localAlias: "Travel phone",
+              },
+            ]
+          )
+        }
+      >
+        Target membership confirmed
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          publishOutgoing({ revision: 9, waiting: [], outcomes: [rejection] })
+        }
+      >
+        Earlier rejection observation
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          publishOutgoing({ revision: 14, waiting: [], outcomes: [rejection] })
+        }
+      >
+        Target declined
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const revision = 20;
+          publishOutgoing({
+            revision,
+            waiting: [{ ...pairingState.waiting[0], targetPeerId: secondPeer }],
+            outcomes: [rejection],
+          });
+          settle({
+            ok: true,
+            submission: {
+              targetPeerId: secondPeer,
+              sessionId: pairingSessionId,
+              revision,
+            },
+          });
+        }}
+      >
+        Resolve second tracked Pairing
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          publishOutgoing({ revision: 21, waiting: [], outcomes: [rejection] })
+        }
+      >
+        Waiting disappeared
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          adapter.publish({
+            ...props,
+            identity: { deviceId: "rotated-device", deviceName: "New device" },
+          })
+        }
+      >
+        Rotate Device Identity
+      </button>
       <h2>Requested Pairing effects</h2>
       <output data-testid="pairing-effects" aria-live="polite">
         {JSON.stringify(effects)}

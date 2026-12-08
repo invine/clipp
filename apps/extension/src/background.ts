@@ -1759,12 +1759,21 @@ chrome.runtime.onMessage.addListener(
           if (!target) throw new Error("invalid_pairing_target");
           if (target.targetPeerId === id.deviceId)
             throw new Error("self_target");
-          await importPairingTargetAndRequest({
+          const imported = await importPairingTargetAndRequest({
             text: msg.pairingText,
             network: extensionNetwork,
             request: pairingSessions.request,
           });
-          sendResponse({ ok: true });
+          const { sessionId, revision } = pairingSessions.snapshot();
+          sendResponse({
+            ok: true,
+            submission: {
+              targetPeerId: imported.targetPeerId,
+              deviceNameHint: imported.deviceNameHint,
+              sessionId,
+              revision,
+            },
+          });
         } catch (error) {
           sendResponse({ ok: false, error: (error as Error).message });
         }

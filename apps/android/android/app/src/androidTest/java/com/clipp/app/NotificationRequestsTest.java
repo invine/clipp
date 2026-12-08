@@ -176,7 +176,8 @@ public final class NotificationRequestsTest {
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
         web.tap(web.button("Send pairing request"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -208,9 +209,9 @@ public final class NotificationRequestsTest {
             }
             throw failure;
         }
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         Log.i(TAG, "genuine-notification-requests-back-pass nonce=" + nonce + " notificationId=" + posted.getId());
@@ -227,7 +228,8 @@ public final class NotificationRequestsTest {
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
         web.tap(web.button("Send pairing request"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -245,9 +247,9 @@ public final class NotificationRequestsTest {
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         expandNotificationsWithCompletionWitness();
         awaitWindowedRootSelection(posted, textarea, draft);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         assertTrue("Original150s method boundary remains authoritative", SystemClock.uptimeMillis() < windowedJourneyEnd);
@@ -266,7 +268,8 @@ public final class NotificationRequestsTest {
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
         web.tap(web.button("Send pairing request"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -283,9 +286,9 @@ public final class NotificationRequestsTest {
         assertEquals("Arrival keeps the task visible", "Pair another device", web.evaluate(
             "(() => { const d=document.querySelector('[role=dialog][aria-modal=true]'); return d ? document.getElementById(d.getAttribute('aria-labelledby'))?.textContent : null; })()"));
         selectCurrentNativeNotificationBody(posted, textarea, draft);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
-        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Accept' && !e.disabled)");
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        web.await("actual authoritative Requests after OS selection", "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')");
+        web.await("current request remains unadmitted", "[...(" + card + ").querySelectorAll('button')].some(e => e.textContent.trim() === 'Approve' && !e.disabled)");
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         web.await("normal native Back restores same dirty editor", "!!(" + textarea + ") && " + textarea + ".value === " + JSONObject.quote(draft));
         assertTrue("Original150s method boundary remains authoritative", SystemClock.uptimeMillis() < windowedJourneyEnd);
@@ -305,7 +308,8 @@ public final class NotificationRequestsTest {
         instrumentation.sendStringSync(target);
         web.await("actual public target entered", textarea + ".value === " + JSONObject.quote(target));
         web.tap(web.button("Send pairing request"));
-        web.await("actual outgoing signed request submitted", "[...document.querySelectorAll('[role=status]')].some(e => e.textContent === 'Request submitted. Waiting for approval.')");
+        web.await("actual outgoing signed request submitted", "document.querySelector('[data-task-dialog] h2')?.textContent === 'Waiting for approval'");
+        web.tap(web.button("Back to pairing"));
         String draft = "retained notification draft " + nonce;
         web.tap(textarea);
         instrumentation.sendStringSync(draft);
@@ -898,8 +902,8 @@ public final class NotificationRequestsTest {
             .put("readyElapsedRealtimeMs", readyElapsed).put("expiresElapsedRealtimeMs", endElapsed);
         assertTrue("Bounded known readiness fields only", metadata.toString().getBytes(StandardCharsets.UTF_8).length <= 4096);
         Log.i(TAG, "root-selection-ready nonce=" + nonce + " metadata=" + metadata);
-        String card = "[...document.querySelectorAll('.pending-card')].find(e => e.querySelector('.peer-sub')?.getAttribute('title') === " + JSONObject.quote(peerId) + ")";
-        String actualRequests = "document.querySelector('h1')?.textContent === 'Requests' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')";
+        String card = "[...document.querySelectorAll('.device-request-row')].find(e => e.querySelector('dd')?.textContent === " + JSONObject.quote(peerId) + ")";
+        String actualRequests = "document.querySelector('h1')?.textContent === 'Devices' && !!(" + card + ") && !document.querySelector('[role=dialog][aria-modal=true]')";
         do {
             assertTrue("The one manual selection interval never refreshes", SystemClock.uptimeMillis() < end && SystemClock.elapsedRealtime() < endElapsed);
             assertWindowedRootOwner();

@@ -428,6 +428,12 @@ export function createUiSession() {
       retryPairingImport = undefined;
       update({ pairingImport: { pending: false, error: null } });
     },
+    retirePairingActions() {
+      pairingImportOperation = undefined;
+      retryPairingImport = undefined;
+      pairing.retire();
+      update({ pairingImport: { pending: false, error: null } });
+    },
     rotateIdentity() {
       historyGeneration++;
       historyActionGeneration++;

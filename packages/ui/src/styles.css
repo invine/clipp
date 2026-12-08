@@ -2617,7 +2617,8 @@ html[data-host-geometry="android"] .android-host {
   font-size: 0.8125rem;
 }
 
-.pairing-task-dialog .pairing-receive-secondary {
+.pairing-task-dialog
+  :is(.pairing-receive-secondary, .pairing-outcome-secondary) {
   border-color: transparent;
   background: var(--clipp-surface-raised);
   color: var(--clipp-text);
@@ -5624,8 +5625,19 @@ html[data-host-geometry="android"] .android-host {
 }
 
 .pairing-task-device-name {
+  overflow-wrap: anywhere;
   font-size: 0.9375rem;
   font-weight: 650;
+}
+
+.pairing-outcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pairing-task-identity + .pairing-outcome-actions {
+  margin-top: 18px;
 }
 
 .pairing-task-identity summary {

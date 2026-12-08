@@ -73,6 +73,7 @@ import { createPairingRuntimeSessions } from "@core/pairing/runtimeCoordinator";
 import { createPairingRejectionCleanup } from "@core/pairing/rejectionCleanup";
 import { importPairingTargetAndRequest } from "@core/pairing/target";
 import { decodePairingTarget, encodePairingTarget } from "@core/pairing/v2";
+import type { PairingSubmissionReceipt } from "@core/pairing/results";
 import {
   createKVIdentityRepository,
   toPublicDeviceIdentity,
@@ -176,7 +177,11 @@ export type PairingAttemptDiagnostics = {
 };
 
 export type PairingResult =
-  | { ok: true; diagnostics: PairingAttemptDiagnostics }
+  | {
+      ok: true;
+      diagnostics: PairingAttemptDiagnostics;
+      submission: PairingSubmissionReceipt;
+    }
   | {
       ok: false;
       error: PairingFailureCode;
@@ -2049,14 +2054,21 @@ export class AndroidClient {
         return fail("self_target");
       await this.ensureMessaging();
       await this.workFence.run(() => this.transport!.start());
-      await importPairingTargetAndRequest({
+      const imported = await importPairingTargetAndRequest({
         text: txt,
         network: this.workFence.protect(this.transport!),
         request: (...args) =>
           this.workFence.run(() => this.pairingSessions.request(...args)),
       });
+      const { sessionId, revision } = this.pairingSessions.snapshot();
       return {
         ok: true,
+        submission: {
+          targetPeerId: imported.targetPeerId,
+          deviceNameHint: imported.deviceNameHint,
+          sessionId,
+          revision,
+        },
         diagnostics: this.finishPairingDiagnostics(
           diagnostics,
           "succeeded",

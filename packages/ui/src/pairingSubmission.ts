@@ -13,7 +13,7 @@ type PairingSubmissionState = PairingSubmissionSnapshot & {
 
 type PairingSubmissionEvent =
   | { type: "change"; raw: string }
-  | { type: "discard" }
+  | { type: "discard" | "retire" }
   | { type: "empty" }
   | { type: "started" }
   | {
@@ -45,8 +45,10 @@ function reducePairingSubmission(
         result: null,
       };
     case "discard":
+    case "retire":
       return {
         ...initialState,
+        raw: event.type === "retire" ? state.raw : "",
         draftVersion: state.draftVersion + 1,
         generation: state.generation + 1,
       };
@@ -66,7 +68,12 @@ function reducePairingSubmission(
             ? ""
             : state.raw,
         pending: false,
-        result: event.result,
+        result:
+          event.result.ok &&
+          event.result.submission &&
+          event.draftVersion !== state.draftVersion
+            ? null
+            : event.result,
       };
   }
 }
@@ -97,6 +104,9 @@ export function createPairingSubmission() {
     },
     discard() {
       dispatch({ type: "discard" });
+    },
+    retire() {
+      dispatch({ type: "retire" });
     },
     change(raw: string) {
       dispatch({ type: "change", raw });
