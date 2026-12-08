@@ -8,6 +8,7 @@ export function scannerBrowserBoundary() {
   let visibilityState = "visible";
   let acquire!: (stream: MediaStream) => void;
   let reject!: (error: unknown) => void;
+  let cameraTrack: EventTarget;
   let play: () => Promise<void> = async () => {};
   let pixels = {
     data: new Uint8ClampedArray(64 * 64 * 4).fill(255),
@@ -185,18 +186,18 @@ export function scannerBrowserBoundary() {
     flush,
     acquire() {
       let stopped = 0;
+      cameraTrack = Object.assign(new EventTarget(), {
+        stop() {
+          stopped++;
+        },
+      });
       const stream = {
-        getTracks: () => [
-          {
-            stop() {
-              stopped++;
-            },
-          },
-        ],
+        getTracks: () => [cameraTrack],
       };
       acquire(stream as unknown as MediaStream);
       return () => stopped;
     },
+    disconnectCamera: () => cameraTrack.dispatchEvent(new Event("ended")),
     reject: (error: unknown) => reject(error),
     button: (text: string) =>
       elements.find((e) => {

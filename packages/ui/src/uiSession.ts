@@ -340,7 +340,7 @@ export function createUiSession() {
         state.tasks.forEach(dismissTask);
       transition({ type: "open-task", task });
     },
-    back() {
+    back(focusKey?: string) {
       if (!state.tasks.length && state.notificationReturn) {
         const { previous, ...returning } = state.notificationReturn;
         const tasks = returning.tasks.flatMap((retained, index) => {
@@ -376,7 +376,7 @@ export function createUiSession() {
       const task = state.tasks[state.tasks.length - 1];
       if (!task) return;
       dismissTask(task);
-      transition({ type: "back-task" });
+      transition({ type: "back-task", focusKey });
     },
     complete(kind: SessionTask["kind"], entity?: string) {
       const task = state.tasks[state.tasks.length - 1];

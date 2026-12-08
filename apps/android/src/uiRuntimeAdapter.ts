@@ -303,6 +303,7 @@ export function createAndroidUiRuntimeAdapter(
     onScanPairingCode: (options: PairingScanOptions) =>
       pairingScanner.scan(options),
     scanCameraPermission: pairingScanner.permission,
+    scanCameraAvailability: pairingScanner.availability,
     onRequestPairingCode: () => client.getPairingCode(),
     onCopyPairingText: (text) => client.copyPairingText(text),
     onReuseClip: (id) => client.reuseClip(id),

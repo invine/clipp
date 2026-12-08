@@ -45,6 +45,10 @@ session.update({ destination: "devices" });
 let identityGeneration = 0;
 let permission: CameraPermissionState = "unknown";
 const permissionListeners = new Set<() => void>();
+const initialCamera = new URLSearchParams(location.search).get("camera");
+let camera: "available" | "absent" | "unknown" =
+  initialCamera === "absent" ? "absent" : "unknown";
+const cameraListeners = new Set<() => void>();
 const codeResults: Deferred<PairingCode | null>[] = [];
 const copyResults: Deferred<PayloadCopyResult>[] = [];
 const scanResults: Deferred<PairingScanResult>[] = [];
@@ -121,7 +125,16 @@ const props: ClipboardAppProps = {
       scanResults.push({ resolve });
     });
   },
+  scanCameraAvailability: {
+    read: async () => camera,
+    subscribeChange(listener) {
+      cameraListeners.add(listener);
+      return () => cameraListeners.delete(listener);
+    },
+  },
   scanCameraPermission: {
+    settingsHint:
+      "Check Camera in Android Settings → Apps → Clipp → Permissions, or paste pairing text.",
     read: async () => permission,
     subscribeReturn(listener) {
       permissionListeners.add(listener);
@@ -273,6 +286,32 @@ function PairingCodeControls() {
         }}
       >
         Resolve Pairing: tracked
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          pairingResults.shift()?.resolve({ ok: false, error: "invalid" })
+        }
+      >
+        Resolve Pairing: invalid
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          camera = "absent";
+          cameraListeners.forEach((listener) => listener());
+        }}
+      >
+        Disconnect camera
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          camera = "available";
+          cameraListeners.forEach((listener) => listener());
+        }}
+      >
+        Connect camera
       </button>
       <button type="button" onClick={replaceIdentity}>
         Replace Device Identity

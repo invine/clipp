@@ -182,6 +182,8 @@ test("camera submission shares the tracked Pairing outcome and retires it when t
   await page.goto("/pairing-code.html");
   const opener = page.getByRole("button", { name: "Pair this device" });
   await opener.click();
+  const input = page.getByRole("textbox", { name: "Pairing text" });
+  await input.fill("draft for a different device");
   await page.getByRole("button", { name: "Scan QR code" }).click();
   const effects = page.getByTestId("pairing-code-controls");
   await effects.locator("summary").click();
@@ -212,6 +214,7 @@ test("camera submission shares the tracked Pairing outcome and retires it when t
   await expect(
     page.getByRole("dialog", { name: "Pair another device" })
   ).toBeVisible();
+  await expect(input).toHaveValue("draft for a different device");
 });
 
 test("a compact dark outcome keeps Close and recovery reachable at larger text size", async ({

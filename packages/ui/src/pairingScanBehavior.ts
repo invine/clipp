@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { UiSession } from "./uiSession";
 import type {
   CameraPermissionState,
+  PairingCameraAvailability,
+  PairingCameraAvailabilitySource,
   PairingCameraPermission,
   PairingScanError,
   PairingScanOptions,
@@ -23,13 +25,30 @@ export function usePairingScanBehavior(options: {
   scan?: (options: PairingScanOptions) => Promise<PairingScanResult>;
   submit(text: string): Promise<PairingSubmissionResult>;
   permission?: PairingCameraPermission;
+  recoveringPermission: boolean;
+  availability?: PairingCameraAvailabilitySource;
 }) {
-  const { session, identityId, runtimeOwner, ready, scan, submit, permission } =
-    options;
+  const {
+    session,
+    identityId,
+    runtimeOwner,
+    ready,
+    scan,
+    submit,
+    permission,
+    recoveringPermission,
+    availability,
+  } = options;
   const [isScanning, setIsScanning] = useState(false);
   const [error, setError] = useState<PairingScanError | null>(null);
   const [cameraPermission, setCameraPermission] =
     useState<CameraPermissionState>("unknown");
+  const [cameraAvailability, setCameraAvailability] =
+    useState<PairingCameraAvailability>("unknown");
+  const canScan =
+    !!scan &&
+    cameraAvailability !== "absent" &&
+    cameraAvailability !== "unsupported";
   const active = useRef<Capture | null>(null);
   const identityRef = useRef(identityId);
   const ownerRef = useRef(runtimeOwner);
@@ -43,16 +62,51 @@ export function usePairingScanBehavior(options: {
     current?.unsubscribe();
     setIsScanning(false);
     setError(null);
+    session.complete("camera-permission");
     return () => {
       const pending = active.current;
       active.current = null;
       pending?.controller.abort();
       pending?.unsubscribe();
     };
-  }, [identityId, runtimeOwner]);
+  }, [identityId, runtimeOwner, session]);
 
   useEffect(() => {
-    if (error !== "camera_permission_denied" || !permission) return;
+    setCameraAvailability("unknown");
+    if (!availability) return;
+    let live = true;
+    let revision = 0;
+    const read = () => {
+      const request = ++revision;
+      void availability
+        .read()
+        .catch(() => "unknown" as const)
+        .then((state) => {
+          if (!live || revision !== request) return;
+          setCameraAvailability(state);
+          if (state !== "absent" && state !== "unsupported") return;
+          session.complete("camera-permission");
+          const capture = active.current;
+          if (!capture) return;
+          active.current = null;
+          capture.controller.abort();
+          capture.unsubscribe();
+          setIsScanning(false);
+          setError(
+            state === "absent" ? "camera_not_found" : "camera_unavailable"
+          );
+        });
+    };
+    const unsubscribe = availability.subscribeChange(read);
+    read();
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [availability, runtimeOwner, session]);
+
+  useEffect(() => {
+    if (!recoveringPermission || !permission) return;
     let live = true;
     let revision = 0;
     const read = () => {
@@ -70,11 +124,12 @@ export function usePairingScanBehavior(options: {
       live = false;
       unsubscribe();
     };
-  }, [error, permission]);
+  }, [recoveringPermission, permission]);
 
   async function start() {
     if (
       !ready ||
+      !canScan ||
       !scan ||
       active.current ||
       session.getSnapshot().pairingImport.pending ||
@@ -110,14 +165,24 @@ export function usePairingScanBehavior(options: {
       const result = await scan({ signal: controller.signal });
       if (!valid()) return;
       if (result.status === "failed") {
-        setError(result.error);
+        if (result.error === "camera_permission_denied") {
+          session.open({
+            kind: "camera-permission",
+            origin: "pairing-scan",
+            initialFocusKey: "pairing-camera-text",
+          });
+        } else {
+          setError(result.error);
+        }
         return;
       }
       if (result.status !== "scanned") return;
       const text = result.text.trim();
       if (text) {
-        session.pairing.change(text);
-        await session.pairing.submit(submit);
+        active.current = null;
+        capture.unsubscribe();
+        setIsScanning(false);
+        await session.pairing.submit(submit, text);
       }
     } catch {
       if (valid()) setError("camera_unavailable");
@@ -135,6 +200,7 @@ export function usePairingScanBehavior(options: {
   }
 
   return {
+    canScan,
     isScanning,
     error,
     cameraPermission,
