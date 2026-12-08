@@ -2724,14 +2724,8 @@ export function ClipboardApp({
                 className="primary-button relay-header-add"
                 data-session-focus="relay:add"
                 onClick={() => {
-                  if (onMutateManagedRelay) {
-                    session.open({
-                      kind: "relay",
-                      entity: "new",
-                      origin: "relay:add",
-                    });
-                    session.relay.begin();
-                  } else beginAddRelay();
+                  if (onMutateManagedRelay) session.openRelayAdd();
+                  else beginAddRelay();
                 }}
                 disabled={relaySaving}
               >

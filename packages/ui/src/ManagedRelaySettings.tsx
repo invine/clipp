@@ -81,7 +81,11 @@ export function ManagedRelaySettings({
     endpoint = "",
     peerId = "",
   } = draft?.raw ?? {};
-  const adding = taskPresentation && editing === "new";
+  const adding =
+    taskPresentation &&
+    (editing === "new" ||
+      activeTask?.origin === "relay:add" ||
+      activeTask?.origin === "relay:empty-add");
   const descriptionId = useId();
   const endpointHintId = useId();
   const busy = Boolean(draft?.pending);
@@ -124,11 +128,11 @@ export function ManagedRelaySettings({
     onLogin,
     onSignInActionRendered,
   ]);
-  const edit = (config?: RelayConfiguration, origin?: string) => {
+  const edit = (config: RelayConfiguration) => {
     session.open({
       kind: "relay",
-      entity: config?.key ?? "new",
-      origin: origin ?? `relay:${config?.key ?? "add"}`,
+      entity: config.key,
+      origin: `relay:${config.key}`,
     });
     session.relay.begin(config);
   };
@@ -337,7 +341,9 @@ export function ManagedRelaySettings({
       {!taskPresentation && <div className="nav-section-label">Relays</div>}
       {configurations.length === 0 &&
         (taskPresentation ? (
-          <RelayEmptyState onAdd={() => edit(undefined, "relay:empty-add")} />
+          <RelayEmptyState
+            onAdd={() => session.openRelayAdd("relay:empty-add")}
+          />
         ) : (
           <div className="relay-empty">No relays configured.</div>
         ))}
@@ -565,7 +571,7 @@ export function ManagedRelaySettings({
         <button
           type="button"
           data-session-focus="relay:add"
-          onClick={() => edit()}
+          onClick={() => session.openRelayAdd()}
         >
           Add relay
         </button>

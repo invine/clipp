@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ClipboardApp } from "../../../packages/ui/src/ClipboardApp";
 import { parseUiDestination } from "../../../packages/ui/src/uiDestination";
@@ -49,28 +49,68 @@ const props: ClipboardAppProps = {
       rejectSave = reject;
     }),
 };
+const mutationOutcomes = [
+  ["applied", "Complete relay mutation"],
+  ["partial", "Persist partial relay mutation"],
+  ["partial-held", "Persist relay mutation and hold the response"],
+  ["unconfirmed-saved", "Persist unconfirmed relay mutation"],
+  ["unconfirmed-absent", "Fail to confirm unwritten relay mutation"],
+] as const;
+type MutationOutcome = (typeof mutationOutcomes)[number][0];
+
 function Scenario() {
   const [owner, setOwner] = useState<object>({});
   const [changed, setChanged] = useState(false);
   const [effects, setEffects] = useState<string[]>([]);
   const [saved, setSaved] = useState<RelayConfiguration[]>([]);
+  const persisted = useRef<RelayConfiguration[]>([]);
+  const [heldMutation, setHeldMutation] = useState<(() => void) | null>(null);
+  const [settleRefresh, setSettleRefresh] = useState<
+    ((success: boolean) => void) | null
+  >(null);
   const [mutations, setMutations] = useState<RelayMutation[]>([]);
-  const [settle, setSettle] = useState<(() => void) | null>(null);
+  const [settle, setSettle] = useState<
+    ((outcome: MutationOutcome) => void) | null
+  >(null);
 
   function requestMutation(mutation: RelayMutation) {
     setMutations((previous) => [...previous, mutation]);
     return new Promise<RelayMutationResult>((resolve) => {
-      setSettle(() => () => {
+      setSettle(() => (outcome: MutationOutcome) => {
         setSettle(null);
         try {
-          const configurations = applyRelayMutation(saved, mutation);
+          const configurations = applyRelayMutation(
+            persisted.current,
+            mutation
+          );
+          if (outcome !== "unconfirmed-absent")
+            persisted.current = configurations;
+          if (
+            outcome === "unconfirmed-saved" ||
+            outcome === "unconfirmed-absent"
+          ) {
+            resolve({
+              status: "unconfirmed",
+              configurations: saved,
+              configurationApplied: false,
+              credentialsRemoved: [],
+              error: "The relay write could not be confirmed.",
+            });
+            return;
+          }
           setSaved(configurations);
-          resolve({
-            status: "applied",
-            configurations,
-            configurationApplied: true,
-            credentialsRemoved: [],
-          });
+          const finish = () =>
+            resolve({
+              status: outcome === "applied" ? "applied" : "partial",
+              configurations,
+              ...(outcome !== "applied"
+                ? { error: "Relay setup timed out." }
+                : {}),
+              configurationApplied: true,
+              credentialsRemoved: [],
+            });
+          if (outcome === "partial-held") setHeldMutation(() => finish);
+          else finish();
         } catch (error) {
           resolve({
             status: "rejected",
@@ -80,6 +120,17 @@ function Scenario() {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      });
+    });
+  }
+  function requestRefresh() {
+    return new Promise<RelayConfiguration[]>((resolve, reject) => {
+      setSettleRefresh(() => (success: boolean) => {
+        setSettleRefresh(null);
+        if (success) {
+          setSaved(persisted.current);
+          resolve(persisted.current);
+        } else reject(new Error("Relay refresh failed."));
       });
     });
   }
@@ -116,8 +167,45 @@ function Scenario() {
             <output data-testid="relay-mutations">
               {JSON.stringify(mutations)}
             </output>
-            <button onClick={() => settle?.()} disabled={!settle}>
-              Complete relay mutation
+            {mutationOutcomes.map(([outcome, label]) => (
+              <button
+                key={outcome}
+                onClick={() => settle?.(outcome)}
+                disabled={!settle}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              onClick={() => {
+                persisted.current = [
+                  ...persisted.current,
+                  {
+                    key: "observed",
+                    name: "Observed relay",
+                    kind: "managed",
+                    discoveryUrl: "https://observed.example/v1/relay",
+                  },
+                ];
+                setSaved(persisted.current);
+              }}
+            >
+              Observe a newly configured relay
+            </button>
+            <button disabled={!heldMutation} onClick={() => heldMutation?.()}>
+              Deliver held relay mutation response
+            </button>
+            <button
+              onClick={() => settleRefresh?.(false)}
+              disabled={!settleRefresh}
+            >
+              Fail relay refresh
+            </button>
+            <button
+              onClick={() => settleRefresh?.(true)}
+              disabled={!settleRefresh}
+            >
+              Complete relay refresh
             </button>
           </>
         )}
@@ -242,6 +330,7 @@ function Scenario() {
                     credentialsRemoved: [],
                     error: "Rejected",
                   }),
+              onRefreshManagedRelays: controlled ? requestRefresh : undefined,
               onManagedRelayAccount: async (key: string) => {
                 setEffects((previous) => [...previous, `account:${key}`]);
                 return { status: "portal-opened" as const };

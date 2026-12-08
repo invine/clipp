@@ -5506,8 +5506,8 @@ html[data-host-geometry="android"] .android-host {
 .relay-add-dialog .relay-add-form :is(input, select) {
   min-height: max(42px, var(--clipp-target-min));
 }
-.relay-add-form textarea {
-  min-height: 80px;
+.relay-add-dialog .relay-add-form textarea {
+  min-height: max(80px, var(--clipp-target-min));
   resize: vertical;
 }
 .relay-endpoint-hint {

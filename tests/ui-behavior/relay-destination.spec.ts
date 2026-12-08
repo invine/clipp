@@ -520,32 +520,55 @@ test("empty relay state is centered and offers setup for both relay surfaces", a
   }
 });
 
-test("Add relay keeps the selected type and draft across compact dismissal, then discards on request", async ({
+test("Add relay retains an explicit draft across dismissal, resize and interruption", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/relay-address.html?managed&empty");
   const add = page.getByRole("button", { name: "Add relay", exact: true });
   const dialog = page.getByRole("dialog", { name: "Add relay" });
+  const name = dialog.getByLabel("Name (optional)");
+  const type = dialog.getByLabel("Type");
+  const url = dialog.getByLabel("HTTPS discovery URL");
+  const peerId = dialog.getByLabel("Peer ID", { exact: true });
+  const addresses = dialog.getByLabel("Complete multiaddrs, one per line");
+  const addressText = explicitAddresses.join("\n");
+
   await add.click();
-  await expect(dialog.getByLabel("Name (optional)")).toBeFocused();
-  await dialog.getByRole("combobox").selectOption("explicit");
-  const addresses = dialog.getByRole("textbox", {
-    name: /Complete multiaddrs/,
-  });
-  await addresses.fill("/ip4/192.0.2.1/tcp/4001/p2p/example");
+  await expect(name).toBeFocused();
+  await name.fill("Office relay");
+  await url.fill("https://office.example/v1/relay");
+  await type.selectOption("explicit");
+  await expect(name).toHaveValue("Office relay");
+  await expect(addresses).toHaveValue("");
+  await expect(peerId).toHaveValue("");
+  await expect(addresses).toHaveAccessibleDescription(
+    "Each address must end with /p2p/ followed by the Peer ID above."
+  );
+  expect((await addresses.boundingBox())!.height).toBeGreaterThanOrEqual(80);
+  await peerId.fill(explicitPeerId);
+  await addresses.fill(addressText);
+
   await page.setViewportSize({ width: 390, height: 520 });
   await addresses.press("Escape");
   await expect(add).toBeFocused();
   await add.press("Enter");
-  await expect(addresses).toHaveValue("/ip4/192.0.2.1/tcp/4001/p2p/example");
+  await expect(type).toHaveValue("explicit");
+  await expect(peerId).toHaveValue(explicitPeerId);
+  await expect(addresses).toHaveValue(addressText);
+  await page
+    .getByRole("button", { name: "Open Requests notification" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await page.getByRole("button", { name: "Back to previous task" }).click();
+  await expect(type).toHaveValue("explicit");
+  await expect(peerId).toHaveValue(explicitPeerId);
+  await expect(addresses).toHaveValue(addressText);
+
   await dialog.getByRole("button", { name: "Discard draft" }).click();
   await add.click();
-  const url = dialog.getByRole("textbox", { name: "HTTPS discovery URL" });
+  await expect(name).toHaveValue("");
+  await expect(type).toHaveValue("managed");
   await expect(url).toHaveValue("");
-  await url.fill("https://relay.example/v1/relay");
-  await url.press("Enter");
-  await expect(dialog.getByRole("alert")).toContainText("Rejected");
-  await expect(url).toHaveValue("https://relay.example/v1/relay");
 });
 
 test("authenticated discovery returns focus to each opener and preserves its draft across widths", async ({
@@ -688,4 +711,288 @@ test("authenticated discovery rejects the invalid endpoint, then saves once on c
     name: "",
     discoveryUrl: endpoint,
   });
+});
+
+const explicitPeerId = "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex";
+const explicitAddresses = [
+  `/ip4/192.0.2.1/tcp/4001/p2p/${explicitPeerId}`,
+  `/dns4/relay.example.com/tcp/443/wss/p2p/${explicitPeerId}`,
+];
+
+test("a persisted partial Add retains later edits and reopens against the assigned relay", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 530 });
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  const add = page.getByRole("button", { name: "Add relay", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  const name = dialog.getByLabel("Name (optional)");
+  const save = dialog.getByRole("button", { name: "Save" });
+  const mutations = page.getByTestId("relay-mutations");
+
+  await add.click();
+  await name.fill("Office relay");
+  await dialog.getByLabel("Type").selectOption("explicit");
+  await dialog.getByLabel("Peer ID", { exact: true }).fill(explicitPeerId);
+  await dialog
+    .getByLabel("Complete multiaddrs, one per line")
+    .fill(explicitAddresses[0]);
+  await save.click();
+  await expect(save).toBeDisabled();
+  await name.fill("Updated office relay");
+  await page
+    .getByRole("button", { name: "Persist partial relay mutation" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("The relay configuration was saved");
+  await expect(alert).toContainText("Relay setup timed out.");
+  await expect(name).toHaveValue("Updated office relay");
+
+  await dialog.getByRole("button", { name: "Close relay editor" }).click();
+  const rows = page.locator(".managed-relay-item");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Office relay");
+  await add.click();
+  await expect(name).toHaveValue("Updated office relay");
+  await expect(alert).toContainText("Relay setup timed out.");
+  await save.click();
+  const requested = JSON.parse((await mutations.textContent()) ?? "[]");
+  expect(requested).toEqual([
+    {
+      type: "add",
+      configuration: {
+        key: expect.any(String),
+        kind: "explicit",
+        name: "Office relay",
+        peerId: explicitPeerId,
+        addresses: [explicitAddresses[0]],
+      },
+    },
+    {
+      type: "edit",
+      key: requested[0].configuration.key,
+      fields: { name: "Updated office relay" },
+    },
+  ]);
+  await page
+    .getByRole("button", { name: "Complete relay mutation" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(dialog).toBeHidden();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Updated office relay");
+});
+
+for (const persisted of [true, false]) {
+  test(`an uncertain Add refreshes before retry when the relay was ${persisted ? "saved" : "absent"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 490 });
+    await page.goto("/relay-address.html?managed&empty&controlled");
+    const add = page.getByRole("button", { name: "Add relay", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Add relay" });
+    const name = dialog.getByLabel("Name (optional)");
+    const url = dialog.getByLabel("HTTPS discovery URL");
+    const save = dialog.getByRole("button", { name: "Save" });
+    const refresh = dialog.getByRole("button", {
+      name: "Refresh relay configuration",
+    });
+    const alert = dialog.getByRole("alert");
+    const mutations = page.getByTestId("relay-mutations");
+    const rows = page.locator(".managed-relay-item");
+
+    await add.click();
+    await name.fill("Office relay");
+    await url.fill("https://office.example/v1/relay");
+    await url.press("Enter");
+    await page
+      .getByRole("button", {
+        name: persisted
+          ? "Persist unconfirmed relay mutation"
+          : "Fail to confirm unwritten relay mutation",
+      })
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(alert).toContainText("The relay change was not confirmed");
+    await expect(save).toBeDisabled();
+    await url.press("Enter");
+    const initial = JSON.parse((await mutations.textContent()) ?? "[]");
+    expect(initial).toHaveLength(1);
+
+    await refresh.click();
+    await expect(refresh).toBeDisabled();
+    await page
+      .getByRole("button", { name: "Fail relay refresh" })
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(alert).toContainText("Your draft is retained");
+    await expect(save).toBeDisabled();
+    await expect(url).toHaveValue("https://office.example/v1/relay");
+    await name.fill("Reviewed office relay");
+
+    await refresh.click();
+    await page
+      .getByRole("button", { name: "Complete relay refresh" })
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(alert).toContainText(
+      persisted ? "Your relay was found" : "No saved relay was found"
+    );
+    await expect(name).toHaveValue("Reviewed office relay");
+    await expect(url).toHaveValue("https://office.example/v1/relay");
+    await expect(save).toBeEnabled();
+    await save.click();
+
+    const requested = JSON.parse((await mutations.textContent()) ?? "[]");
+    expect(requested).toEqual([
+      initial[0],
+      persisted
+        ? {
+            type: "edit",
+            key: initial[0].configuration.key,
+            fields: {
+              name: "Reviewed office relay",
+            },
+          }
+        : {
+            type: "add",
+            configuration: {
+              ...initial[0].configuration,
+              name: "Reviewed office relay",
+            },
+          },
+    ]);
+    await page
+      .getByRole("button", { name: "Complete relay mutation" })
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toBeHidden();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("Reviewed office relay");
+  });
+}
+
+test("a dismissed Add's late save does not change another relay draft", async ({
+  page,
+}) => {
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  const add = page.getByRole("button", { name: "Add relay", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  await add.click();
+  await dialog.getByLabel("Name (optional)").fill("Office relay");
+  await dialog
+    .getByLabel("HTTPS discovery URL")
+    .fill("https://office.example/v1/relay");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await page
+    .getByRole("button", {
+      name: "Persist relay mutation and hold the response",
+    })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await dialog.getByRole("button", { name: "Close relay editor" }).click();
+  await page
+    .getByRole("button", { name: "Observe a newly configured relay" })
+    .click();
+  await page.getByRole("button", { name: "Observed relay actions" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Relay configuration" });
+  const name = edit.getByLabel("Name", { exact: true });
+  await name.fill("Working draft for observed relay");
+  await page
+    .getByRole("button", { name: "Deliver held relay mutation response" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(name).toHaveValue("Working draft for observed relay");
+  await expect(edit.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(edit.getByRole("alert")).toHaveCount(0);
+
+  await edit.getByRole("button", { name: "Close relay editor" }).click();
+  await expect(page.locator(".managed-relay-item")).toHaveCount(2);
+  await add.click();
+  await expect(dialog.getByLabel("Name (optional)")).toHaveValue(
+    "Office relay"
+  );
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Relay setup timed out."
+  );
+});
+
+test("Enter adds a line and Save adds both complete addresses for one Peer ID", async ({
+  page,
+}) => {
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  await page.getByRole("button", { name: "Add relay", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  await dialog.getByLabel("Name (optional)").fill("Office relay");
+  await dialog.getByLabel("Type").selectOption("explicit");
+  await dialog.getByLabel("Peer ID", { exact: true }).fill(explicitPeerId);
+  const addresses = dialog.getByLabel("Complete multiaddrs, one per line");
+  const mutations = page.getByTestId("relay-mutations");
+  await addresses.fill(explicitAddresses[0]);
+  await addresses.press("End");
+  await addresses.press("Enter");
+  await expect(addresses).toHaveValue(explicitAddresses[0] + "\n");
+  await expect(mutations).toHaveText("[]");
+  await page.keyboard.insertText(explicitAddresses[1]);
+  await expect(addresses).toHaveValue(explicitAddresses.join("\n"));
+
+  const save = dialog.getByRole("button", { name: "Save" });
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "Discard draft" })
+  ).toBeDisabled();
+  await dialog.getByLabel("Peer ID", { exact: true }).press("Enter");
+  expect(JSON.parse((await mutations.textContent()) ?? "[]")).toEqual([
+    {
+      type: "add",
+      configuration: {
+        key: expect.any(String),
+        name: "Office relay",
+        kind: "explicit",
+        peerId: explicitPeerId,
+        addresses: explicitAddresses,
+      },
+    },
+  ]);
+  await page
+    .getByRole("button", { name: "Complete relay mutation" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(dialog).toBeHidden();
+  const rows = page.locator(".managed-relay-item");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Office relay");
+  await expect(rows).toContainText(explicitPeerId);
+  await expect(rows).toContainText("Connecting");
+});
+
+test("a rejected explicit address stays in its raw multiline draft for correction", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto("/relay-address.html?managed&empty&controlled");
+  await page.getByRole("button", { name: "Add relay", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add relay" });
+  await dialog.getByLabel("Type").selectOption("explicit");
+  await dialog.getByLabel("Peer ID", { exact: true }).fill(explicitPeerId);
+  const input = dialog.getByLabel("Complete multiaddrs, one per line");
+  const rawDraft = `${explicitAddresses[0]}\n\n  /ip4/192.0.2.2/tcp/4001  `;
+  await input.fill(rawDraft);
+  const save = dialog.getByRole("button", { name: "Save" });
+  await save.click();
+  await page
+    .getByRole("button", { name: "Complete relay mutation" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText(
+    "Explicit relay requires a complete dialable address naming its Peer ID"
+  );
+  await expect(input).toHaveValue(rawDraft);
+  await expect(save).toBeEnabled();
+  const hint = dialog.getByText("Each address must end with", { exact: false });
+  expect((await hint.boundingBox())!.y).toBeLessThan(
+    (await alert.boundingBox())!.y
+  );
+  expect((await alert.boundingBox())!.y).toBeLessThan(
+    (await save.boundingBox())!.y
+  );
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport();
+  await expect(
+    dialog.getByRole("button", { name: "Discard draft" })
+  ).toBeInViewport();
 });
