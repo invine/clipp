@@ -37,10 +37,13 @@ import {
   Notification,
   safeStorage,
   shell,
+  systemPreferences,
   Tray,
+  type WebContents,
 } from "electron";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createPairingCode } from "../../../packages/core/pairing/qrCode.js";
 import {
   encodePairingTarget,
@@ -999,6 +1002,50 @@ async function composeElectronRuntime(
       taskActivation.setReady(owner, ready);
   });
 
+  const rendererHtml = path.join(__dirnameFallback, "renderer/index.html");
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const trustedPairingDocuments = new Set([pathToFileURL(rendererHtml).href]);
+  if (isDev && devUrl && URL.canParse(devUrl))
+    trustedPairingDocuments.add(new URL(devUrl).href);
+
+  function ownsPairingCamera(
+    contents: WebContents | null,
+    isMainFrame: boolean,
+    url: string | undefined
+  ) {
+    return (
+      !quitting &&
+      !!mainWindow &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      contents === mainWindow.webContents &&
+      isMainFrame &&
+      url === contents.getURL() &&
+      trustedPairingDocuments.has(url)
+    );
+  }
+
+  ipcMain.handle("clipp:pairing-camera-permission", (event) => {
+    if (
+      !ownsPairingCamera(
+        event.sender,
+        event.senderFrame === event.sender.mainFrame,
+        event.senderFrame?.url
+      ) ||
+      (process.platform !== "darwin" && process.platform !== "win32")
+    ) {
+      return "unknown";
+    }
+    const access = systemPreferences.getMediaAccessStatus("camera");
+    if (access === "denied" || access === "restricted") return "denied";
+    return access === "granted" ? "granted" : "unknown";
+  });
+
+  function stopPairingCamera(contents: WebContents | undefined) {
+    if (contents && !contents.isDestroyed())
+      contents.send("clipp:pairing-camera-stopped");
+  }
+
   function createWindow() {
     mainWindow = new BrowserWindow({
       width: 520,
@@ -1016,6 +1063,42 @@ async function composeElectronRuntime(
       },
     });
 
+    const contents = mainWindow.webContents;
+    const stopCapture = () => stopPairingCamera(contents);
+    // A running camera stream can keep Chromium's document visible when the window hides.
+    mainWindow.on("hide", stopCapture);
+    mainWindow.on("minimize", stopCapture);
+    const windowSession = contents.session;
+    windowSession.setPermissionCheckHandler(
+      (contents, permission, _origin, details) =>
+        permission !== "media" ||
+        (details.mediaType === "video" &&
+          ownsPairingCamera(
+            contents,
+            details.isMainFrame,
+            details.requestingUrl
+          ))
+    );
+    windowSession.setPermissionRequestHandler(
+      (contents, permission, respond, details) => {
+        if (permission === "media") {
+          const types =
+            "mediaTypes" in details ? details.mediaTypes : undefined;
+          respond(
+            types?.length === 1 &&
+              types[0] === "video" &&
+              ownsPairingCamera(
+                contents,
+                details.isMainFrame,
+                details.requestingUrl
+              )
+          );
+        } else {
+          respond(permission !== "display-capture");
+        }
+      }
+    );
+
     mainWindow.webContents.on(
       "did-start-navigation",
       (_event, _url, inPlace, isMainFrame) => {
@@ -1030,19 +1113,18 @@ async function composeElectronRuntime(
       mainWindow = null;
     });
 
-    const devUrl = process.env.VITE_DEV_SERVER_URL;
-    const html = path.join(__dirnameFallback, "renderer/index.html");
     if (devUrl) {
       mainWindow.loadURL(devUrl).catch(() => {
-        mainWindow?.loadFile(html);
+        mainWindow?.loadFile(rendererHtml);
       });
     } else {
-      mainWindow.loadFile(html);
+      mainWindow.loadFile(rendererHtml);
     }
 
     mainWindow.on("close", (event) => {
       if (quitting) return;
       event.preventDefault();
+      stopCapture();
       mainWindow?.hide();
       if (process.platform === "darwin") app.dock?.hide();
     });
@@ -1462,6 +1544,7 @@ async function composeElectronRuntime(
     event.preventDefault();
     if (shutdownStarted) return;
     shutdownStarted = true;
+    stopPairingCamera(mainWindow?.webContents);
     void (async () => {
       try {
         if (runtimeShutdownHandler) await runtimeShutdownHandler();

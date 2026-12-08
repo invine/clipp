@@ -17,6 +17,7 @@ import { bindNotificationRequests } from "../../../packages/ui/src/notificationR
 import { createNotificationAvailabilityOwner } from "../../../packages/ui/src/notificationAvailabilityOwner";
 import type { UiSession } from "../../../packages/ui/src/uiSession";
 import { bindElectronHostTaskInput } from "./hostTaskInput";
+import { createElectronPairingCamera } from "./pairingCamera";
 import type { ClippPreloadApi } from "./preload";
 
 type ElectronBridge = ClippPreloadApi & {
@@ -44,6 +45,10 @@ export function createElectronUiRuntimeAdapter(
   bridge: ElectronBridge,
   session: UiSession
 ): UiRuntimeAdapter {
+  const camera = createElectronPairingCamera(
+    () => bridge.getPairingCameraPermission(),
+    (abort) => bridge.onPairingCameraStopped(abort)
+  );
   let state: RuntimeState = emptyState;
   let recovery = initialRuntimeUiRecovery;
   let notificationState: RuntimeNotificationAvailability | null = null;
@@ -124,6 +129,7 @@ export function createElectronUiRuntimeAdapter(
     onAccept: (device) => bridge.acceptRequest(device),
     onReject: (device) => bridge.rejectRequest(device),
     onPairText: (text) => bridge.pairFromText(text),
+    onScanPairingCode: camera.scan,
     onRequestPairingCode: () => bridge.openQrWindow(),
     onCopyPairingText: (text) => bridge.copyPairingText(text),
     onReuseClip: async (id) => (await bridge.reuseClip(id)).outcome,
@@ -244,6 +250,8 @@ export function createElectronUiRuntimeAdapter(
     ({
       ...projectSnapshot(),
       ...actions,
+      scanCameraAvailability: camera.availability,
+      scanCameraPermission: camera.permission,
       session,
     }) as ClipboardAppProps;
   const store = createUiRuntimeStore(makeProps());

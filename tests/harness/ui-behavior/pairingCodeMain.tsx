@@ -12,6 +12,7 @@ import {
 } from "../../../packages/core/pairing/v2";
 import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
+import { createElectronPairingCamera } from "../../../apps/electron/src/pairingCamera";
 import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
 import { createExtensionPairingCamera } from "../../../apps/extension/src/pairingCamera";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
@@ -59,7 +60,18 @@ if (scenario.has("camera-handoff")) {
 let identityGeneration = 0;
 let permission: CameraPermissionState = "unknown";
 const permissionListeners = new Set<() => void>();
-const initialCamera = new URLSearchParams(location.search).get("camera");
+const search = new URLSearchParams(location.search);
+const electronCamera =
+  search.get("host") === "electron"
+    ? createElectronPairingCamera(
+        async () => permission,
+        (abort) => {
+          window.addEventListener("stop-test-camera", abort);
+          return () => window.removeEventListener("stop-test-camera", abort);
+        }
+      )
+    : undefined;
+const initialCamera = search.get("camera");
 let camera: "available" | "absent" | "unknown" =
   initialCamera === "absent" ? "absent" : "unknown";
 const cameraListeners = new Set<() => void>();
@@ -159,6 +171,11 @@ const props: ClipboardAppProps = {
   onShareNow: async () => undefined,
   onSetPinned: async () => undefined,
   onClearAll: async () => undefined,
+  ...(electronCamera && {
+    onScanPairingCode: electronCamera.scan,
+    scanCameraAvailability: electronCamera.availability,
+    scanCameraPermission: electronCamera.permission,
+  }),
 };
 const adapter = createUiRuntimeStore(props);
 
