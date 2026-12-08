@@ -97,8 +97,8 @@ android {
         manifestPlaceholders = [relayCallbackScheme: "clipp-relay", servicePeerEngineEnabled: "false"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 9
-        versionName "1.0.7"
+        versionCode 10
+        versionName "1.0.8"
         buildConfigField "boolean", "PEER_HOST_PROBE", "false"
         buildConfigField "boolean", "SERVICE_PEER_ENGINE", "false"
         buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '""'
@@ -136,6 +136,10 @@ android {
             }
         }
         release {
+            if (servicePeerHostFiles != null) {
+                manifestPlaceholders.servicePeerEngineEnabled = "true"
+                buildConfigField "boolean", "SERVICE_PEER_ENGINE", "true"
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (System.getenv("CLIPP_ANDROID_UPLOAD_KEYSTORE")) {
@@ -162,6 +166,8 @@ android {
     if (servicePeerHostFiles != null) {
         sourceSets.debug.assets.srcDir new File(servicePeerHostFiles, "assets")
         sourceSets.debug.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
+        sourceSets.release.assets.srcDir new File(servicePeerHostFiles, "assets")
+        sourceSets.release.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
         if (project.hasProperty("clippAcceptance")) {
             sourceSets.acceptance.assets.srcDir new File(servicePeerHostFiles, "assets")
             sourceSets.acceptance.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
@@ -226,8 +232,16 @@ if (peerHostProbeFiles != null) {
 
 if (servicePeerHostFiles != null) {
     androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-        if (variant.buildType in ["debug", "acceptance"])
-            variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        // The Node worker opens its add-on by file path in nativeLibraryDir.
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        variant.packaging.jniLibs.useLegacyPackagingFromBundle.set(true)
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        if (servicePeerHostFiles == null || servicePeerRelayTransport)
+            throw new GradleException("Clipp release packaging requires a production service peer host with normal relay fallback")
     }
 }
 
