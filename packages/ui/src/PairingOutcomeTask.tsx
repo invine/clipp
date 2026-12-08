@@ -88,6 +88,7 @@ export function PairingOutcomeTask({
   onDevices,
   onDismiss,
   onStartAgain,
+  onDone,
 }: {
   submission: PairingSubmissionReceipt;
   pairingState?: PairingOutcomeSnapshot;
@@ -99,6 +100,7 @@ export function PairingOutcomeTask({
   onDevices(): void;
   onDismiss(): void;
   onStartAgain(): void;
+  onDone(): void;
 }) {
   const name =
     knownDevice?.localAlias ||
@@ -113,8 +115,9 @@ export function PairingOutcomeTask({
     localDeviceName: localDeviceName || "this device",
   });
   function handleAction() {
-    if (action !== "Back to Devices") onStartAgain();
-    if (action !== "Back to pairing") onDevices();
+    if (action === "Done") onDone();
+    else if (action === "Back to pairing") onStartAgain();
+    else onDevices();
   }
   return (
     <PairingTaskDialog

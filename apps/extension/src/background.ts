@@ -104,11 +104,11 @@ import {
 import { createPairingRuntimeSessions } from "../../../packages/core/pairing/runtimeCoordinator";
 import { createPairingRejectionCleanup } from "../../../packages/core/pairing/rejectionCleanup";
 import type { TransportOwner } from "../../../packages/core/messaging/transport";
-import { importPairingTargetAndRequest } from "../../../packages/core/pairing/target";
 import {
-  decodePairingTarget,
-  encodePairingTarget,
-} from "../../../packages/core/pairing/v2";
+  importPairingTargetAndRequest,
+  preflightPairingTarget,
+} from "../../../packages/core/pairing/target";
+import { encodePairingTarget } from "../../../packages/core/pairing/v2";
 import type {
   PeerConnectionInfo,
   StreamingMessagingTransport,
@@ -1755,12 +1755,13 @@ chrome.runtime.onMessage.addListener(
           await offscreenReady;
           const id = await identitySvc.get();
           if (!id.privateKey) throw new Error("missing_private_key");
-          const target = decodePairingTarget(msg.pairingText);
-          if (!target) throw new Error("invalid_pairing_target");
-          if (target.targetPeerId === id.deviceId)
-            throw new Error("self_target");
+          const preflight = await preflightPairingTarget(
+            msg.pairingText,
+            id.deviceId
+          );
+          if (!preflight.ok) throw new Error(preflight.error);
           const imported = await importPairingTargetAndRequest({
-            text: msg.pairingText,
+            target: preflight.target,
             network: extensionNetwork,
             request: pairingSessions.request,
           });

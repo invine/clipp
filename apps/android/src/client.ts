@@ -71,8 +71,11 @@ import {
 import { createPendingTrustRequestCoordinator } from "@core/pairing/pending";
 import { createPairingRuntimeSessions } from "@core/pairing/runtimeCoordinator";
 import { createPairingRejectionCleanup } from "@core/pairing/rejectionCleanup";
-import { importPairingTargetAndRequest } from "@core/pairing/target";
-import { decodePairingTarget, encodePairingTarget } from "@core/pairing/v2";
+import {
+  importPairingTargetAndRequest,
+  preflightPairingTarget,
+} from "@core/pairing/target";
+import { encodePairingTarget } from "@core/pairing/v2";
 import type { PairingSubmissionReceipt } from "@core/pairing/results";
 import {
   createKVIdentityRepository,
@@ -2046,16 +2049,18 @@ export class AndroidClient {
     };
 
     try {
-      const target = decodePairingTarget(txt);
-      if (!target) return fail("invalid");
-      const localIdentity = await this.identitySvc.get();
-      if (!localIdentity.privateKey) return fail("invalid");
-      if (target.targetPeerId === localIdentity.deviceId)
-        return fail("self_target");
+      const preflight = await preflightPairingTarget(txt, async () => {
+        const localIdentity = await this.identitySvc.get();
+        return localIdentity.privateKey ? localIdentity.deviceId : null;
+      });
+      if (!preflight.ok)
+        return fail(
+          preflight.error === "self_target" ? "self_target" : "invalid"
+        );
       await this.ensureMessaging();
       await this.workFence.run(() => this.transport!.start());
       const imported = await importPairingTargetAndRequest({
-        text: txt,
+        target: preflight.target,
         network: this.workFence.protect(this.transport!),
         request: (...args) =>
           this.workFence.run(() => this.pairingSessions.request(...args)),

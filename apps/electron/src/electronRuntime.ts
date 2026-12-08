@@ -45,13 +45,13 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createPairingCode } from "../../../packages/core/pairing/qrCode.js";
-import {
-  encodePairingTarget,
-  decodePairingTarget,
-} from "../../../packages/core/pairing/v2.js";
+import { encodePairingTarget } from "../../../packages/core/pairing/v2.js";
 import { createPairingRuntimeSessions } from "../../../packages/core/pairing/runtimeCoordinator.js";
 import { createPairingRejectionCleanup } from "../../../packages/core/pairing/rejectionCleanup.js";
-import { importPairingTargetAndRequest } from "../../../packages/core/pairing/target.js";
+import {
+  importPairingTargetAndRequest,
+  preflightPairingTarget,
+} from "../../../packages/core/pairing/target.js";
 import {
   PAIRING_PROTOCOL,
   verifyPairingTrustRequestSignature,
@@ -1832,16 +1832,23 @@ async function composeElectronRuntime(
   );
 
   handleRuntime("clipp:pair-text", async (_evt, txt: string) => {
-    const target = decodePairingTarget(txt);
-    if (!target) return { ok: false, error: "invalid" as const };
-    if (target.targetPeerId === peerId.toString())
-      return { ok: false, error: "self_target" as const };
+    const preflight = await preflightPairingTarget(txt, () =>
+      peerId.toString()
+    );
+    if (!preflight.ok)
+      return {
+        ok: false,
+        error:
+          preflight.error === "invalid_pairing_target"
+            ? "invalid"
+            : preflight.error,
+      };
     if (!privateKey)
       return { ok: false, error: "identity_unavailable" as const };
     try {
       await ensureMessagingStarted();
       const imported = await importPairingTargetAndRequest({
-        text: txt,
+        target: preflight.target,
         network: runtimeNetwork,
         request: pairingSessions.request,
       });

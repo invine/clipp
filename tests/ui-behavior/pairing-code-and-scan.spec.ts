@@ -584,11 +584,13 @@ test("a failed QR submission leaves the manual Pairing draft editable", async ({
   const controls = pair.getByTestId("pairing-code-controls");
   await text.fill("draft from the other device");
   await pair.getByRole("button", { name: "Scan QR code" }).click();
+  await expect(text).not.toBeEditable();
   await controls.locator("summary").click();
   await controls.getByRole("button", { name: "Resolve scan: target" }).click();
   await expect(controls.getByTestId("pairing-effects")).toHaveText(
     '["scanned-target"]'
   );
+  await expect(text).toBeEditable();
   await controls
     .getByRole("button", { name: "Resolve Pairing: invalid" })
     .click();

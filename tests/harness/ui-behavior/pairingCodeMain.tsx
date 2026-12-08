@@ -13,6 +13,7 @@ import {
 import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
 import { createElectronPairingCamera } from "../../../apps/electron/src/pairingCamera";
+import { ExtensionApp } from "../../../apps/extension/src/ExtensionApp";
 import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
 import { createExtensionPairingCamera } from "../../../apps/extension/src/pairingCamera";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
@@ -460,4 +461,16 @@ function PairingCodeScenario() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<PairingCodeScenario />);
+createRoot(document.getElementById("root")!).render(
+  scenario.has("extension-handoff") ? (
+    <ExtensionApp
+      surface="page"
+      pairingCameraIntent={{
+        identityId: "handoff-fixture",
+        draft: "popup handoff text",
+      }}
+    />
+  ) : (
+    <PairingCodeScenario />
+  )
+);

@@ -34,47 +34,53 @@ export function ExtensionApp({
     adapter.getSnapshot,
     adapter.getSnapshot
   );
-  const initialNavigation = useRef(session.getSnapshot().navigationVersion);
+  const initialNavigation = useRef(session.getSnapshot());
   const intentHandled = useRef(false);
   useEffect(() => {
-    if (
-      !pairingCameraIntent ||
-      intentHandled.current ||
-      !state.identity ||
-      state.initializationError ||
-      state.identityRotationRecovery ||
-      state.runtimeError
-    )
-      return;
-    const identityId = state.identity.deviceId;
+    if (!pairingCameraIntent || intentHandled.current) return;
+    const intent = pairingCameraIntent;
+    const discardIfNavigated = () => {
+      const current = session.getSnapshot();
+      const initial = initialNavigation.current;
+      if (
+        current.destination !== initial.destination ||
+        current.tasks !== initial.tasks ||
+        current.navigationVersion !== initial.navigationVersion
+      )
+        intentHandled.current = true;
+    };
     const resume = () => {
+      discardIfNavigated();
       if (intentHandled.current || document.visibilityState !== "visible")
         return;
-      intentHandled.current = true;
+      const current = adapter.getSnapshot();
       if (
-        identityId !== pairingCameraIntent.identityId ||
-        session.getSnapshot().navigationVersion !== initialNavigation.current
+        !current.identity ||
+        current.initializationError ||
+        current.identityRotationRecovery ||
+        current.runtimeError
       )
         return;
+      intentHandled.current = true;
+      if (current.identity.deviceId !== intent.identityId) return;
       session.update({ destination: "devices" });
-      session.pairing.change(pairingCameraIntent.draft);
+      session.pairing.change(intent.draft);
       session.open({
         kind: "pairing",
         origin: "pairing-start",
         cameraRequestId: crypto.randomUUID(),
       });
     };
-    resume();
+    const unsubscribeNavigation = session.subscribe(discardIfNavigated);
+    const unsubscribeRuntime = adapter.subscribe(resume);
     document.addEventListener("visibilitychange", resume);
-    return () => document.removeEventListener("visibilitychange", resume);
-  }, [
-    pairingCameraIntent,
-    session,
-    state.identity,
-    state.initializationError,
-    state.identityRotationRecovery,
-    state.runtimeError,
-  ]);
+    resume();
+    return () => {
+      unsubscribeNavigation();
+      unsubscribeRuntime();
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [adapter, pairingCameraIntent, session]);
   return (
     <div
       style={{ width: "100%", height: "100%" }}

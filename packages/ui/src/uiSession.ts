@@ -424,7 +424,7 @@ export function createUiSession() {
       if (pairing.getSnapshot().pending || pairingImportOperation?.submitted)
         return;
       pairingImportOperation = undefined;
-      pairing.discard();
+      pairing.change("");
       retryPairingImport = undefined;
       update({ pairingImport: { pending: false, error: null } });
     },

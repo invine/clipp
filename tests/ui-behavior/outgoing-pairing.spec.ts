@@ -164,7 +164,7 @@ test("starting another draft leaves the signed request active even when a newer 
   await expect(input).toHaveValue("another draft");
 });
 
-test("edited drafts and Identity Rotation retire a late tracked result", async ({
+test("a newer draft keeps access to the first receipt until Identity Rotation", async ({
   page,
 }) => {
   await page.goto("/");
@@ -184,12 +184,26 @@ test("edited drafts and Identity Rotation retire a late tracked result", async (
       .getByRole("status")
   ).toHaveCount(0);
 
+  const view = page.getByRole("button", { name: "View pairing status" });
+  await view.click();
+  const waiting = page.getByRole("dialog", { name: "Waiting for approval" });
+  await expect(waiting).toContainText("Open Devices on Phone");
+  await page
+    .getByRole("button", { name: "Target accepted with storage retry" })
+    .click();
+  const finishing = page.getByRole("dialog", { name: "Finishing pairing" });
+  await expect(finishing).toContainText("Phone accepted");
+  await finishing.getByRole("button", { name: "Back to pairing" }).click();
+  await expect(input).toHaveValue("newer draft");
+  await expect(input).toBeEditable();
+
   await send.click();
   await page.getByRole("button", { name: "Rotate Device Identity" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Resolve tracked Pairing" }).click();
   await opener.click();
   await expect(input).toHaveValue("");
+  await expect(view).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "Waiting for approval" })
   ).toHaveCount(0);

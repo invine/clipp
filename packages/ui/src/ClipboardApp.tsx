@@ -528,17 +528,21 @@ export function ClipboardApp({
     pairingTask.getSnapshot,
     pairingTask.getSnapshot
   );
-  const submission = pair.result?.ok ? pair.result.submission : undefined;
-  const outgoingPairing =
+  const submission = pair.tracked?.receipt;
+  const availablePairingReceipt =
     identityReady &&
     submission &&
     (!pairingState || pairingState.sessionId === submission.sessionId)
       ? submission
       : undefined;
+  const outgoingPairing = pair.tracked?.viewing
+    ? availablePairingReceipt
+    : undefined;
   const pairingMember = outgoingPairing
     ? devices.find((device) => device.deviceId === outgoingPairing.targetPeerId)
     : undefined;
-  const pairResult = submission && !outgoingPairing ? null : pair.result;
+  const pairResult =
+    pair.result?.ok && pair.result.submission ? null : pair.result;
   useLayoutEffect(
     () => () => session.retirePairingActions(),
     [runtimeOwner, session]
@@ -3365,9 +3369,11 @@ export function ClipboardApp({
             focusVersion={sessionState.navigationVersion}
             onDevices={returnFromPairing}
             onDismiss={() => session.back()}
-            onStartAgain={() =>
-              pairingTask.change(pairingTask.getSnapshot().raw)
-            }
+            onStartAgain={pairingTask.hideReceipt}
+            onDone={() => {
+              pairingTask.clearReceipt();
+              returnFromPairing();
+            }}
           />,
           document.body
         )}
@@ -3475,6 +3481,7 @@ export function ClipboardApp({
                       spellCheck={false}
                       autoCapitalize="none"
                       autoCorrect="off"
+                      readOnly={isScanningPairing && !pair.pending}
                       value={pair.raw}
                       onChange={(event) =>
                         pairingTask.change(event.target.value)
@@ -3527,6 +3534,20 @@ export function ClipboardApp({
                     >
                       Send pairing request
                     </button>
+                    {availablePairingReceipt && (
+                      <button
+                        type="button"
+                        className="pairing-receive-secondary text-button"
+                        disabled={
+                          pair.pending ||
+                          isScanningPairing ||
+                          sessionState.pairingImport.pending
+                        }
+                        onClick={pairingTask.showReceipt}
+                      >
+                        View pairing status
+                      </button>
+                    )}
                     {pair.result?.ok === false &&
                       pair.result.error === "outcome_unconfirmed" && (
                         <button
