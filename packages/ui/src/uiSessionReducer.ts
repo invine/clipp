@@ -85,8 +85,7 @@ export function createInitialUiSessionNavigationState(): UiSessionNavigationStat
 }
 
 const isSubtask = (parent: SessionTask, child: SessionTask) =>
-  (parent.kind === "pairing" &&
-    (child.kind === "paste" || child.kind === "qr")) ||
+  (parent.kind === "pairing" && child.kind === "paste") ||
   (parent.kind === "issues" && child.kind === "pairing-recovery");
 
 /** Pure workflow transitions for the document-lived UI navigation owner. */

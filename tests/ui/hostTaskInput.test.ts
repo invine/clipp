@@ -75,7 +75,7 @@ it("recovers lost or disabled task focus while preserving a usable focused field
   }
 });
 
-it("native IME Back keeps the task, then one hidden-IME Back returns from QR without discarding a failed draft", async () => {
+it("native IME Back keeps the QR task, then one task Back returns directly without discarding a failed draft", async () => {
   const session = createUiSession();
   session.open({ kind: "pairing", origin: "add-device" });
   session.pairing.change("retained invalid target");
@@ -83,23 +83,18 @@ it("native IME Back keeps the task, then one hidden-IME Back returns from QR wit
     ok: false,
     error: "invalid_target",
   }));
+  session.close();
   session.open({ kind: "qr", origin: "show-code" });
   const input = createHostTaskInput(session);
   input.setReady(true);
   expect(await input.back({ sequence: 1, imeVisible: true })).toBe("ime");
-  expect(session.getSnapshot().tasks.map((task) => task.kind)).toEqual([
-    "pairing",
-    "qr",
-  ]);
+  expect(session.getSnapshot().tasks.map((task) => task.kind)).toEqual(["qr"]);
   expect(await input.back({ sequence: 2, imeVisible: false })).toBe("task");
-  expect(session.getSnapshot().tasks.map((task) => task.kind)).toEqual([
-    "pairing",
-  ]);
+  expect(session.getSnapshot().tasks).toEqual([]);
   await input.back({ sequence: 2, imeVisible: false });
   await input.back({ sequence: 1, imeVisible: false });
-  expect(session.getSnapshot().tasks.map((task) => task.kind)).toEqual([
-    "pairing",
-  ]);
+  expect(session.getSnapshot().tasks).toEqual([]);
+  expect(session.getSnapshot().focusKey).toBe("show-code");
   expect(session.pairing.getSnapshot().raw).toBe("retained invalid target");
 });
 

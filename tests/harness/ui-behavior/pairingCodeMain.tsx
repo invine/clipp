@@ -1,7 +1,13 @@
+import { Buffer } from "buffer";
 import React, { useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import type { PairingSubmissionResult } from "../../../packages/core/pairing/results";
-import type { PairingCode } from "../../../packages/core/pairing/qrCode";
+import {
+  createPairingCode,
+  type PairingCode,
+} from "../../../packages/core/pairing/qrCode";
+import { encodePairingTarget } from "../../../packages/core/pairing/v2";
+import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
@@ -16,6 +22,19 @@ import "../../../packages/ui/src/host.css";
 import "./scenario.css";
 
 type Deferred<T> = { resolve(value: T): void };
+
+// The production extension and Android bundles also supply Buffer.
+globalThis.Buffer ??= Buffer;
+const signedTarget: { targetPeerId: string; signedPeerRecord: string } =
+  JSON.parse(signedTargetJson);
+const publicPairingTarget = encodePairingTarget({
+  targetPeerId: signedTarget.targetPeerId,
+  signedPeerRecord: Uint8Array.from(
+    Buffer.from(signedTarget.signedPeerRecord, "base64")
+  ),
+  deviceNameHint: "MacBook Air",
+});
+const incomingPeer = "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex";
 
 const session = createUiSession();
 session.update({ destination: "devices" });
@@ -52,7 +71,7 @@ const props: ClipboardAppProps = {
   devices: [],
   pending: [],
   peers: [],
-  identity: { deviceId: "pairing-code-scenario-0", deviceName: "Scenario" },
+  identity: { deviceId: signedTarget.targetPeerId, deviceName: "MacBook Air" },
   pinnedIds: [],
   session,
   onDeleteClip: async () => {
@@ -131,14 +150,47 @@ function PairingCodeControls() {
       </button>
       <button
         type="button"
+        onClick={async () => {
+          const request = codeResults.shift();
+          if (request)
+            request.resolve(await createPairingCode(publicPairingTarget));
+        }}
+      >
+        Resolve code: success
+      </button>
+      <button
+        type="button"
         onClick={() =>
-          codeResults.shift()?.resolve({
-            image: "data:image/png;base64,c2NlbmFyaW8=",
-            text: "clipp://scenario-pairing-target",
+          codeResults
+            .shift()
+            ?.resolve({ image: null, text: publicPairingTarget })
+        }
+      >
+        Resolve code: text only
+      </button>
+      <button
+        type="button"
+        onClick={() => copyResults.shift()?.resolve({ status: "copied" })}
+      >
+        Resolve copy: confirmed
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          adapter.publish({
+            ...props,
+            pending: [
+              {
+                deviceId: incomingPeer,
+                deviceName: "Phone",
+                issuedAtUnixMs: "1700000000000",
+                requestVersion: "incoming-while-showing-qr",
+              },
+            ],
           })
         }
       >
-        Resolve code: success
+        Receive Trust Request
       </button>
       <button
         type="button"
@@ -258,6 +310,12 @@ function LateScanControls({
         }
       >
         Resolve late QR generation
+      </button>
+      <button
+        type="button"
+        onClick={() => copyResults.shift()?.resolve({ status: "copied" })}
+      >
+        Resolve late QR copy
       </button>
       <output data-testid="late-pairing-effects">
         {JSON.stringify(pairingEffects)}

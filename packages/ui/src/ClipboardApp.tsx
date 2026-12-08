@@ -47,6 +47,7 @@ import type { TroubleshootingExportResult } from "../../core/runtime/troubleshoo
 import { TroubleshootingExport } from "./TroubleshootingExport";
 import type { RelayActionResult } from "../../core/network/relayActions";
 import { PairingCodeContent } from "./PairingCodeContent";
+import { PairingTaskDialog } from "./PairingTaskDialog";
 import { usePairingCodeTask } from "./usePairingCodeTask";
 import type { PayloadCopyResult } from "../../core/clipboard/payloadCopy";
 import { pairingSubmissionMessage } from "./pairingFeedback";
@@ -536,9 +537,21 @@ export function ClipboardApp({
     error: scanError,
     cameraPermission,
   } = pairingScan;
+  const qrIdentity =
+    identityReady && identity
+      ? `${identity.deviceId}:${identity.deviceName}`
+      : null;
   const { task: qrTask, state: qrState } = usePairingCodeTask(
-    identity ? `${identity.deviceId}:${identity.deviceName}` : null,
+    qrIdentity,
     session.qr
+  );
+  useLayoutEffect(
+    () => () => {
+      if (!qrTask.getState().open) return;
+      session.complete("qr");
+      if (qrTask.getState().open) qrTask.close();
+    },
+    [qrTask, session, qrIdentity, runtimeOwner]
   );
   const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
@@ -1240,18 +1253,13 @@ export function ClipboardApp({
   }
 
   function handleShowQr() {
-    if (!identityReady) return;
-    session.open({ kind: "pairing", origin: "pairing-qr" });
+    if (!identityReady || session.getSnapshot().tasks.at(-1)?.kind === "qr")
+      return;
     session.open({ kind: "qr", origin: "pairing-qr" });
     setShowNav(false);
     void qrTask.generate(onRequestPairingCode);
   }
 
-  function closeQr() {
-    qrTask.close();
-    session.complete("qr");
-    if (isNarrow) setShowNav(true);
-  }
   function dismissNav() {
     session.close();
     setShowNav(false);
@@ -3325,14 +3333,6 @@ export function ClipboardApp({
             >
               Paste pairing text
             </button>
-            <button
-              type="button"
-              data-session-focus="pairing-qr"
-              disabled={!identityReady}
-              onClick={handleShowQr}
-            >
-              Show my QR
-            </button>
             {onScanPairingCode && (
               <button
                 type="button"
@@ -3561,19 +3561,29 @@ export function ClipboardApp({
         )}
 
       {qrState.open &&
+        identity &&
+        identityReady &&
         activeTask?.kind === "qr" &&
         createPortal(
-          <TaskDialog
-            title="Pair this device"
+          <PairingTaskDialog
+            title={
+              qrState.code?.image === null
+                ? "Share pairing text"
+                : "Your pairing code"
+            }
+            lead={
+              qrState.code?.image === null
+                ? "This target is too large for a QR code. Copy the text and paste it into Pair on the other device."
+                : "On the other device, open Devices → Pair. Scan this code or use a copy of the pairing text."
+            }
             focusVersion={sessionState.navigationVersion}
-            pending={false}
-            cancelLabel="Close QR dialog"
-            onCancel={closeQr}
-            onDismiss={closeQr}
-            originKey="pairing-qr"
-            className="qr-modal"
+            returnLabel="Close QR dialog"
+            onDismiss={() => session.complete("qr")}
+            originKey={activeTask.origin}
+            initialFocusKey={activeTask.initialFocusKey}
           >
             <PairingCodeContent
+              identity={identity}
               state={qrState}
               onRetry={() => {
                 void qrTask.generate(onRequestPairingCode);
@@ -3583,7 +3593,7 @@ export function ClipboardApp({
               }}
             />
             {pairingTaskDiagnostics}
-          </TaskDialog>,
+          </PairingTaskDialog>,
           document.body
         )}
 
