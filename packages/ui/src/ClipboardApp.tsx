@@ -3278,6 +3278,7 @@ export function ClipboardApp({
           <TaskDialog
             title="Clip details"
             className="clip-details-dialog"
+            headerBrand={<span className="task-dialog-brand">Clipp</span>}
             fullOnNarrow={false}
             headerDismiss
             showCancel={false}

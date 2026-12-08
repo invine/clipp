@@ -1,0 +1,8 @@
+# Clip details decisions
+
+| Decision                     | Source                                                                | Disposition and coverage                                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CD-01 · Scope                | Owner clarified “The Clip details card that opens on click.”          | Apply this design to the opened task only. Use the existing History row as the entry point.                                                                                      |
+| CD-02 · Card geometry        | December 8 refactor and final desktop and phone captures              | Use the shared branded header and center the card within the usable viewport on both sizes. The [comparison guide](visual-reference.md) records the two native-size targets.     |
+| CD-03 · Action hierarchy     | Existing History specification and shared Clip details implementation | Keep full Clip content, source and capture time above Copy and Pin. Keep additional information, Local Clip Deletion and capability-dependent Share Now in the disclosure.       |
+| CD-04 · Reference precedence | Owner requested a handoff that follows the mockups                    | Use the five local screenshots for the current card. The [earlier History specification](../history-screen-handoff/spec.md) continues to own list behavior and domain semantics. |

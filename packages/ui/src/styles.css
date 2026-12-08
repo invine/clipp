@@ -2564,9 +2564,6 @@ html[data-host-geometry="android"] .android-host {
   outline: 2px solid var(--clipp-focus);
   outline-offset: 2px;
 }
-.task-dialog.clip-details-dialog {
-  background: var(--clipp-surface-raised);
-}
 .task-dialog label {
   display: flex;
   flex-direction: column;
@@ -3749,11 +3746,7 @@ html[data-host-geometry="android"] .android-host {
   margin: 0;
   padding: 0.85rem;
   border-radius: var(--md-radius-md);
-  background: color-mix(
-    in srgb,
-    var(--clipp-surface-raised) 45%,
-    var(--clipp-border)
-  );
+  background: var(--clipp-surface);
   font-size: 1rem;
   line-height: 1.5;
 }
@@ -3764,28 +3757,14 @@ html[data-host-geometry="android"] .android-host {
   font-size: 0.8125rem;
 }
 
-.clip-details-actions {
-  align-items: center;
+.clip-details-dialog .clip-details {
+  margin-block-start: 16px;
 }
-
 .clip-details-dialog .clip-details-actions {
-  display: flex;
+  align-items: center;
   justify-content: flex-start;
-  gap: 0.5rem;
-}
-
-.clip-details-dialog .clip-details-actions > .primary-button {
-  min-width: 6rem;
-}
-
-.clip-details-dialog .clip-details-actions > .text-button {
-  border-radius: var(--md-radius-sm);
-  background: color-mix(
-    in srgb,
-    var(--clipp-border) 45%,
-    var(--clipp-surface-raised)
-  );
-  padding-inline: 0.75rem;
+  gap: 8px;
+  margin-block: 18px;
 }
 
 .clip-details-more {
@@ -3799,6 +3778,7 @@ html[data-host-geometry="android"] .android-host {
   align-content: center;
   cursor: pointer;
   color: var(--clipp-text-muted);
+  font-size: 0.875rem;
 }
 
 .clip-details-secondary-actions {
@@ -3810,17 +3790,8 @@ html[data-host-geometry="android"] .android-host {
   padding-block: 0.5rem;
 }
 
-.clip-details-actions > .primary-button,
-.clip-details-actions > .text-button,
 .clip-details-delete {
   min-height: var(--clipp-target-min, 44px);
-}
-
-.clip-details-actions > .primary-button {
-  min-width: 8rem;
-}
-
-.clip-details-delete {
   margin-inline-start: auto;
   padding-inline: 0.75rem;
   border: 0;
@@ -3831,6 +3802,7 @@ html[data-host-geometry="android"] .android-host {
   cursor: pointer;
 }
 
+.clip-details-content:focus-visible,
 .clip-details-delete:focus-visible,
 .clip-details-actions > .text-button:focus-visible,
 .clip-details-more summary:focus-visible {
@@ -3840,10 +3812,14 @@ html[data-host-geometry="android"] .android-host {
 
 .clip-details-more dl {
   display: grid;
-  grid-template-columns: minmax(7rem, auto) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 0.35rem 0.75rem;
   margin: 0.5rem 0 0;
   font-size: 0.8125rem;
+}
+
+.clip-details-more dt {
+  color: var(--clipp-text-muted);
 }
 
 .clip-details-more dd {
@@ -5494,6 +5470,82 @@ html[data-host-geometry="android"] .android-host {
 }
 .history-grid .history-card:last-child {
   border-bottom: 0;
+}
+
+.task-dialog-backdrop:has(.clip-details-dialog) {
+  background: rgb(22 21 28 / 32%);
+  backdrop-filter: none;
+}
+
+.task-dialog.clip-details-dialog {
+  --task-gutter: 24px;
+  width: min(478px, 100%);
+  padding: 0 0 var(--task-gutter);
+  border-radius: 12px;
+  background: var(--clipp-field);
+  box-shadow: 0 3px 10px rgb(20 20 32 / 6%);
+}
+
+.clip-details-dialog .task-dialog-header {
+  margin: 0 0 var(--task-gutter);
+  padding: 4px 12px 4px var(--task-gutter);
+  border-bottom: 1px solid var(--clipp-border);
+}
+
+.clip-details-dialog .task-dialog-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.clip-details-dialog .task-dialog-brand::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  background: url("../../../clipp-electron-icons-bundle/clipp-purple-64.png")
+    center / contain no-repeat;
+}
+
+.clip-details-dialog .task-dialog-body > h2,
+.clip-details-dialog .clip-details {
+  width: calc(100% - 2 * var(--task-gutter));
+  margin-inline: auto;
+}
+
+.clip-details-dialog .task-dialog-body > h2 {
+  margin-block: 0;
+  font-size: 1.625rem;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.clip-details-dialog
+  :is(.primary-button, .clip-details-actions > .text-button) {
+  min-height: max(42px, var(--clipp-target-min));
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+}
+
+.clip-details-dialog .primary-button {
+  box-shadow: none;
+}
+
+.clip-details-actions > .text-button {
+  background: var(--clipp-surface-raised);
+  color: var(--clipp-text);
+}
+
+@container (max-width: 520px) {
+  .task-dialog.clip-details-dialog {
+    --task-gutter: 18px;
+  }
+  .clip-details-dialog .task-dialog-body > h2 {
+    font-size: 1.5rem;
+  }
 }
 
 /* Pairing task shell shares host geometry and focus behavior with TaskDialog. */

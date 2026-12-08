@@ -39,9 +39,9 @@ export function ClipDetails({
 }) {
   if (!clip)
     return (
-      <div>
+      <div className="clip-details">
         <p role="status">This Clip is no longer available.</p>
-        <button type="button" onClick={onHistory}>
+        <button className="primary-button" type="button" onClick={onHistory}>
           Open History
         </button>
       </div>
@@ -49,9 +49,17 @@ export function ClipDetails({
   return (
     <div className="clip-details">
       <div className="clip-details-primary">
-        <pre className="clip-details-content">{clip.content}</pre>
+        <pre
+          className="clip-details-content"
+          tabIndex={0}
+          role="region"
+          aria-label="Clip content"
+        >
+          {clip.content}
+        </pre>
         <p className="clip-details-source-time">
-          {sourceName || clip.originPeerId} · {capturedAtLabel || new Date(clip.capturedAt).toLocaleString()}
+          {sourceName || clip.originPeerId} ·{" "}
+          {capturedAtLabel || new Date(clip.capturedAt).toLocaleString()}
         </p>
       </div>
       <div className="task-dialog-actions clip-details-actions">
