@@ -10,11 +10,10 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await page.goto("/");
     await page.getByRole("button", { name: "Pair this device" }).click();
-    await page.getByRole("button", { name: "Paste pairing text" }).click();
     await page
       .getByRole("textbox", { name: "Pairing text" })
       .fill("submitted target");
-    await page.getByRole("button", { name: "Submit pairing text" }).click();
+    await page.getByRole("button", { name: "Send pairing request" }).click();
     await expect(page.getByText("Submitting pairing text…")).toBeVisible();
 
     const input = page.getByRole("textbox", { name: "Pairing text" });
@@ -38,7 +37,7 @@ for (const viewport of [
       .click();
     await page.getByRole("button", { name: "Back to previous task" }).click();
     await expect(
-      page.getByRole("dialog", { name: "Paste pairing text" })
+      page.getByRole("dialog", { name: "Pair another device" })
     ).toBeVisible();
     await expect(input).toHaveValue("newer draft survives navigation");
     await expect(input).toBeFocused();

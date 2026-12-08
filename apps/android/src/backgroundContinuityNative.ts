@@ -1,6 +1,9 @@
 import type { RuntimeNotificationAvailability } from "../../../packages/core/runtime/notifications";
 import { isSharingLifetime } from "../../../packages/core/runtime/settingsAuthority";
-import type { CameraPermissionState } from "../../../packages/ui/src/pairingScan";
+import type {
+  CameraPermissionState,
+  PairingCameraAvailability,
+} from "../../../packages/ui/src/pairingScan";
 import {
   Capacitor,
   registerPlugin,
@@ -33,6 +36,7 @@ export type NativeBackgroundContinuityPlugin = {
   >;
   openPairingNotificationSettings(): Promise<void>;
   getCameraPermission(): Promise<{ state: CameraPermissionState }>;
+  getCameraAvailability(): Promise<{ state: PairingCameraAvailability }>;
   getPlatformInfo(): Promise<NativePlatformInfo>;
   setEnabled(options: { enabled: boolean }): Promise<void>;
   start(options: {
@@ -86,6 +90,7 @@ export type AndroidBackgroundNative = {
   >;
   openPairingNotificationSettings?(): Promise<void>;
   cameraPermission?(): Promise<CameraPermissionState>;
+  cameraAvailability?(): Promise<PairingCameraAvailability>;
   apiLevel(): Promise<number | undefined>;
   userStopped(): Promise<boolean>;
   enabled(): Promise<boolean>;
@@ -219,6 +224,15 @@ export function createAndroidBackgroundNative(
   };
 
   return {
+    async cameraAvailability() {
+      if (!isAvailable()) return "unknown";
+      try {
+        const { state } = await native.getCameraAvailability();
+        return state === "available" || state === "absent" ? state : "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
     async cameraPermission() {
       if (!isAvailable()) return "unknown";
       try {

@@ -14,17 +14,18 @@ export function createScriptedUiRuntimeAdapter(initial: ClipboardAppProps) {
     effects = next;
     effectListeners.forEach((listener) => listener());
   };
-  const store = createUiRuntimeStore({
-    ...initial,
-    onPairText: async (text) => {
-      updateEffects([...effects, text]);
-      return await new Promise<PairingSubmissionResult>((resolve) => {
-        pending.push({ text, resolve });
-      });
-    },
-  });
+  async function onPairText(text: string) {
+    updateEffects([...effects, text]);
+    return await new Promise<PairingSubmissionResult>((resolve) => {
+      pending.push({ text, resolve });
+    });
+  }
+  const store = createUiRuntimeStore({ ...initial, onPairText });
   return {
     ...store,
+    publish(next: ClipboardAppProps) {
+      store.publish({ ...next, onPairText });
+    },
     subscribeEffects(listener: () => void) {
       effectListeners.add(listener);
       return () => effectListeners.delete(listener);

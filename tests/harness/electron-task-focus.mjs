@@ -160,7 +160,7 @@ try {
     if (name === "task-replacement") {
       await frame.evaluate(() => window.sourceReplaceTask());
       await frame
-        .getByRole("dialog", { name: "Pairing", exact: true })
+        .getByRole("dialog", { name: "Pair another device", exact: true })
         .waitFor();
     }
     if (name === "disposed")

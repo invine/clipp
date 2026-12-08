@@ -21,6 +21,7 @@ import type {
   PairingSubmissionResult,
 } from "../../../packages/core/pairing/results";
 import { contextBridge, ipcRenderer } from "electron";
+import type { CameraPermissionState } from "../../../packages/ui/src/pairingScan.js";
 import type {
   Clip,
   Device,
@@ -84,6 +85,14 @@ const api = {
         "clipp:notification-availability-changed",
         handler
       );
+  },
+  getPairingCameraPermission: (): Promise<CameraPermissionState> =>
+    ipcRenderer.invoke("clipp:pairing-camera-permission"),
+  onPairingCameraStopped: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on("clipp:pairing-camera-stopped", handler);
+    return () =>
+      ipcRenderer.removeListener("clipp:pairing-camera-stopped", handler);
   },
   getApprovalEntries: (): Promise<
     import("../../../packages/core/runtime/contract").RuntimeApprovalSelection[]

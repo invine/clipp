@@ -149,7 +149,19 @@ export async function runAndroidUiRuntimeAdapterConformance() {
     runtime,
     { open: async () => undefined } as never,
     {} as never,
-    { permission: "granted", scan: async () => null } as never
+    {
+      permission: {
+        settingsHint: "Use system camera settings",
+        read: async () => "denied",
+        subscribeReturn: () => () => {},
+      },
+      availability: {
+        read: async () => "absent",
+        subscribeChange: () => () => {},
+      },
+      scan: async () => ({ status: "cancelled" }),
+      dispose: () => {},
+    }
   );
   await adapter.start();
   for (let i = 0; i < 20; i++)
@@ -253,6 +265,11 @@ export async function runAndroidUiRuntimeAdapterConformance() {
     !adapter.capabilities.identityReset
   )
     throw new Error("android_capabilities_missing");
+  if (
+    (await adapter.actions.scanCameraAvailability?.read()) !== "absent" ||
+    (await adapter.actions.scanCameraPermission?.read()) !== "denied"
+  )
+    throw new Error("android_camera_observations_not_translated");
   await current.notificationControls?.openSettings?.();
   if (opens !== 1)
     throw new Error("android_notification_action_not_translated");

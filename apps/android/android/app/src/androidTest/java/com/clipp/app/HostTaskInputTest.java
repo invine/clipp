@@ -120,13 +120,10 @@ public final class HostTaskInputTest {
     }
 
     @Test
-    public void imeBackPrecedesNestedTaskBackAndTwoTaskPressesRetainDraftAndFocus() throws Exception {
+    public void imeBackPrecedesTaskBackAndRetainsDraftAndFocus() throws Exception {
         openPairing();
         awaitIme(false);
         assertFocusedButton("Close Pairing");
-        tapButton("Paste pairing text");
-        awaitDialog("Paste pairing text");
-        await("Paste owns focus", "document.activeElement?.getAttribute('aria-label') === 'Pairing text'");
         tap("document.querySelector('textarea[aria-label=\"Pairing text\"]')");
         // A real software keyboard is a prerequisite, not an inferred CSS viewport change.
         awaitIme(true);
@@ -135,37 +132,27 @@ public final class HostTaskInputTest {
 
         nativeBack();
         awaitIme(false);
-        assertStableDialog("Paste pairing text");
+        assertStableDialog("Pair another device");
         awaitDraft();
         // The real client rejects this synthetic invalid payload without a remote peer.
-        tapButton("Submit pairing text");
+        tapButton("Send pairing request");
         await("real rejected submission shown", "[...document.querySelectorAll('[role=\"status\"]')].some(e => e.textContent.trim() === 'Invalid pairing payload. Edit the text and try again.')");
         awaitDraft();
-        // Pending Submit loses focus when disabled; task recovery returns to the
-        // editable field. Its real IME must be dismissed before another task Back.
-        await("failed submission returns editor focus", "document.activeElement?.getAttribute('aria-label') === 'Pairing text'");
+        tap("document.querySelector('textarea[aria-label=\"Pairing text\"]')");
         awaitIme(true);
         nativeBack();
         awaitIme(false);
-        assertStableDialog("Paste pairing text");
+        assertStableDialog("Pair another device");
         awaitDraft();
 
-        nativeBack();
-        awaitDialog("Pairing");
-        assertFocusedButton("Paste pairing text");
-        assertStableDialog("Pairing");
-
-        // This second task event must survive the first real JSON acknowledgment.
         nativeBack();
         awaitNoDialog();
         assertFocusedButton("Pair this device");
         assertForeground();
 
         tapButton("Pair this device");
-        awaitDialog("Pairing");
+        awaitDialog("Pair another device");
         awaitIme(false);
-        tapButton("Paste pairing text");
-        awaitDialog("Paste pairing text");
         awaitDraft();
         logGeometry("retained-draft-after-native-back");
     }
@@ -180,40 +167,30 @@ public final class HostTaskInputTest {
         // Draft survival across Activity/WebView destruction is deliberately not promised.
         scenario.recreate();
         await("recreated production workspace ready", "document.querySelector('nav[aria-label=\"Clipp destinations\"]') !== null");
-        openPairing();
+        tapButton("Devices");
         awaitIme(false);
         tapButton("Show my QR");
-        awaitDialog("Pair this device");
+        awaitDialog("Your pairing code");
         await("actual generated QR displayed", "(() => { const image = document.querySelector('img[alt=\"Pairing QR\"]'); return !!image && image.complete && image.naturalWidth > 0; })()");
         awaitIme(false);
         logGeometry("displayed-qr");
 
         nativeBack();
-        awaitDialog("Pairing");
-        assertFocusedButton("Show my QR");
-        assertStableDialog("Pairing");
-        nativeBack();
         awaitNoDialog();
-        // The retained chooser still belongs to its original Devices invoker.
-        assertFocusedButton("Pair this device");
+        assertFocusedButton("Show my QR");
         assertForeground();
     }
 
     @Test
-    public void rootBackAfterNestedTaskJourneyDelegatesOnceToNormalHostLifecycle() throws Exception {
+    public void rootBackAfterPairingTaskDelegatesOnceToNormalHostLifecycle() throws Exception {
         openPairing();
-        tapButton("Paste pairing text");
-        awaitDialog("Paste pairing text");
+        tap("document.querySelector('textarea[aria-label=\"Pairing text\"]')");
         awaitIme(true);
         instrumentation.sendStringSync(DRAFT);
         awaitDraft();
         nativeBack();
         awaitIme(false);
-        assertStableDialog("Paste pairing text");
-        nativeBack();
-        awaitDialog("Pairing");
-        assertFocusedButton("Paste pairing text");
-        assertStableDialog("Pairing");
+        assertStableDialog("Pair another device");
         nativeBack();
         awaitNoDialog();
         assertFocusedButton("Pair this device");
@@ -310,14 +287,12 @@ public final class HostTaskInputTest {
             // The retained synthetic draft can be reopened; the actual final
             // task control must be reachable through physical input after reflow.
             openPairing();
-            tapButton("Paste pairing text");
-            awaitDialog("Paste pairing text");
             await("raw draft retained after native Back", "document.querySelector('textarea[aria-label=\"Pairing text\"]').value === " + JSONObject.quote(raw));
             if (nativeImeVisible()) { nativeBack(); awaitIme(false); }
-            tapButton("Discard pairing input");
-            awaitDialog("Pairing");
-            assertFocusedButton("Paste pairing text");
-            nativeBack();
+            tapButton("Discard text");
+            awaitDialog("Pair another device");
+            await("discard clears the open field", "document.querySelector('textarea[aria-label=\"Pairing text\"]').value === ''");
+            tapButton("Close Pairing");
             awaitNoDialog();
         } finally {
             if (scenario.getState() != Lifecycle.State.DESTROYED)
@@ -364,8 +339,7 @@ public final class HostTaskInputTest {
         tapButton("Pinned");
         assertLiveQueryAndScope();
         openPairing();
-        tapButton("Paste pairing text");
-        awaitDialog("Paste pairing text");
+        tap("document.querySelector('textarea[aria-label=\"Pairing text\"]')");
         awaitIme(true);
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < 32; i++) text.append("native retained task draft ");
@@ -384,7 +358,7 @@ public final class HostTaskInputTest {
     }
 
     private void assertLongLiveDraft(String raw) throws Exception {
-        awaitDialog("Paste pairing text");
+        awaitDialog("Pair another device");
         await("same live task raw draft and editor focus", "document.querySelector('textarea[aria-label=\"Pairing text\"]').value === " + JSONObject.quote(raw)
             + " && document.activeElement === document.querySelector('textarea[aria-label=\"Pairing text\"]')");
         assertLiveQueryAndScope();
@@ -393,10 +367,6 @@ public final class HostTaskInputTest {
 
     private void closeLiveDraftWithNativeBack(String raw) throws Exception {
         if (nativeImeVisible()) { nativeBack(); awaitIme(false); assertLongLiveDraft(raw); }
-        nativeBack();
-        awaitDialog("Pairing");
-        assertFocusedButton("Paste pairing text");
-        assertStableDialog("Pairing");
         nativeBack();
         awaitNoDialog();
         assertFocusedButton("Pair this device");
@@ -793,7 +763,7 @@ public final class HostTaskInputTest {
         tapButton("Devices");
         await("Devices selected by one native tap", "document.querySelector('nav button[aria-current=\"page\"]')?.textContent.trim() === 'Devices'");
         tapButton("Pair this device");
-        awaitDialog("Pairing");
+        awaitDialog("Pair another device");
         assertForeground();
     }
 

@@ -71,8 +71,12 @@ import {
 import { createPendingTrustRequestCoordinator } from "@core/pairing/pending";
 import { createPairingRuntimeSessions } from "@core/pairing/runtimeCoordinator";
 import { createPairingRejectionCleanup } from "@core/pairing/rejectionCleanup";
-import { importPairingTargetAndRequest } from "@core/pairing/target";
-import { decodePairingTarget, encodePairingTarget } from "@core/pairing/v2";
+import {
+  importPairingTargetAndRequest,
+  preflightPairingTarget,
+} from "@core/pairing/target";
+import { encodePairingTarget } from "@core/pairing/v2";
+import type { PairingSubmissionReceipt } from "@core/pairing/results";
 import {
   createKVIdentityRepository,
   toPublicDeviceIdentity,
@@ -162,7 +166,8 @@ export type AndroidAppState = {
   backgroundContinuity?: AndroidBackgroundContinuitySnapshot;
 };
 
-type PairingFailureCode = "invalid" | "no_target" | "dial_failed";
+type PairingFailureCode =
+  "invalid" | "no_target" | "self_target" | "dial_failed";
 
 export type PairingAttemptDiagnostics = {
   attemptId: string;
@@ -175,7 +180,11 @@ export type PairingAttemptDiagnostics = {
 };
 
 export type PairingResult =
-  | { ok: true; diagnostics: PairingAttemptDiagnostics }
+  | {
+      ok: true;
+      diagnostics: PairingAttemptDiagnostics;
+      submission: PairingSubmissionReceipt;
+    }
   | {
       ok: false;
       error: PairingFailureCode;
@@ -2040,20 +2049,31 @@ export class AndroidClient {
     };
 
     try {
-      const target = decodePairingTarget(txt);
-      if (!target) return fail("invalid");
+      const preflight = await preflightPairingTarget(txt, async () => {
+        const localIdentity = await this.identitySvc.get();
+        return localIdentity.privateKey ? localIdentity.deviceId : null;
+      });
+      if (!preflight.ok)
+        return fail(
+          preflight.error === "self_target" ? "self_target" : "invalid"
+        );
       await this.ensureMessaging();
       await this.workFence.run(() => this.transport!.start());
-      const localIdentity = await this.identitySvc.get();
-      if (!localIdentity.privateKey) return fail("invalid");
-      await importPairingTargetAndRequest({
-        text: txt,
+      const imported = await importPairingTargetAndRequest({
+        target: preflight.target,
         network: this.workFence.protect(this.transport!),
         request: (...args) =>
           this.workFence.run(() => this.pairingSessions.request(...args)),
       });
+      const { sessionId, revision } = this.pairingSessions.snapshot();
       return {
         ok: true,
+        submission: {
+          targetPeerId: imported.targetPeerId,
+          deviceNameHint: imported.deviceNameHint,
+          sessionId,
+          revision,
+        },
         diagnostics: this.finishPairingDiagnostics(
           diagnostics,
           "succeeded",

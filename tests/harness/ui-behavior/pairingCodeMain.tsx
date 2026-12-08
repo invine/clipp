@@ -1,8 +1,21 @@
+import { Buffer } from "buffer";
 import React, { useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import type { PairingSubmissionResult } from "../../../packages/core/pairing/results";
-import type { PairingCode } from "../../../packages/core/pairing/qrCode";
+import {
+  createPairingCode,
+  type PairingCode,
+} from "../../../packages/core/pairing/qrCode";
+import {
+  decodePairingTarget,
+  encodePairingTarget,
+} from "../../../packages/core/pairing/v2";
+import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
+import { createElectronPairingCamera } from "../../../apps/electron/src/pairingCamera";
+import { ExtensionApp } from "../../../apps/extension/src/ExtensionApp";
+import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
+import { createExtensionPairingCamera } from "../../../apps/extension/src/pairingCamera";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
 import type { ClipboardAppProps } from "../../../packages/ui/src/ClipboardApp";
@@ -17,11 +30,52 @@ import "./scenario.css";
 
 type Deferred<T> = { resolve(value: T): void };
 
+// The production extension and Android bundles also supply Buffer.
+globalThis.Buffer ??= Buffer;
+const signedTarget: { targetPeerId: string; signedPeerRecord: string } =
+  JSON.parse(signedTargetJson);
+const publicPairingTarget = encodePairingTarget({
+  targetPeerId: signedTarget.targetPeerId,
+  signedPeerRecord: Uint8Array.from(
+    Buffer.from(signedTarget.signedPeerRecord, "base64")
+  ),
+  deviceNameHint: "MacBook Air",
+});
+const incomingPeer = "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex";
+
+const scenario = new URLSearchParams(location.search);
+const chromeCamera =
+  scenario.get("camera") === "chrome"
+    ? createExtensionPairingCamera("page")
+    : undefined;
 const session = createUiSession();
 session.update({ destination: "devices" });
+if (scenario.has("camera-handoff")) {
+  session.pairing.change("camera handoff draft");
+  session.open({
+    kind: "pairing",
+    origin: "pairing-start",
+    cameraRequestId: "transferred-capture",
+  });
+}
 let identityGeneration = 0;
 let permission: CameraPermissionState = "unknown";
 const permissionListeners = new Set<() => void>();
+const search = new URLSearchParams(location.search);
+const electronCamera =
+  search.get("host") === "electron"
+    ? createElectronPairingCamera(
+        async () => permission,
+        (abort) => {
+          window.addEventListener("stop-test-camera", abort);
+          return () => window.removeEventListener("stop-test-camera", abort);
+        }
+      )
+    : undefined;
+const initialCamera = search.get("camera");
+let camera: "available" | "absent" | "unknown" =
+  initialCamera === "absent" ? "absent" : "unknown";
+const cameraListeners = new Set<() => void>();
 const codeResults: Deferred<PairingCode | null>[] = [];
 const copyResults: Deferred<PayloadCopyResult>[] = [];
 const scanResults: Deferred<PairingScanResult>[] = [];
@@ -47,12 +101,20 @@ function replaceIdentity() {
   });
 }
 
+async function submitPairing(text: string): Promise<PairingSubmissionResult> {
+  pairingEffects.push(text);
+  changed();
+  return await new Promise<PairingSubmissionResult>((resolve) => {
+    pairingResults.push({ resolve });
+  });
+}
+
 const props: ClipboardAppProps = {
   clips: [],
   devices: [],
   pending: [],
   peers: [],
-  identity: { deviceId: "pairing-code-scenario-0", deviceName: "Scenario" },
+  identity: { deviceId: signedTarget.targetPeerId, deviceName: "MacBook Air" },
   pinnedIds: [],
   session,
   onDeleteClip: async () => {
@@ -67,13 +129,7 @@ const props: ClipboardAppProps = {
   onReject: async () => {
     throw new Error("unexpected effect");
   },
-  onPairText: async (text) => {
-    pairingEffects.push(text);
-    changed();
-    return await new Promise<PairingSubmissionResult>((resolve) => {
-      pairingResults.push({ resolve });
-    });
-  },
+  onPairText: submitPairing,
   onRequestPairingCode: async () => {
     codeEffects.push(codeEffects.length + 1);
     changed();
@@ -96,7 +152,16 @@ const props: ClipboardAppProps = {
       scanResults.push({ resolve });
     });
   },
-  scanCameraPermission: {
+  scanCameraAvailability: chromeCamera?.availability ?? {
+    read: async () => camera,
+    subscribeChange(listener) {
+      cameraListeners.add(listener);
+      return () => cameraListeners.delete(listener);
+    },
+  },
+  scanCameraPermission: chromeCamera?.permission ?? {
+    settingsHint:
+      "Check Camera in Android Settings → Apps → Clipp → Permissions, or paste pairing text.",
     read: async () => permission,
     subscribeReturn(listener) {
       permissionListeners.add(listener);
@@ -107,6 +172,11 @@ const props: ClipboardAppProps = {
   onShareNow: async () => undefined,
   onSetPinned: async () => undefined,
   onClearAll: async () => undefined,
+  ...(electronCamera && {
+    onScanPairingCode: electronCamera.scan,
+    scanCameraAvailability: electronCamera.availability,
+    scanCameraPermission: electronCamera.permission,
+  }),
 };
 const adapter = createUiRuntimeStore(props);
 
@@ -131,14 +201,47 @@ function PairingCodeControls() {
       </button>
       <button
         type="button"
+        onClick={async () => {
+          const request = codeResults.shift();
+          if (request)
+            request.resolve(await createPairingCode(publicPairingTarget));
+        }}
+      >
+        Resolve code: success
+      </button>
+      <button
+        type="button"
         onClick={() =>
-          codeResults.shift()?.resolve({
-            image: "data:image/png;base64,c2NlbmFyaW8=",
-            text: "clipp://scenario-pairing-target",
+          codeResults
+            .shift()
+            ?.resolve({ image: null, text: publicPairingTarget })
+        }
+      >
+        Resolve code: text only
+      </button>
+      <button
+        type="button"
+        onClick={() => copyResults.shift()?.resolve({ status: "copied" })}
+      >
+        Resolve copy: confirmed
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          adapter.publish({
+            ...props,
+            pending: [
+              {
+                deviceId: incomingPeer,
+                deviceName: "Phone",
+                issuedAtUnixMs: "1700000000000",
+                requestVersion: "incoming-while-showing-qr",
+              },
+            ],
           })
         }
       >
-        Resolve code: success
+        Receive Trust Request
       </button>
       <button
         type="button"
@@ -183,6 +286,16 @@ function PairingCodeControls() {
         onClick={() =>
           scanResults
             .shift()
+            ?.resolve({ status: "failed", error: "camera_busy" })
+        }
+      >
+        Resolve scan: camera busy
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          scanResults
+            .shift()
             ?.resolve({ status: "scanned", text: " scanned-target " })
         }
       >
@@ -199,6 +312,48 @@ function PairingCodeControls() {
         onClick={() => pairingResults.shift()?.resolve({ ok: true })}
       >
         Resolve Pairing: success
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const target = decodePairingTarget(pairingEffects.at(-1) ?? "");
+          pairingResults.shift()?.resolve({
+            ok: true,
+            submission: {
+              targetPeerId: target?.targetPeerId ?? incomingPeer,
+              sessionId: "pairing-code-runtime",
+              revision: 1,
+            },
+          });
+        }}
+      >
+        Resolve Pairing: tracked
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          pairingResults.shift()?.resolve({ ok: false, error: "invalid" })
+        }
+      >
+        Resolve Pairing: invalid
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          camera = "absent";
+          cameraListeners.forEach((listener) => listener());
+        }}
+      >
+        Disconnect camera
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          camera = "available";
+          cameraListeners.forEach((listener) => listener());
+        }}
+      >
+        Connect camera
       </button>
       <button type="button" onClick={replaceIdentity}>
         Replace Device Identity
@@ -259,6 +414,12 @@ function LateScanControls({
       >
         Resolve late QR generation
       </button>
+      <button
+        type="button"
+        onClick={() => copyResults.shift()?.resolve({ status: "copied" })}
+      >
+        Resolve late QR copy
+      </button>
       <output data-testid="late-pairing-effects">
         {JSON.stringify(pairingEffects)}
       </output>
@@ -275,6 +436,14 @@ function PairingCodeScenario() {
     <ClipboardWorkspace
       adapter={runtimeAdapter}
       session={session}
+      pairingImport={
+        scenario.has("imports") ? (
+          <QRScanner
+            session={session}
+            onScan={(text) => session.pairing.submit(submitPairing, text)}
+          />
+        ) : undefined
+      }
       pairingDiagnostics={
         <LateScanControls
           replaceRuntimeOwner={() =>
@@ -292,4 +461,16 @@ function PairingCodeScenario() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<PairingCodeScenario />);
+createRoot(document.getElementById("root")!).render(
+  scenario.has("extension-handoff") ? (
+    <ExtensionApp
+      surface="page"
+      pairingCameraIntent={{
+        identityId: "handoff-fixture",
+        draft: "popup handoff text",
+      }}
+    />
+  ) : (
+    <PairingCodeScenario />
+  )
+);

@@ -23,6 +23,23 @@ it("awaits the Chrome callback and retains explicit false instead of claiming su
   expect(await result).toEqual({ ok: false, error: "policy_rejected" });
 });
 
+it("preserves the validated target and observed runtime version in a successful Chrome callback", async () => {
+  const submission = {
+    targetPeerId: "12D3KooWGVgpvsG4YReZDibWrpQvVVWxh2njEoR4dvrmHPp3tDex",
+    deviceNameHint: "Phone",
+    sessionId: "current",
+    revision: 4,
+  };
+  const runtime = {
+    sendMessage: (_message: unknown, callback: (response: unknown) => void) =>
+      callback({ ok: true, submission }),
+  };
+  expect(await submitExtensionPairing(runtime, "target")).toEqual({
+    ok: true,
+    submission,
+  });
+});
+
 it("a missing approval reply is unconfirmed and carries no invented Admission", async () => {
   const runtime = {
     sendMessage: (_message: unknown, callback: (response: unknown) => void) =>

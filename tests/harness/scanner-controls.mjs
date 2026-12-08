@@ -38,23 +38,19 @@ if (process.argv.includes("--consumer")) {
   try {
     await page.setContent('<!doctype html><div id="root"></div>');
     await page.addScriptTag({ path: join(out, "consumer.js") });
-    await page.getByRole("button", { name: "Scan QR", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Scan QR code", exact: true })
+      .click();
     await page
       .getByRole("alert")
       .filter({ hasText: "Camera permission is required" })
       .waitFor();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Paste pairing text", exact: true })
-        .count(),
-      1
-    );
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Scan QR", exact: true })
-        .isEnabled(),
-      true
-    );
+    const recovery = page.getByRole("dialog", {
+      name: "Camera access needed",
+    });
+    await recovery.getByRole("button", { name: "Use pairing text" }).waitFor();
+    const retry = recovery.getByRole("button", { name: "Try scanner again" });
+    assert.equal(await retry.isEnabled(), true);
     await page.evaluate(() => scannerConsumer.permissionReturn("unknown"));
     await page
       .getByRole("alert")
@@ -62,7 +58,7 @@ if (process.argv.includes("--consumer")) {
       .waitFor();
     await page.evaluate(() => scannerConsumer.permissionReturn());
     await page
-      .getByRole("alert")
+      .getByRole("status")
       .filter({ hasText: "Camera permission is now allowed" })
       .waitFor();
     assert.equal(
@@ -72,7 +68,7 @@ if (process.argv.includes("--consumer")) {
     );
     await page.evaluate(() => scannerConsumer.pending());
     const scanQr = page.locator("[data-session-focus=pairing-scan]");
-    await scanQr.click();
+    await retry.click();
     const scanner = page.getByRole("dialog", {
       name: "Scan pairing QR code",
       exact: true,
@@ -99,7 +95,9 @@ if (process.argv.includes("--consumer")) {
     await page.keyboard.press("Enter");
     await scanner.waitFor({ state: "detached" });
     await page
-      .waitForFunction(() => document.activeElement?.textContent === "Scan QR")
+      .waitForFunction(
+        () => document.activeElement?.textContent === "Scan QR code"
+      )
       .catch(async (error) => {
         console.error(
           await page.evaluate(() => ({
@@ -138,7 +136,9 @@ if (process.argv.includes("--consumer")) {
     await page.keyboard.press("Escape");
     await scanner.waitFor({ state: "detached" });
     await page
-      .waitForFunction(() => document.activeElement?.textContent === "Scan QR")
+      .waitForFunction(
+        () => document.activeElement?.textContent === "Scan QR code"
+      )
       .catch(async (error) => {
         console.error(
           await page.evaluate(() => ({
@@ -162,7 +162,9 @@ if (process.argv.includes("--consumer")) {
     await page.evaluate(() => scannerConsumer.acquire());
     await page.waitForFunction(() => scannerConsumer.stats().stops === 3);
     await page.evaluate(() => scannerConsumer.reopen());
-    await page.getByRole("button", { name: "Scan QR", exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: "Scan QR code", exact: true })
+      .waitFor();
     const stats = await page.evaluate(() => scannerConsumer.stats());
     assert.deepEqual(stats, {
       requests: 4,
@@ -188,7 +190,9 @@ if (process.argv.includes("--consumer")) {
     );
     await page.evaluate(() => scannerConsumer.reopen());
     await page.evaluate(() => scannerConsumer.decode());
-    await page.getByRole("button", { name: "Scan QR", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Scan QR code", exact: true })
+      .click();
     await page.waitForFunction(() => scannerConsumer.attempts.length === 1);
     await page
       .locator("#clipp-android-qr-scanner")
@@ -237,12 +241,7 @@ if (process.argv.includes("--consumer")) {
       .filter({ hasText: "Camera permission is required" })
       .waitFor();
     await scanner.waitFor({ state: "detached" });
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Paste pairing text", exact: true })
-        .count(),
-      1
-    );
+    await recovery.getByRole("button", { name: "Use pairing text" }).waitFor();
     assert.equal(
       await page.evaluate(() => scannerConsumer.stats().query),
       "retained query"
@@ -250,7 +249,7 @@ if (process.argv.includes("--consumer")) {
     const afterDenial = await page.evaluate(() => scannerConsumer.stats());
     await page.evaluate(() => scannerConsumer.permissionReturn());
     await page
-      .getByRole("alert")
+      .getByRole("status")
       .filter({ hasText: "Camera permission is now allowed" })
       .waitFor();
     assert.equal(
@@ -259,7 +258,7 @@ if (process.argv.includes("--consumer")) {
       "resume rechecks permission without automatic capture"
     );
     await page.evaluate(() => scannerConsumer.pending());
-    await scanQr.click();
+    await retry.click();
     await scanner.waitFor();
     await page.evaluate(() => {
       scannerConsumer.nativeState({

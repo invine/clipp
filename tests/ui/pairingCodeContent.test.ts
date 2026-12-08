@@ -7,6 +7,7 @@ const render = (state: PairingCodeTaskState) =>
   renderToStaticMarkup(
     React.createElement(PairingCodeContent, {
       state,
+      identity: { deviceId: "local-peer-id", deviceName: "Local device" },
       onRetry: () => undefined,
       onCopy: () => undefined,
     })
@@ -32,7 +33,8 @@ it("keeps text fallback available and distinguishes Copy uncertainty from reject
     code: { image: null, text: "target" },
     copy: "unconfirmed",
   };
-  expect(render(ready)).toContain("too large for a QR code");
+  expect(render(ready)).not.toContain("Pairing QR");
+  expect(render(ready)).toContain("Local device");
   expect(render(ready)).toContain("may have been copied");
   expect(render(ready)).toContain("Copy again");
   expect(render({ ...ready, copy: "rejected" })).toContain("Could not copy");

@@ -14,6 +14,8 @@ export type TaskDialogProps = {
   onDismiss?(): void;
   originKey?: string;
   className?: string;
+  backdropClassName?: string;
+  headerBrand?: React.ReactNode;
   fullOnNarrow?: boolean;
   headerDismiss?: boolean;
   showCancel?: boolean;
@@ -33,6 +35,8 @@ export function TaskDialog({
   onDismiss,
   originKey,
   className,
+  backdropClassName,
+  headerBrand,
   fullOnNarrow = true,
   headerDismiss = false,
   showCancel = true,
@@ -86,7 +90,7 @@ export function TaskDialog({
 
   return (
     <div
-      className={`task-dialog-backdrop ${narrow && role === "dialog" && fullOnNarrow ? "task-dialog-full" : ""}`}
+      className={`task-dialog-backdrop ${backdropClassName ?? ""} ${narrow && role === "dialog" && fullOnNarrow ? "task-dialog-full" : ""}`}
       role="presentation"
     >
       <div
@@ -102,21 +106,29 @@ export function TaskDialog({
         onKeyDown={handleKeyDown}
       >
         <header className="task-dialog-header">
+          {headerBrand}
           {onDismiss && (
             <button
               data-task-return=""
               ref={returnRef}
               type="button"
-              aria-label={headerDismiss ? "Close details" : undefined}
+              aria-label={headerDismiss ? cancelLabel : undefined}
               className={headerDismiss ? "task-dialog-header-close" : undefined}
               onClick={onDismiss}
             >
               {headerDismiss ? "×" : returnLabel}
             </button>
           )}
-          <h2 id={titleId}>{title}</h2>
+          {!headerBrand && <h2 id={titleId}>{title}</h2>}
         </header>
-        {children}
+        {headerBrand ? (
+          <div className="task-dialog-body">
+            <h2 id={titleId}>{title}</h2>
+            {children}
+          </div>
+        ) : (
+          children
+        )}
         {showCancel && (
           <button
             ref={cancelRef}

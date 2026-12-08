@@ -107,6 +107,7 @@ const paths = [
   "packages/core/pairing/qrCode.ts",
   "packages/core/pairing/qrTransport.ts",
   "apps/android/src/qrCameraScanner.ts",
+  "packages/ui/src/qrCameraScanner.ts",
   "apps/android/android/app/src/main/AndroidManifest.xml",
   "apps/android/android/app/build.gradle",
   "package-lock.json",

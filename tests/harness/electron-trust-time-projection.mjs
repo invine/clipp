@@ -91,6 +91,10 @@ class Window extends EventEmitter {
     this.focused = false;
     this.webContents = Object.assign(new EventEmitter(), {
       mainFrame: {},
+      session: {
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+      },
       isDestroyed: () => false,
       send(channel) {
         if (channel === "clipp:update" && networkDenied)
@@ -175,6 +179,7 @@ globalThis.windowBoundary = {
   nativeTheme: Object.assign(new EventEmitter(), {
     shouldUseDarkColors: false,
   }),
+  systemPreferences: { getMediaAccessStatus: () => "unknown" },
   ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
   clipboard: {
     readText: () => clipboardText,
@@ -238,7 +243,7 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() {}"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,shell,Notification}=globalThis.windowBoundary;"
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,shell,systemPreferences,Notification}=globalThis.windowBoundary;"
                   : "export default {};",
             loader: "js",
           }));

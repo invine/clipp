@@ -1,4 +1,4 @@
-import React, { useSyncExternalStore } from "react";
+import React, { useRef, useSyncExternalStore } from "react";
 import type { UiSession } from "../../../../packages/ui/src/uiSession";
 import jsQR from "jsqr";
 
@@ -33,12 +33,13 @@ export const QRScanner = ({
   disabled = false,
 }: QRScannerProps) => {
   const {
-    pairingImport: { pending, error },
+    pairingImport: { pending },
   } = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
     session.getSnapshot
   );
+  const imageInput = useRef<HTMLInputElement>(null);
   async function run(action: () => Promise<string>) {
     if (!disabled) await session.importPairing(action, onScan);
   }
@@ -73,22 +74,31 @@ export const QRScanner = ({
     return qr.data;
   }
   return (
-    <div className="flex flex-col items-start gap-2 mt-2">
-      <label className="text-xs text-gray-500">
-        Scan QR from image:
-        <input
-          type="file"
-          accept="image/*"
-          disabled={disabled || pending}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void run(() => decodeFile(file));
-          }}
-        />
-      </label>
+    <>
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/*"
+        aria-label="Import QR image"
+        hidden
+        disabled={disabled || pending}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void run(() => decodeFile(file));
+        }}
+      />
       <button
         type="button"
+        className="pairing-receive-secondary text-button"
+        disabled={disabled || pending}
+        onClick={() => imageInput.current?.click()}
+      >
+        Import QR image
+      </button>
+      <button
+        type="button"
+        className="pairing-receive-secondary text-button"
         disabled={disabled || pending}
         onClick={() =>
           void run(async () => {
@@ -110,25 +120,8 @@ export const QRScanner = ({
           })
         }
       >
-        Paste QR/Text from Clipboard
+        Read clipboard
       </button>
-      {pending && <p role="status">Reading pairing input…</p>}
-      {error && (
-        <>
-          <p role="alert" style={{ overflowWrap: "anywhere" }}>
-            {error}
-          </p>
-          <button
-            type="button"
-            disabled={disabled || pending}
-            onClick={() => {
-              void session.retryPairingImport();
-            }}
-          >
-            Retry import
-          </button>
-        </>
-      )}
-    </div>
+    </>
   );
 };

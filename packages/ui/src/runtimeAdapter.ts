@@ -6,7 +6,10 @@ type ActionName = {
 
 export type UiRuntimeActions = Pick<
   ClipboardAppProps,
-  ActionName | "identityResetActions" | "scanCameraPermission"
+  | ActionName
+  | "identityResetActions"
+  | "scanCameraPermission"
+  | "scanCameraAvailability"
 >;
 export type UiRuntimeSnapshot = Omit<
   ClipboardAppProps,
@@ -79,6 +82,10 @@ export function createUiRuntimeStore(
       enumerable: true,
       get: () => current.scanCameraPermission,
     },
+    scanCameraAvailability: {
+      enumerable: true,
+      get: () => current.scanCameraAvailability,
+    },
   });
   const typedActions = actions as unknown as UiRuntimeActions;
   return {
@@ -113,7 +120,7 @@ export function getUiRuntimeCapabilities(
   return Object.freeze({
     actions: Object.freeze(actions),
     identityReset: values.identityResetActions !== undefined,
-    cameraScanning: values.scanCameraPermission !== undefined,
+    cameraScanning: typeof values.onScanPairingCode === "function",
     notifications: Object.freeze({
       openSettings: typeof notificationControls?.openSettings === "function",
       requestPermission:
@@ -128,7 +135,8 @@ function projectSnapshot(props: ClipboardAppProps): UiRuntimeSnapshot {
     if (
       key.startsWith("on") ||
       key === "identityResetActions" ||
-      key === "scanCameraPermission"
+      key === "scanCameraPermission" ||
+      key === "scanCameraAvailability"
     ) {
       delete snapshot[key as keyof ClipboardAppProps];
     }
