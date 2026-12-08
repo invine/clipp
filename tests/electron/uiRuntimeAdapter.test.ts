@@ -184,7 +184,7 @@ it("publishes stable snapshots before notifying and preserves previous observati
       },
     });
   expect(adapter.capabilities.actions).toContain("onShareNow");
-  expect(adapter.capabilities.cameraScanning).toBe(false);
+  expect(adapter.capabilities.cameraScanning).toBe(true);
   expect(adapter.capabilities.notifications).toEqual({
     openSettings: false,
     requestPermission: false,

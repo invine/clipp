@@ -224,7 +224,7 @@ public final class NavigationProfilesTest {
     public void generatedQrAndLocalRecoveriesRetainSession() throws Exception {
         setAppearance(contract.getString("appearance"));
         prepareQueryScope();
-        openPairing(); tapButton("Show my QR"); awaitDialog("Pair this device");
+        destination("devices"); tapButton("Show my QR"); awaitDialog("Your pairing code");
         awaitUi("actual generated complete QR", "(()=>{const i=document.querySelector('img[alt=\"Pairing QR\"]');return !!i&&i.complete&&i.naturalWidth>0&&i.naturalWidth===i.naturalHeight})()");
         String image = "document.querySelector('img[alt=\"Pairing QR\"]')";
         // Public image bytes are retained for root's separately qualified decoder, never a scan verdict.
@@ -241,10 +241,10 @@ public final class NavigationProfilesTest {
         assertReachable(web.button("Close QR dialog"), true);
         revealFocusedQrCloseForCapture();
         captureStage("qr-copy-final-close", web.button("Close QR dialog"), true);
-        assertFocusedButton("Close QR dialog"); key(KeyEvent.KEYCODE_ENTER); awaitDialog("Pairing");
-        tapButton("Show my QR"); awaitDialog("Pair this device");
-        nativeBack(); awaitDialog("Pairing"); assertFocusedButton("Show my QR");
-        nativeBack(); awaitNoDialog(); assertFocusedButton("Pair this device"); assertQueryScope();
+        assertFocusedButton("Close QR dialog"); key(KeyEvent.KEYCODE_ENTER); awaitNoDialog();
+        assertFocusedButton("Show my QR");
+        tapButton("Show my QR"); awaitDialog("Your pairing code");
+        nativeBack(); awaitNoDialog(); assertFocusedButton("Show my QR"); assertQueryScope();
         createNameError();
         if (captureEnabled) {
             awaitIme(true); awaitRawFocused(NAME, "   ");
@@ -255,26 +255,28 @@ public final class NavigationProfilesTest {
             awaitRawFocused(NAME, "   ");
         }
         captureStage("local-name-error", NAME, false); closeNameRetaining();
-        openPairing(); tapButton("Paste pairing text"); awaitDialog("Paste pairing text");
+        openPairing();
         replaceText(PAIR, pairingRaw); hideIme();
-        tapButton("Submit pairing text");
+        tapButton("Send pairing request");
         awaitUi("real local Pairing rejection", "[...document.querySelectorAll('[role=status]')].some(e=>e.textContent.trim()===" + JSONObject.quote(PAIR_ERROR) + ")");
-        awaitRawFocused(PAIR, pairingRaw); awaitIme(true); hideIme();
-        assertReachable(web.button("Discard pairing input"), true);
+        tap(PAIR); awaitRawFocused(PAIR, pairingRaw); awaitIme(true); hideIme();
+        assertReachable(web.button("Discard text"), true);
         observe("invalid-paste-real-ime-retained-error");
-        nativeBack(); awaitDialog("Pairing"); nativeBack(); awaitNoDialog();
+        nativeBack(); awaitNoDialog();
         openIssues();
         assertTrue("Both genuine local recoveries stay discoverable", "true".equals(evaluate("!!(" + web.button("Open Device Name") + ")&&!!(" + web.button("Open Pairing") + ")")));
         assertIssuesPairingReachable(); observe("both-local-recoveries");
         tapButton("Open Device Name"); awaitDialog("Device Name"); awaitRawFocused(NAME, "   ");
         assertNameError(); if (nativeImeVisible()) hideIme();
         assertReachable(web.button("Cancel name edit"), true); tapButton("Cancel name edit"); awaitNoDialog();
-        openIssues(); tapButton("Open Pairing"); awaitDialog("Pairing");
-        tapButton("Paste pairing text"); awaitDialog("Paste pairing text"); awaitRawFocused(PAIR, pairingRaw);
+        openIssues(); tapButton("Open Pairing"); awaitDialog("Pair another device");
+        tap(PAIR); awaitRawFocused(PAIR, pairingRaw);
         awaitUi("original Pairing rejection survives Issues recovery beside its field", DIALOG + "?.querySelector('[role=status]')?.textContent.trim()===" + JSONObject.quote(PAIR_ERROR) + "&&(" + PAIR + ")?.closest('[role=dialog]')===(" + DIALOG + ")&&(" + PAIR + ").value===" + JSONObject.quote(pairingRaw) + "&&document.activeElement===(" + PAIR + ")");
         if (nativeImeVisible()) hideIme();
-        assertReachable(web.button("Discard pairing input"), true);
-        tapButton("Discard pairing input"); awaitDialog("Pairing"); nativeBack(); awaitNoDialog();
+        assertReachable(web.button("Discard text"), true);
+        tapButton("Discard text"); awaitDialog("Pair another device");
+        awaitUi("explicit discard clears the open field", "(" + PAIR + ").value===''");
+        tapButton("Close Pairing"); awaitNoDialog();
         assertQueryScope(); assertSameDocument(); observe("qr-recovery-final-controls"); completeJourney();
     }
 
@@ -356,8 +358,8 @@ public final class NavigationProfilesTest {
         awaitUi("actual destination " + name, "document.querySelector('[data-session-focus=\"destination:" + name + "\"]')?.getAttribute('aria-current')==='page'");
     }
 
-    private void openPairing() throws Exception { destination("devices"); tapButton("Pair this device"); awaitDialog("Pairing"); awaitIme(false); }
-    private void openIssues() throws Exception { tap("document.querySelector('button.issue-summary')"); awaitDialog("Issues and recovery"); }
+    private void openPairing() throws Exception { destination("devices"); tapButton("Pair this device"); awaitDialog("Pair another device"); awaitIme(false); }
+    private void openIssues() throws Exception { tap("document.querySelector('[data-session-focus=\"issues-summary\"]')"); awaitDialog("Issues and recovery"); }
     private void createNameError() throws Exception {
         destination("devices"); tapButton("Rename this device"); awaitDialog("Device Name");
         replaceText(NAME, "   "); hideIme(); tapButton("Save Device Name");
@@ -1241,7 +1243,7 @@ public final class NavigationProfilesTest {
         // The existing guarded pointer helper locates the public image. The normal image
         // has no product action; actual DOWN/UP is observation setup, never decoding.
         tap(image);
-        JSONObject measured = new JSONObject(evaluate("(()=>{const e=" + image + ",d=e.closest('[role=dialog]'),r=e.getBoundingClientRect(),s=getComputedStyle(document.documentElement);return {left:r.left,right:r.right,height:r.height,contentLeft:parseFloat(s.getPropertyValue('--clipp-content-left')),contentWidth:parseFloat(s.getPropertyValue('--clipp-content-width')),contentHeight:parseFloat(s.getPropertyValue('--clipp-content-height')),ownerOverflow:getComputedStyle(d).overflowY,ownerClientHeight:d.clientHeight,ownerScrollHeight:d.scrollHeight}})()"));
+        JSONObject measured = new JSONObject(evaluate("(()=>{const e=" + image + ",d=e.closest('.task-dialog-body'),r=e.getBoundingClientRect(),s=getComputedStyle(document.documentElement);return {left:r.left,right:r.right,height:r.height,contentLeft:parseFloat(s.getPropertyValue('--clipp-content-left')),contentWidth:parseFloat(s.getPropertyValue('--clipp-content-width')),contentHeight:parseFloat(s.getPropertyValue('--clipp-content-height')),ownerOverflow:getComputedStyle(d).overflowY,ownerClientHeight:d.clientHeight,ownerScrollHeight:d.scrollHeight}})()"));
         assertTrue("Complete QR width stays inside actual available content", measured.getDouble("left") >= measured.getDouble("contentLeft")
             && measured.getDouble("right") <= measured.getDouble("contentLeft") + measured.getDouble("contentWidth"));
         if (measured.getDouble("height") <= measured.getDouble("contentHeight")) assertReachable(image, false);

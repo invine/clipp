@@ -102,6 +102,15 @@ async function mount() {
     stops = 0;
   let acquire: (() => void) | undefined;
   let rejectAcquisition: ((error: unknown) => void) | undefined;
+  const fakeStream = () => ({
+    getTracks: () => [
+      Object.assign(new EventTarget(), {
+        stop() {
+          stops++;
+        },
+      }),
+    ],
+  });
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
@@ -116,27 +125,10 @@ async function mount() {
           mode === "blank" ||
           mode === "decode-then-close"
         )
-          return Promise.resolve({
-            getTracks: () => [
-              {
-                stop() {
-                  stops++;
-                },
-              },
-            ],
-          });
+          return Promise.resolve(fakeStream());
         return new Promise((resolve, reject) => {
           rejectAcquisition = reject;
-          acquire = () =>
-            resolve({
-              getTracks: () => [
-                {
-                  stop() {
-                    stops++;
-                  },
-                },
-              ],
-            });
+          acquire = () => resolve(fakeStream());
         });
       },
     },
@@ -198,6 +190,7 @@ async function mount() {
       onClearAll={() => {}}
       onScanPairingCode={(options) => scanner.scan(options)}
       scanCameraPermission={scanner.permission}
+      scanCameraAvailability={scanner.availability}
     />
   );
   return {

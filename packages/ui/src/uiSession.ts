@@ -345,7 +345,7 @@ export function createUiSession() {
       this.open({ kind: "relay", entity: key, origin });
       if (!relay.retain(key)?.resume()) relay.begin();
     },
-    back() {
+    back(focusKey?: string) {
       if (!state.tasks.length && state.notificationReturn) {
         const { previous, ...returning } = state.notificationReturn;
         const tasks = returning.tasks.flatMap((retained, index) => {
@@ -381,7 +381,7 @@ export function createUiSession() {
       const task = state.tasks[state.tasks.length - 1];
       if (!task) return;
       dismissTask(task);
-      transition({ type: "back-task" });
+      transition({ type: "back-task", focusKey });
     },
     complete(kind: SessionTask["kind"], entity?: string) {
       const task = state.tasks[state.tasks.length - 1];
@@ -421,18 +421,23 @@ export function createUiSession() {
       if (task?.kind === "device-name") name.cancel();
       if (task?.kind === "alias") alias.cancel();
       if (task?.kind === "relay") relay.discard();
-      if (task?.kind === "paste" || task?.kind === "pairing") {
-        if (
-          !pairing.getSnapshot().pending &&
-          !pairingImportOperation?.submitted
-        ) {
-          pairingImportOperation = undefined;
-          pairing.discard();
-          retryPairingImport = undefined;
-          update({ pairingImport: { pending: false, error: null } });
-        }
-      }
+      if (task?.kind === "paste" || task?.kind === "pairing")
+        this.discardPairingInput();
       this.back();
+    },
+    discardPairingInput() {
+      if (pairing.getSnapshot().pending || pairingImportOperation?.submitted)
+        return;
+      pairingImportOperation = undefined;
+      pairing.change("");
+      retryPairingImport = undefined;
+      update({ pairingImport: { pending: false, error: null } });
+    },
+    retirePairingActions() {
+      pairingImportOperation = undefined;
+      retryPairingImport = undefined;
+      pairing.retire();
+      update({ pairingImport: { pending: false, error: null } });
     },
     rotateIdentity() {
       historyGeneration++;

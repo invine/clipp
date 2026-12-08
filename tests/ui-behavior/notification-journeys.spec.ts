@@ -9,7 +9,6 @@ test("notification selection waits for request authority and returns to the susp
     page.getByRole("heading", { name: "Notification journey scenario" })
   ).toBeVisible();
   await page.getByRole("button", { name: "Pair this device" }).click();
-  await page.getByRole("button", { name: "Paste pairing text" }).click();
   const input = page.getByRole("textbox", { name: "Pairing text" });
   await input.fill("retained pairing draft");
 

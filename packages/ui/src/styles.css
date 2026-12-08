@@ -2597,6 +2597,70 @@ html[data-host-geometry="android"] .android-host {
 .task-dialog {
   box-sizing: border-box;
 }
+.pairing-task-dialog .pairing-receive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pairing-task-dialog fieldset.pairing-receive-actions {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.pairing-task-dialog .pairing-receive-divider {
+  margin: 16px 0 10px;
+  color: var(--clipp-text-muted);
+  font-size: 0.8125rem;
+}
+
+.pairing-task-dialog
+  :is(.pairing-receive-secondary, .pairing-outcome-secondary) {
+  border-color: transparent;
+  background: var(--clipp-surface-raised);
+  color: var(--clipp-text);
+}
+
+.pairing-task-dialog .pairing-receive-form {
+  display: grid;
+  gap: 12px;
+}
+
+.pairing-task-dialog .pairing-receive-form label {
+  display: grid;
+  gap: 7px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pairing-task-dialog .pairing-receive-form label > textarea {
+  box-sizing: border-box;
+  min-height: 89px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  resize: vertical;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.pairing-task-dialog .pairing-receive-form p {
+  margin: 0;
+}
+
+.pairing-task-dialog .pairing-receive-import-issue {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.pairing-task-dialog .pairing-receive-error {
+  color: var(--clipp-danger);
+}
+
 /* The first access pass gives wide cards a shared content budget; final density is separate. */
 .history-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(16.25rem, 100%), 1fr));
@@ -5432,6 +5496,182 @@ html[data-host-geometry="android"] .android-host {
   border-bottom: 0;
 }
 
+/* Pairing task shell shares host geometry and focus behavior with TaskDialog. */
+.pairing-task-backdrop {
+  padding: 20px;
+  background: rgba(37, 36, 42, 0.32);
+  backdrop-filter: none;
+}
+
+.pairing-task-dialog[role="dialog"] {
+  display: flex;
+  flex-direction: column;
+  width: min(478px, 100%);
+  max-height: calc(var(--clipp-content-height, 100dvh) - 40px);
+  overflow: hidden;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--clipp-field);
+  box-shadow: var(--md-elevation-2);
+}
+
+.task-dialog-full .pairing-task-dialog[role="dialog"] {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.pairing-task-dialog .task-dialog-header {
+  flex: none;
+  margin: 0;
+  padding-inline: 22px 13px;
+  border-bottom: 1px solid var(--clipp-border);
+}
+
+.pairing-task-dialog .task-dialog-header-close {
+  height: auto;
+  padding: 0;
+  color: var(--clipp-text-muted);
+  line-height: 1;
+}
+
+.pairing-task-brand {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 8px;
+  color: var(--clipp-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pairing-task-brand img {
+  width: 21px;
+  height: 21px;
+}
+
+.pairing-task-dialog .task-dialog-body {
+  width: 100%;
+  max-width: 640px;
+  min-height: 0;
+  margin-inline: auto;
+  padding: 24px;
+  overflow: auto;
+}
+
+.task-dialog-full .pairing-task-dialog .task-dialog-header {
+  padding-inline-start: 18px;
+}
+
+.task-dialog-full .pairing-task-dialog .task-dialog-body {
+  padding: 21px 18px;
+}
+
+.pairing-task-dialog h2 {
+  margin: 0;
+  font-size: 1.625rem;
+  line-height: 1.15;
+  font-weight: 650;
+}
+
+.task-dialog-full .pairing-task-dialog h2 {
+  font-size: 1.5rem;
+}
+
+.pairing-task-dialog .pairing-task-lead {
+  margin: 9px 0 21px;
+  color: var(--clipp-text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.pairing-task-dialog :is(.primary-button, .text-button) {
+  min-height: max(42px, var(--clipp-target-min));
+  padding: 9px 15px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.pairing-code-image {
+  display: block;
+  width: min(248px, 100%);
+  aspect-ratio: 1;
+  margin: 0 auto 16px;
+  background: #fff;
+}
+
+.pairing-task-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 14px;
+  border-radius: 6px;
+  background: var(--clipp-surface);
+}
+
+.pairing-task-identity > svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.pairing-task-identity > div {
+  min-width: 0;
+}
+
+.pairing-task-device-name {
+  overflow-wrap: anywhere;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.pairing-outcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pairing-task-identity + .pairing-outcome-actions {
+  margin-top: 18px;
+}
+
+.pairing-task-identity summary {
+  display: list-item;
+  min-height: 32px;
+  align-content: center;
+  color: var(--clipp-text-muted);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.pairing-task-peer-id {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pairing-code-copy {
+  margin-top: 18px;
+}
+
+.pairing-code-error {
+  color: var(--clipp-danger);
+}
+
+.pairing-code-select {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pairing-code-select textarea {
+  font-weight: 400;
+}
+
 /* Add relay follows the compact form and branded header used for pairing. */
 .task-dialog-backdrop:has(.relay-add-dialog) {
   background: rgb(22 21 28 / 32%);
@@ -5450,25 +5690,27 @@ html[data-host-geometry="android"] .android-host {
   padding: 4px 12px 4px var(--relay-gutter);
   border-bottom: 1px solid var(--clipp-border);
 }
-.task-dialog-brand {
+.relay-add-dialog .task-dialog-brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 0.875rem;
   font-weight: 600;
 }
-.task-dialog-brand::before {
+.relay-add-dialog .task-dialog-brand::before {
   content: "";
   width: 22px;
   height: 22px;
   background: url("../../../clipp-electron-icons-bundle/clipp-purple-64.png")
     center / contain no-repeat;
 }
-.relay-add-dialog > :is(h2, .relay-add-lead, .relay-add-form) {
+.relay-add-dialog
+  .task-dialog-body
+  > :is(h2, .relay-add-lead, .relay-add-form) {
   width: min(calc(100% - 2 * var(--relay-gutter)), 640px);
   margin-inline: auto;
 }
-.relay-add-dialog > h2 {
+.relay-add-dialog .task-dialog-body > h2 {
   margin-block: 0;
   font-size: 1.625rem;
   font-weight: 650;

@@ -350,23 +350,18 @@ try {
   report.cases.push("real alias mutation failure");
   await page.evaluate(() => window.deliver({ kind: "pairing" }));
   await page
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
-  await page
     .getByRole("textbox", { name: "Pairing text", exact: true })
     .fill("bad fixture");
   await page
-    .getByRole("button", { name: "Submit pairing text", exact: true })
+    .getByRole("button", { name: "Send pairing request", exact: true })
     .click();
   await page
     .getByRole("dialog")
     .getByText(/invalid|not valid/i)
     .waitFor();
   await page.getByRole("textbox", { name: "Pairing text" }).press("Escape");
-  await page
-    .getByRole("dialog", { name: "Pairing", exact: true })
-    .getByRole("button", { name: "Show my QR", exact: true })
-    .click();
+  const showQr = page.getByRole("button", { name: "Show my QR", exact: true });
+  await showQr.click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Copy pairing text", exact: true })
@@ -376,8 +371,15 @@ try {
     .getByRole("button", { name: "Close QR dialog", exact: true })
     .first()
     .click();
+  assert.equal(
+    await showQr.evaluate((button) => button === document.activeElement),
+    true
+  );
   await page
-    .getByRole("dialog", { name: "Pairing", exact: true })
+    .getByRole("button", { name: "Pair this device", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Pair another device", exact: true })
     .locator("input[type=file]")
     .setInputFiles({
       name: "invalid.png",
@@ -400,27 +402,28 @@ try {
       "Unable to load this image. Choose another file or paste pairing text."
     )
     .waitFor();
-  await page
-    .getByRole("button", { name: "Paste pairing text", exact: true })
-    .click();
   assert.equal(
     await page.getByRole("textbox", { name: "Pairing text" }).inputValue(),
     "bad fixture"
   );
-  await page
-    .getByRole("button", { name: "Discard pairing input", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Discard text", exact: true }).click();
   await page
     .getByRole("button", { name: "Close Pairing", exact: true })
     .click();
-  report.cases.push("Pairing chooser/Paste/QR and suspended failed raw draft");
-  await page
-    .getByRole("button", { name: /^Requests/ })
-    .first()
+  report.cases.push(
+    "Direct Pair and QR tasks, failed image import, and retained text"
+  );
+  const trustRequests = page.getByRole("region", {
+    name: "Trust requests",
+    exact: true,
+  });
+  await trustRequests
+    .getByRole("button", { name: /^Approve request from Incoming / })
     .click();
-  await page.getByRole("button", { name: "Accept", exact: true }).click();
-  await page.getByText("No pending requests.").waitFor();
-  report.cases.push("guarded Requests owner action and refreshed list");
+  await trustRequests.waitFor({ state: "hidden" });
+  report.cases.push(
+    "guarded Trust Request owner action and refreshed Devices list"
+  );
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByLabel("Appearance", { exact: true }).selectOption("dark");
   await page

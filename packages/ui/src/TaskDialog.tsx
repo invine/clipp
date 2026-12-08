@@ -14,9 +14,10 @@ export type TaskDialogProps = {
   onDismiss?(): void;
   originKey?: string;
   className?: string;
+  backdropClassName?: string;
+  headerBrand?: React.ReactNode;
   fullOnNarrow?: boolean;
   headerDismiss?: boolean;
-  brandedHeader?: boolean;
   showCancel?: boolean;
   initialFocusKey?: string;
   returnLabel?: string;
@@ -34,9 +35,10 @@ export function TaskDialog({
   onDismiss,
   originKey,
   className,
+  backdropClassName,
+  headerBrand,
   fullOnNarrow = true,
   headerDismiss = false,
-  brandedHeader = false,
   showCancel = true,
   initialFocusKey,
   returnLabel = "Close",
@@ -88,7 +90,7 @@ export function TaskDialog({
 
   return (
     <div
-      className={`task-dialog-backdrop ${narrow && role === "dialog" && fullOnNarrow ? "task-dialog-full" : ""}`}
+      className={`task-dialog-backdrop ${backdropClassName ?? ""} ${narrow && role === "dialog" && fullOnNarrow ? "task-dialog-full" : ""}`}
       role="presentation"
     >
       <div
@@ -104,23 +106,29 @@ export function TaskDialog({
         onKeyDown={handleKeyDown}
       >
         <header className="task-dialog-header">
-          {brandedHeader && <span className="task-dialog-brand">Clipp</span>}
+          {headerBrand}
           {onDismiss && (
             <button
               data-task-return=""
               ref={returnRef}
               type="button"
-              aria-label={headerDismiss ? returnLabel : undefined}
+              aria-label={headerDismiss ? cancelLabel : undefined}
               className={headerDismiss ? "task-dialog-header-close" : undefined}
               onClick={onDismiss}
             >
               {headerDismiss ? "×" : returnLabel}
             </button>
           )}
-          {!brandedHeader && <h2 id={titleId}>{title}</h2>}
+          {!headerBrand && <h2 id={titleId}>{title}</h2>}
         </header>
-        {brandedHeader && <h2 id={titleId}>{title}</h2>}
-        {children}
+        {headerBrand ? (
+          <div className="task-dialog-body">
+            <h2 id={titleId}>{title}</h2>
+            {children}
+          </div>
+        ) : (
+          children
+        )}
         {showCancel && (
           <button
             ref={cancelRef}

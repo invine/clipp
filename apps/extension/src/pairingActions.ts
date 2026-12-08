@@ -34,7 +34,30 @@ export async function submitExtensionPairing(
     type: "pairDevice",
     pairingText: text,
   });
-  if (result?.ok === true) return { ok: true };
+  if (result?.ok === true) {
+    const submission = result.submission;
+    if (
+      typeof submission?.targetPeerId === "string" &&
+      submission.targetPeerId &&
+      typeof submission.sessionId === "string" &&
+      submission.sessionId &&
+      Number.isSafeInteger(submission.revision) &&
+      submission.revision >= 0
+    )
+      return {
+        ok: true,
+        submission: {
+          targetPeerId: submission.targetPeerId,
+          sessionId: submission.sessionId,
+          revision: submission.revision,
+          deviceNameHint:
+            typeof submission.deviceNameHint === "string"
+              ? submission.deviceNameHint
+              : undefined,
+        },
+      };
+    return { ok: true };
+  }
   if (result?.ok === false)
     return {
       ok: false,

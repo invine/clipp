@@ -1,12 +1,36 @@
 import type { MessagingTransport } from "../messaging/transport";
 import { decodePairingTarget, type PairingTarget } from "./v2";
 
-export async function importPairingTargetAndRequest(options: {
-  text: string;
-  network: MessagingTransport;
-  request(targetPeerId: string): Promise<Uint8Array>;
-}): Promise<PairingTarget> {
-  const target = decodePairingTarget(options.text);
+type PairingTargetPreflight =
+  | { ok: true; target: PairingTarget }
+  | {
+      ok: false;
+      error: "invalid_pairing_target" | "identity_unavailable" | "self_target";
+    };
+
+/** Check the destination before dialing or starting a host transport. */
+export async function preflightPairingTarget(
+  text: string,
+  localPeer: string | (() => string | null | Promise<string | null>)
+): Promise<PairingTargetPreflight> {
+  const target = decodePairingTarget(text);
+  if (!target) return { ok: false, error: "invalid_pairing_target" };
+  const localPeerId =
+    typeof localPeer === "string" ? localPeer : await localPeer();
+  if (!localPeerId) return { ok: false, error: "identity_unavailable" };
+  if (target.targetPeerId === localPeerId)
+    return { ok: false, error: "self_target" };
+  return { ok: true, target };
+}
+
+export async function importPairingTargetAndRequest(
+  options: ({ text: string } | { target: PairingTarget }) & {
+    network: MessagingTransport;
+    request(targetPeerId: string): Promise<Uint8Array>;
+  }
+): Promise<PairingTarget> {
+  const target =
+    "target" in options ? options.target : decodePairingTarget(options.text);
   if (!target) throw new Error("invalid_pairing_target");
   if (!options.network.importSignedPeerRecord)
     throw new Error("signed_peer_record_unavailable");

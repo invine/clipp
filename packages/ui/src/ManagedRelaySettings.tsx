@@ -543,7 +543,11 @@ export function ManagedRelaySettings({
               <TaskDialog
                 title={adding ? "Add relay" : "Relay configuration"}
                 className={adding ? "relay-add-dialog" : undefined}
-                brandedHeader={adding}
+                headerBrand={
+                  adding ? (
+                    <span className="task-dialog-brand">Clipp</span>
+                  ) : undefined
+                }
                 headerDismiss={adding}
                 descriptionId={adding ? descriptionId : undefined}
                 showCancel={!adding}
@@ -552,7 +556,9 @@ export function ManagedRelaySettings({
                 originKey={activeTask?.origin}
                 returnLabel="Close relay editor"
                 onDismiss={dismiss}
-                cancelLabel="Cancel relay edit"
+                cancelLabel={
+                  adding ? "Close relay editor" : "Cancel relay edit"
+                }
                 onCancel={discard}
               >
                 {adding && (
