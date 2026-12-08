@@ -538,6 +538,17 @@ describe("Libp2pMessagingTransport", () => {
     const connected: string[] = [];
     transport.onPeerConnected((peerId) => connected.push(peerId));
 
+    node.dial.mockImplementationOnce(
+      async (address: { toString(): string }) => {
+        const connection = {
+          status: "open",
+          remotePeer: { toString: () => "mock" },
+          remoteAddr: address,
+        };
+        node.getConnections.mockReturnValue([connection]);
+        return connection;
+      }
+    );
     await transport.connect("/ip4/127.0.0.1/tcp/1/ws/p2p/mock");
 
     expect(node.dial).toHaveBeenCalledTimes(1);
@@ -627,6 +638,27 @@ describe("Libp2pMessagingTransport", () => {
       expect.anything(),
       expect.objectContaining({ force: true })
     );
+    await transport.stop();
+  });
+
+  it("does not force a second circuit to a peer via a WebRTC Direct relay address", async () => {
+    const rtcCircuit =
+      "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-1";
+    const transport = createLibp2pMessagingTransport();
+    await transport.start();
+    const node = await createClipboardNode.mock.results.at(-1).value;
+    node.getConnections.mockReturnValue([
+      {
+        status: "open",
+        remotePeer: { toString: () => "peer-1" },
+        remoteAddr: { toString: () => rtcCircuit },
+        limits: {},
+      },
+    ]);
+
+    await transport.connect(rtcCircuit);
+
+    expect(node.dial).not.toHaveBeenCalled();
     await transport.stop();
   });
 
@@ -768,13 +800,17 @@ describe("Libp2pMessagingTransport", () => {
       addresses: [{ isCertified: true, multiaddr: { toString: () => base } }],
     });
     // A bare circuit address resolves to the existing relay connection in libp2p.
-    node.dial.mockImplementation(async (address: { toString(): string }) => ({
-      status: "open",
-      remotePeer: {
-        toString: () => (address.toString() === target ? "peer-1" : "relay"),
-      },
-      remoteAddr: address,
-    }));
+    node.dial.mockImplementation(async (address: { toString(): string }) => {
+      const connection = {
+        status: "open",
+        remotePeer: {
+          toString: () => (address.toString() === target ? "peer-1" : "relay"),
+        },
+        remoteAddr: address,
+      };
+      node.getConnections.mockReturnValue([connection]);
+      return connection;
+    });
 
     await transport.connect("peer-1");
 
@@ -830,6 +866,35 @@ describe("Libp2pMessagingTransport", () => {
       await transport.stop();
     }
   });
+
+  it.each([
+    "/ip4/127.0.0.1/tcp/1234/p2p/peer-1",
+    "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-1",
+  ])(
+    "redials when the live peer connection disappears before its close event (%s)",
+    async (target) => {
+      const transport = createLibp2pMessagingTransport();
+      await transport.start();
+      const node = await createClipboardNode.mock.results[0].value;
+      const connection = {
+        status: "open",
+        remotePeer: { toString: () => "peer-1" },
+        remoteAddr: { toString: () => target },
+      };
+      node.getConnections.mockReturnValue([connection]);
+      eventHandlers.get("connection:open")?.[0]?.({ detail: connection });
+      node.getConnections.mockReturnValue([]);
+
+      try {
+        expect(transport.getConnectedPeers()).toEqual([]);
+        expect(transport.getPeerConnectionInfo?.()).toEqual([]);
+        await transport.connect(target);
+        expect(node.dial).toHaveBeenCalledTimes(1);
+      } finally {
+        await transport.stop();
+      }
+    }
+  );
 
   it("redials a failed direct path while the member remains connected through a relay", async () => {
     const relay = "/ip4/127.0.0.1/tcp/9999/ws/p2p/relay";
@@ -972,23 +1037,22 @@ describe("Libp2pMessagingTransport", () => {
     const connectionOpen = eventHandlers.get("connection:open")?.[0];
     expect(typeof connectionOpen).toBe("function");
 
-    connectionOpen({
-      detail: {
-        remotePeer: { toString: () => "peer-1" },
-        remoteAddr: {
-          toString: () =>
-            "/ip4/127.0.0.1/tcp/9999/ws/p2p/relay/p2p-circuit/p2p/peer-1",
-        },
-      },
-    });
-    connectionOpen({
-      detail: {
-        remotePeer: { toString: () => "peer-1" },
-        remoteAddr: {
-          toString: () => "/ip4/127.0.0.1/tcp/63067/ws/p2p/peer-1",
-        },
-      },
-    });
+    const node = await createClipboardNode.mock.results[0].value;
+    const relayedAddress =
+      "/ip4/127.0.0.1/tcp/9999/ws/p2p/relay/p2p-circuit/p2p/peer-1";
+    const directAddress = "/ip4/127.0.0.1/tcp/63067/ws/p2p/peer-1";
+    const relay = {
+      remotePeer: { toString: () => "peer-1" },
+      remoteAddr: { toString: () => relayedAddress },
+    };
+    const direct = {
+      remotePeer: { toString: () => "peer-1" },
+      remoteAddr: { toString: () => directAddress },
+    };
+    node.getConnections.mockReturnValue([relay]);
+    connectionOpen({ detail: relay });
+    node.getConnections.mockReturnValue([relay, direct]);
+    connectionOpen({ detail: direct });
 
     expect(infoSpy).toHaveBeenCalledWith(
       "Peer connection upgraded from relay to direct",
@@ -1003,7 +1067,7 @@ describe("Libp2pMessagingTransport", () => {
         path: "direct",
         hasDirect: true,
         hasRelay: true,
-        addrs: [],
+        addrs: [relayedAddress, directAddress],
       },
     ]);
     infoSpy.mockRestore();

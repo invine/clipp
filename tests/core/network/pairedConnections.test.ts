@@ -113,6 +113,7 @@ describe("paired peer connections", () => {
           deviceId: "peer-a",
           multiaddrs: [
             `${relay}/p2p-circuit/p2p/peer-a`,
+            "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-a",
             `${relay}/p2p-circuit/webrtc/p2p/peer-a`,
           ],
         },
@@ -180,6 +181,44 @@ describe("paired peer connections", () => {
     expect(transport.connect).toHaveBeenCalledWith(
       "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1"
     );
+  });
+
+  it("retries immediately when relay readiness changes during an offline pass", async () => {
+    const target =
+      "/ip4/192.0.2.1/udp/443/webrtc-direct/p2p/relay/p2p-circuit/p2p/peer-1";
+    const transport = createTransport();
+    let completeOfflineDial!: () => void;
+    const offlineDialStarted = new Promise<void>((started) => {
+      transport.connect.mockImplementationOnce(async () => {
+        started();
+        await new Promise<void>((done) => (completeOfflineDial = done));
+        throw new Error("no_eligible_address");
+      });
+    });
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => [
+        { deviceId: "peer-1", multiaddrs: [target] },
+      ],
+      intervalMs: 30_000,
+    });
+
+    try {
+      manager.start();
+      await offlineDialStarted;
+      const afterReady = manager.reconnectNow();
+      void manager.reconnectNow();
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+      completeOfflineDial();
+      await afterReady;
+      expect(transport.connect.mock.calls.map(([value]) => value)).toEqual([
+        target,
+        target,
+      ]);
+      expect(transport.getConnectedPeers()).toEqual(["peer-1"]);
+    } finally {
+      await manager.stop();
+    }
   });
 
   it("runs once on start and repeats on the configured interval", async () => {

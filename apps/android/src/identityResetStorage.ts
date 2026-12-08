@@ -22,7 +22,11 @@ type OwnerOptions = Omit<
   history: HistoryStorageBackend;
   reset?: {
     storage: LocalStorageBackend;
-    persistentHistory: IndexedDBHistoryBackend;
+    persistentHistory: HistoryStorageBackend &
+      Pick<
+        IndexedDBHistoryBackend,
+        "clearIdentityResetData" | "verifyIdentityResetDataCleared"
+      >;
     lifecycle: IdentityResetLifecycle;
     verifyNativeCleanup?(): Promise<void>;
   };
@@ -78,7 +82,10 @@ export function createAndroidIdentityRotationOwner(options: OwnerOptions) {
             await assertAutomaticSettled();
             await reset.verifyNativeCleanup?.();
             await reset.persistentHistory.verifyIdentityResetDataCleared();
-            if ((await history.getAll()).length !== 0)
+            if (
+              history !== reset.persistentHistory &&
+              (await history.getAll()).length !== 0
+            )
               throw new Error("identity_reset_history_remaining");
             for (const key of keys) {
               if (key !== IDENTITY_KEY && (await strict.get(key)) !== undefined)

@@ -35,9 +35,51 @@ if (project.hasProperty("clippRuntimeResetAcceptance")) {
     runtimeResetAssets = assets
 }
 
+def peerHostProbe = providers.gradleProperty("clippPeerHostProbe").orNull
+def peerHostProbeFiles = peerHostProbe == null ? null : file(peerHostProbe)
+if (peerHostProbeFiles != null) {
+    if (!project.hasProperty("clippAcceptance") || project.hasProperty("clippIdentityResetAcceptance"))
+        throw new GradleException("Peer host probe packaging requires normal isolated acceptance")
+    def requiredFiles = [
+        "assets/peer-host/peer-engine.mjs",
+        "assets/peer-host/android-datachannel.cjs",
+        "jniLibs/arm64-v8a/libclipp_peer_host.so",
+        "jniLibs/arm64-v8a/libnode.so",
+        "jniLibs/arm64-v8a/libnode_datachannel.so",
+        "jniLibs/arm64-v8a/libc++_shared.so"
+    ]
+    if (requiredFiles.any { !new File(peerHostProbeFiles, it).isFile() }) {
+        throw new GradleException("Prepare the complete ARM64 peer host probe before assembling its APK")
+    }
+}
+
+def servicePeerHost = providers.gradleProperty("clippServicePeerHost").orNull
+def servicePeerHostFiles = servicePeerHost == null ? null : file(servicePeerHost)
+def servicePeerRelayTransport = providers.gradleProperty("clippServicePeerRelayTransport").getOrElse("")
+if (servicePeerRelayTransport && (servicePeerHostFiles == null || !(servicePeerRelayTransport in ["wss", "webrtc-direct"])))
+    throw new GradleException("Service peer transport forcing needs a prototype build and a supported family")
+if (servicePeerHostFiles != null) {
+    if (peerHostProbeFiles != null || project.hasProperty("clippIdentityResetAcceptance"))
+        throw new GradleException("The Android service owner cannot share a build with peer or identity reset fixture assets")
+    def requiredFiles = [
+        "assets/peer-host/service-engine.mjs",
+        "assets/peer-host/android-datachannel.cjs",
+        "jniLibs/arm64-v8a/libclipp_peer_host.so",
+        "jniLibs/arm64-v8a/libnode.so",
+        "jniLibs/arm64-v8a/libnode_datachannel.so",
+        "jniLibs/arm64-v8a/libc++_shared.so"
+    ]
+    if (requiredFiles.any { !new File(servicePeerHostFiles, it).isFile() } ||
+            ["relay-fixture.json", "relay-fixture-ca.pem"].any {
+                new File(servicePeerHostFiles, "assets/peer-host/" + it).exists()
+            })
+        throw new GradleException("Prepare the ARM64 production peer host without relay fixture assets")
+}
+
 android {
     namespace "com.clipp.app"
     compileSdk rootProject.ext.compileSdkVersion
+    buildFeatures.buildConfig = true
     signingConfigs {
         // Values are supplied by the private delivery runner through the child
         // environment. They never appear in Gradle arguments or source files.
@@ -52,11 +94,14 @@ android {
     }
     defaultConfig {
         applicationId "com.clipp.app"
-        manifestPlaceholders = [relayCallbackScheme: "clipp-relay"]
+        manifestPlaceholders = [relayCallbackScheme: "clipp-relay", servicePeerEngineEnabled: "false"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 9
-        versionName "1.0.7"
+        versionCode 10
+        versionName "1.0.8"
+        buildConfigField "boolean", "PEER_HOST_PROBE", "false"
+        buildConfigField "boolean", "SERVICE_PEER_ENGINE", "false"
+        buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '""'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -65,16 +110,36 @@ android {
         }
     }
     buildTypes {
+        if (servicePeerHostFiles != null) {
+            debug {
+                manifestPlaceholders.servicePeerEngineEnabled = "true"
+                buildConfigField "boolean", "SERVICE_PEER_ENGINE", "true"
+                buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '"' + servicePeerRelayTransport + '"'
+            }
+        }
         // Explicitly opt in for native fixtures; never target the operator installation.
         if (project.hasProperty("clippAcceptance")) {
             acceptance {
                 initWith debug
                 applicationIdSuffix ".acceptance"
                 matchingFallbacks = ["debug"]
-                manifestPlaceholders = [relayCallbackScheme: "clipp-relay-acceptance"]
+                manifestPlaceholders = [
+                    relayCallbackScheme: "clipp-relay-acceptance",
+                    peerHostProbeEnabled: (peerHostProbeFiles != null).toString(),
+                    servicePeerEngineEnabled: (servicePeerHostFiles != null).toString()
+                ]
+                buildConfigField "boolean", "SERVICE_PEER_ENGINE", (servicePeerHostFiles != null).toString()
+                buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '"' + servicePeerRelayTransport + '"'
+                if (peerHostProbeFiles != null) {
+                    buildConfigField "boolean", "PEER_HOST_PROBE", "true"
+                }
             }
         }
         release {
+            if (servicePeerHostFiles != null) {
+                manifestPlaceholders.servicePeerEngineEnabled = "true"
+                buildConfigField "boolean", "SERVICE_PEER_ENGINE", "true"
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (System.getenv("CLIPP_ANDROID_UPLOAD_KEYSTORE")) {
@@ -92,6 +157,20 @@ android {
                 assets.srcDir layout.buildDirectory.dir('generated/identityResetAcceptanceAssets')
             }
             androidTest.java.srcDir 'src/identityResetAcceptanceAndroidTest/java'
+        }
+    }
+    if (peerHostProbeFiles != null) {
+        sourceSets.acceptance.assets.srcDir new File(peerHostProbeFiles, "assets")
+        sourceSets.acceptance.jniLibs.srcDir new File(peerHostProbeFiles, "jniLibs")
+    }
+    if (servicePeerHostFiles != null) {
+        sourceSets.debug.assets.srcDir new File(servicePeerHostFiles, "assets")
+        sourceSets.debug.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
+        sourceSets.release.assets.srcDir new File(servicePeerHostFiles, "assets")
+        sourceSets.release.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
+        if (project.hasProperty("clippAcceptance")) {
+            sourceSets.acceptance.assets.srcDir new File(servicePeerHostFiles, "assets")
+            sourceSets.acceptance.jniLibs.srcDir new File(servicePeerHostFiles, "jniLibs")
         }
     }
     sourceSets {
@@ -142,6 +221,27 @@ android {
                 }
             }
         }
+    }
+}
+
+if (peerHostProbeFiles != null) {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("acceptance")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
+if (servicePeerHostFiles != null) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        // The Node worker opens its add-on by file path in nativeLibraryDir.
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        variant.packaging.jniLibs.useLegacyPackagingFromBundle.set(true)
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        if (servicePeerHostFiles == null || servicePeerRelayTransport)
+            throw new GradleException("Clipp release packaging requires a production service peer host with normal relay fallback")
     }
 }
 

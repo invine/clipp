@@ -17,8 +17,9 @@ import { bindNotificationRequests } from "../../../packages/ui/src/notificationR
 import { createNotificationAvailabilityOwner } from "../../../packages/ui/src/notificationAvailabilityOwner";
 import type { UiSession } from "../../../packages/ui/src/uiSession";
 import { bindElectronHostTaskInput } from "./hostTaskInput";
+import type { ClippPreloadApi } from "./preload";
 
-type ElectronBridge = NonNullable<Window["clipp"]> & {
+type ElectronBridge = ClippPreloadApi & {
   openNotificationSettings?: () => Promise<void>;
   requestNotificationPermission?: () => Promise<RuntimeNotificationAvailability>;
 };

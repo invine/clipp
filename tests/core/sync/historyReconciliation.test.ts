@@ -1,8 +1,8 @@
 import { MemoryHistoryStore } from "../../../packages/core/history/store";
-import type { MessagingTransport } from "../../../packages/core/messaging/transport";
+import type { MessagingTransport, StreamingMessagingTransport } from "../../../packages/core/messaging/transport";
 import type { Clip } from "../../../packages/core/models/Clip";
 import { HISTORY_PROTOCOL, HISTORY_REQUEST_PROTOCOL } from "../../../packages/core/protocols/history";
-import { encodeHistoryBatchFrame } from "../../../packages/core/protocols/history";
+import { encodeHistoryBatchFrame, readHistorySnapshot } from "../../../packages/core/protocols/history";
 import { createHistoryReconciliation } from "../../../packages/core/sync/historyReconciliation";
 
 const peerIds = {
@@ -204,6 +204,57 @@ describe("History reconciliation", () => {
 
     await reconciliation.snapshotTo(peerIds.extension);
     expect(attempts).toBe(2);
+  });
+
+  it("reoffers a missed Clip when the peer changes paths before the old snapshot fails", async () => {
+    let connect!: (peerId: string) => void;
+    let failRelay!: () => void;
+    const relayFailure = new Promise<never>((_resolve, reject) => {
+      failRelay = () => reject(new Error("peer_not_connected"));
+    });
+    const history = new MemoryHistoryStore(undefined, { now: () => 2_000 });
+    const retained = { ...clip, originPeerId: peerIds.android };
+    await history.accept(retained, { liveHandled: true });
+    let path: "relay" | "direct" = "relay";
+    const attempts: string[] = [];
+    const received: Clip[] = [];
+    const transport: Pick<StreamingMessagingTransport, "getConnectedPeers" | "getPeerConnectionInfo" | "onStream" | "onPeerConnected" | "sendStream"> = {
+      getConnectedPeers: () => [],
+      getPeerConnectionInfo: () => [{
+        peerId: peerIds.electron,
+        path,
+        hasDirect: path === "direct",
+        hasRelay: path === "relay",
+        addrs: [],
+      }],
+      onStream: () => {},
+      onPeerConnected: (listener: (peerId: string) => void) => { connect = listener; },
+      async sendStream(_protocol, _target, frames) {
+        attempts.push(path);
+        if (path === "relay") await relayFailure;
+        for await (const batch of readHistorySnapshot(frames)) received.push(...batch.clips);
+      },
+    };
+    const reconciliation = createHistoryReconciliation({
+      transport,
+      history,
+      getLocalDeviceId: async () => peerIds.android,
+      membershipStatus: async () => "active",
+      now: () => 2_000,
+    });
+    reconciliation.start();
+
+    connect(peerIds.electron);
+    await flush();
+    expect(attempts).toEqual(["relay"]);
+    path = "direct";
+    connect(peerIds.electron);
+    failRelay();
+    await flush();
+
+    expect(received).toEqual([retained]);
+    expect(attempts).toEqual(["relay", "direct"]);
+    await reconciliation.stop();
   });
 
   it("imports a complete History Batch before the inbound snapshot reaches EOF", async () => {

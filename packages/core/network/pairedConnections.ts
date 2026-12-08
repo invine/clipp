@@ -1,6 +1,7 @@
 import * as log from "../logger.js";
 import type { MessagingTransport } from "../messaging/transport.js";
 import {
+  peerAddressPath,
   peerDialTargets,
   verifiedSignedPeerRecordMultiaddrs,
 } from "./peerRecords.js";
@@ -51,22 +52,29 @@ export function createPairedPeerConnectionManager(
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
   let reconnectOperation: Promise<void> | undefined;
+  let reconnectRequested = false;
 
   function reconnectNow(): Promise<void> {
     if (stopped) return Promise.resolve();
-    if (reconnectOperation) return reconnectOperation;
+    if (reconnectOperation) {
+      reconnectRequested = true;
+      return reconnectOperation;
+    }
     reconnectOperation = (async () => {
-      const peers = await options.getPairedPeers();
-      if (stopped) return;
-      const connected = new Set(options.transport.getConnectedPeers());
-      await Promise.all(peers.map((peer) => connectPeer(peer, connected)));
-    })()
-      .catch((err) => {
-        log.debug("Paired peer reconnect pass failed", err);
-      })
-      .finally(() => {
-        reconnectOperation = undefined;
-      });
+      do {
+        reconnectRequested = false;
+        try {
+          const peers = await options.getPairedPeers();
+          if (stopped) return;
+          const connected = new Set(options.transport.getConnectedPeers());
+          await Promise.all(peers.map((peer) => connectPeer(peer, connected)));
+        } catch (error) {
+          log.debug("Paired peer reconnect pass failed", error);
+        }
+      } while (reconnectRequested && !stopped);
+    })().finally(() => {
+      reconnectOperation = undefined;
+    });
     return reconnectOperation;
   }
 
@@ -74,7 +82,7 @@ export function createPairedPeerConnectionManager(
     peer: PairedPeer,
     connected: Set<string>
   ): Promise<void> {
-    if (stopped || !peer?.deviceId) return;
+    if (stopped || reconnectRequested || !peer?.deviceId) return;
     const connectionInfo = options.transport
       .getPeerConnectionInfo?.()
       ?.find((info) => info.peerId === peer.deviceId);
@@ -98,7 +106,7 @@ export function createPairedPeerConnectionManager(
             }
           );
         });
-      if (stopped) return;
+      if (stopped || reconnectRequested) return;
     }
     const refreshedRecord = await options.transport
       .getSignedPeerRecordFor?.(peer.deviceId)
@@ -109,7 +117,7 @@ export function createPairedPeerConnectionManager(
         peer.deviceId
       ).catch(() => []);
     }
-    if (stopped) return;
+    if (stopped || reconnectRequested) return;
 
     const allTargets = peerConnectionTargets({
       ...peer,
@@ -121,8 +129,8 @@ export function createPairedPeerConnectionManager(
       ? allTargets.filter(isDirectConnectionTarget)
       : allTargets.sort(
           (left, right) =>
-            Number(targetPath(right) === "relay") -
-            Number(targetPath(left) === "relay")
+            Number(peerAddressPath(right) === "relay") -
+            Number(peerAddressPath(left) === "relay")
         );
     if (targets.length === 0) {
       log.debug("Paired peer reconnect skipped: no target", {
@@ -135,7 +143,7 @@ export function createPairedPeerConnectionManager(
 
     let lastError: unknown;
     for (const target of targets) {
-      if (stopped) return;
+      if (stopped || reconnectRequested) return;
       try {
         await options.transport.connect(target);
         if (!options.transport.getConnectedPeers().includes(peer.deviceId)) {
@@ -165,7 +173,7 @@ export function createPairedPeerConnectionManager(
       stopped = false;
       void reconnectNow();
       timer = setInterval(() => {
-        void reconnectNow();
+        if (!reconnectOperation) void reconnectNow();
       }, intervalMs);
     },
     async stop() {
@@ -202,21 +210,13 @@ function errorMessage(err: unknown): string {
 }
 
 function isDirectConnectionTarget(target: string): boolean {
-  return targetPath(target) === "direct";
+  return peerAddressPath(target) === "direct";
 }
 
 function targetDialPriority(target: string): number {
-  const path = targetPath(target);
+  const path = peerAddressPath(target);
   if (path === "direct" && target.includes("/webrtc")) return 0;
   if (path === "direct") return 1;
   if (path === "relay") return 2;
   return 3;
-}
-
-function targetPath(target: string): "direct" | "relay" | "unknown" {
-  if (!target) return "unknown";
-  if (target.includes("/webrtc")) return "direct";
-  if (target.includes("/p2p-circuit")) return "relay";
-  if (target.startsWith("/")) return "direct";
-  return "unknown";
 }

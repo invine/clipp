@@ -6,15 +6,41 @@ import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.webkit.WebSettings;
 import android.content.Intent;
+import android.net.Uri;
+import androidx.browser.customtabs.CustomTabsIntent;
+import com.getcapacitor.JSObject;
+import java.lang.ref.WeakReference;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private static volatile boolean activityOwnedRuntimeAvailable;
     private static NativeIdentityResetFence activityResetFence;
+    private static WeakReference<MainActivity> current = new WeakReference<>(null);
+    private boolean resumed;
     private static final float BODY_TEXT_REFERENCE = 16f;
 
     public static boolean hasActivityOwnedRuntime() {
         return activityOwnedRuntimeAvailable && activityResetFence != null && !activityResetFence.isBlocked();
+    }
+
+    static boolean isClipboardCaptureEligible() {
+        MainActivity activity = current.get();
+        return activity != null && activity.resumed && activity.hasWindowFocus() && hasActivityOwnedRuntime();
+    }
+
+    static boolean openRelayBrowser(Uri url) {
+        MainActivity activity = current.get();
+        if (activity == null || !activity.resumed || !hasActivityOwnedRuntime()) return false;
+        new CustomTabsIntent.Builder().build().launchUrl(activity, url);
+        return true;
+    }
+
+    static JSObject peerActivityState() {
+        MainActivity activity = current.get();
+        JSObject event = new JSObject();
+        event.put("resumed", activity != null && activity.resumed);
+        event.put("windowFocused", activity != null && activity.hasWindowFocus());
+        return event;
     }
 
     @Override
@@ -28,9 +54,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HostGeometryPlugin.class);
         registerPlugin(HostTaskInputPlugin.class);
         registerPlugin(IdentityResetStoragePlugin.class);
+        registerPlugin(ServicePeerEnginePlugin.class);
+        registerPlugin(ServicePeerStoragePlugin.class);
         super.onCreate(savedInstanceState);
         applyNativeTextPreference();
         activityOwnedRuntimeAvailable = true;
+        current = new WeakReference<>(this);
     }
 
     @Override
@@ -54,9 +83,32 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        resumed = true;
+        ServicePeerEngine.signalActive("activityState", peerActivityState());
+    }
+
+    @Override
+    public void onPause() {
+        resumed = false;
+        ServicePeerEngine.signalActive("activityState", peerActivityState());
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        ServicePeerEngine.signalActive("activityState", peerActivityState());
+    }
+
+    @Override
     public void onDestroy() {
-        activityOwnedRuntimeAvailable = false;
-        if (isFinishing()) {
+        if (current.get() == this) {
+            current.clear();
+            activityOwnedRuntimeAvailable = false;
+        }
+        if (isFinishing() && ServicePeerEngine.active() == null) {
             stopService(new Intent(this, BackgroundContinuityService.class));
         }
         super.onDestroy();

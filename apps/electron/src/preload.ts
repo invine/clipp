@@ -255,10 +255,12 @@ const api = {
     ipcRenderer.invoke("clipp:export-troubleshooting-logs", rendererAvailable),
 };
 
+export type ClippPreloadApi = typeof api;
+
 contextBridge.exposeInMainWorld("clipp", api);
 
 declare global {
   interface Window {
-    clipp: typeof api;
+    clipp: ClippPreloadApi;
   }
 }

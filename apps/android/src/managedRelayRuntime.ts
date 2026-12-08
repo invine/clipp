@@ -19,6 +19,8 @@ export type AndroidManagedRelayHost = Pick<
   | "signedPeerRecord"
 >;
 
+export type AndroidAuthenticatedRelayTransport = "wss" | "webrtc_direct";
+
 type NativeDiscovery = {
   getDiscovery(
     discoveryUrl: string,
@@ -47,14 +49,22 @@ export function androidRelayAddressOrder(addresses: string[]): string[] {
 
 export function createAndroidManagedRelayAdapter(
   host: AndroidManagedRelayHost,
-  auth: AndroidManagedRelayAuth,
+  auth: Pick<
+    AndroidManagedRelayAuth,
+    "accessToken" | "erase" | "login" | "openAccount"
+  >,
   native: NativeDiscovery,
   onStateChange: (states: RelayState[]) => void,
-  incidents?: Pick<
+  diagnostics: Pick<
     ManagedRelayAdapter,
     "onIncident" | "onIncidentConfigurations"
-  >
+  > & {
+    onAuthenticatedTransport?(
+      transport: AndroidAuthenticatedRelayTransport
+    ): void;
+  } = {}
 ): ManagedRelayAdapter {
+  const { onAuthenticatedTransport, ...incidents } = diagnostics;
   return {
     ...incidents,
     accessToken: (url, signal, diagnostics) =>
@@ -97,6 +107,14 @@ export function createAndroidManagedRelayAdapter(
       diagnostics ? auth.login(url, diagnostics) : auth.login(url),
     openAccount: (url) => auth.openAccount(url),
     onStateChange,
-    onRenewalDiagnostic: logRelayRenewal,
+    onRenewalDiagnostic: (event) => {
+      logRelayRenewal(event);
+      // Renewal is scheduled only after the retained connection authenticates.
+      if (
+        event.phase === "scheduled" &&
+        (event.transport === "wss" || event.transport === "webrtc_direct")
+      )
+        onAuthenticatedTransport?.(event.transport);
+    },
   };
 }

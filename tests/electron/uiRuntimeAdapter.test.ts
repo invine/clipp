@@ -1,4 +1,4 @@
-import type {} from "../../apps/electron/src/preload";
+import type { ClippPreloadApi } from "../../apps/electron/src/preload";
 import { createUiSession } from "../../packages/ui/src/uiSession";
 import { createElectronUiRuntimeAdapter } from "../../apps/electron/src/uiRuntimeAdapter";
 import type { RuntimeNotificationAvailability } from "../../packages/core/runtime/notifications";
@@ -95,7 +95,7 @@ function electronBridge() {
       copyFormerPeerId: jest.fn(async () => ({ status: "copied" })),
     },
     onLog: jest.fn(() => unsubs),
-  } as unknown as Window["clipp"];
+  } as unknown as ClippPreloadApi;
   return {
     bridge,
     unsubs,
