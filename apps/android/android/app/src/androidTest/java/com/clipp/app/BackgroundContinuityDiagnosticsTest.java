@@ -119,6 +119,7 @@ public final class BackgroundContinuityDiagnosticsTest {
         assertFalse(raw.contains("deviceName"));
         assertFalse(raw.contains("localDeviceAlias"));
         assertFalse(raw.contains("protocolFrame"));
+        assertWebViewTraceIsBoundedAndSanitized();
     }
 
     @Test
@@ -151,6 +152,21 @@ public final class BackgroundContinuityDiagnosticsTest {
         );
         assertNotNull(exports);
         assertEquals(1, exports.length);
+    }
+
+    private static void assertWebViewTraceIsBoundedAndSanitized() throws Exception {
+        JSONArray input = new JSONArray();
+        for (int index = 1; index <= 120; index++) {
+            input.put(new JSONObject().put("stage", "timer_tick").put("timestamp", index)
+                .put("tickAtMs", index).put("visible", true).put("unexpected", "discard this"));
+        }
+        input.put(new JSONObject().put("stage", "unknown").put("timestamp", 121).put("tickAtMs", 121));
+        input.put(new JSONObject().put("stage", "bridge_resolved").put("timestamp", 122).put("tickAtMs", 0));
+
+        JSONArray sanitized = ContinuityHeartbeatTrace.validatedWebViewEntries(input);
+        assertEquals(118, sanitized.length());
+        assertEquals(3, sanitized.getJSONObject(0).getLong("tickAtMs"));
+        assertEquals(Set.of("stage", "timestamp", "tickAtMs", "visible"), keys(sanitized.getJSONObject(0)));
     }
 
     @Test

@@ -86,6 +86,7 @@ public final class BackgroundContinuityService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long lastHeartbeatElapsedMs;
+    private long lastHeartbeatTickAtMs;
     private long heartbeatTimeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS;
     private long heartbeatCheckMs = DEFAULT_HEARTBEAT_CHECK_MS;
     private boolean heartbeatHealthy;
@@ -104,7 +105,13 @@ public final class BackgroundContinuityService extends Service {
     private final Runnable heartbeatWatchdog = new Runnable() {
         @Override
         public void run() {
-            if (SystemClock.elapsedRealtime() - lastHeartbeatElapsedMs >= heartbeatTimeoutMs) {
+            long heartbeatAgeMs = SystemClock.elapsedRealtime() - lastHeartbeatElapsedMs;
+            if (heartbeatAgeMs >= heartbeatTimeoutMs) {
+                if (BuildConfig.CONTINUITY_TRACE) {
+                    ContinuityHeartbeatTrace.record(BackgroundContinuityService.this,
+                        ContinuityHeartbeatTrace.Stage.WATCHDOG_EXPIRED, lastHeartbeatTickAtMs,
+                        heartbeatAgeMs, wakeLock != null && wakeLock.isHeld());
+                }
                 connectionState = BackgroundContinuityConnectionState.DISCONNECTED;
                 diagnostics.recordHeartbeatTransition(BackgroundContinuityDiagnostics.HeartbeatTransition.EXPIRED);
                 diagnostics.recordConnectionTransition(BackgroundContinuityConnectionState.DISCONNECTED, 0);
@@ -137,6 +144,10 @@ public final class BackgroundContinuityService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? null : intent.getAction();
+        boolean heartbeat = ACTION_HEARTBEAT.equals(action);
+        long tickAtMs = BuildConfig.CONTINUITY_TRACE && heartbeat ? intent.getLongExtra(ContinuityHeartbeatTrace.TICK_AT_MS, 0) : 0;
+        if (heartbeat) ContinuityHeartbeatTrace.record(this, ContinuityHeartbeatTrace.Stage.SERVICE_HEARTBEAT_RECEIVED, tickAtMs);
         synchronized (NativeIdentityResetFence.LOCK) {
             if (intent != null && intent.hasExtra(EXTRA_IDENTITY_RUNTIME_GENERATION) &&
                 !NativeIdentityResetFence.generation().equals(intent.getStringExtra(EXTRA_IDENTITY_RUNTIME_GENERATION))) {
@@ -151,7 +162,6 @@ public final class BackgroundContinuityService extends Service {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
-            String action = intent == null ? null : intent.getAction();
             boolean notificationAction = ACTION_STOP.equals(action) || ACTION_PAUSE.equals(action) || ACTION_RESUME.equals(action);
             if (notificationAction && intent.hasExtra(EXTRA_ACTION_TOKEN)
                 && !actionToken.equals(intent.getStringExtra(EXTRA_ACTION_TOKEN))) return START_NOT_STICKY;
@@ -237,9 +247,10 @@ public final class BackgroundContinuityService extends Service {
                 );
                 connectedTrustedDeviceCount = Math.max(0, intent.getIntExtra(EXTRA_CONNECTED_DEVICE_COUNT, 0));
             }
-            if (starting || ACTION_HEARTBEAT.equals(action)) {
+            if (starting || heartbeat) {
                 lastHeartbeatElapsedMs = SystemClock.elapsedRealtime();
-                if (ACTION_HEARTBEAT.equals(action) && !heartbeatHealthy) {
+                lastHeartbeatTickAtMs = tickAtMs;
+                if (heartbeat && !heartbeatHealthy) {
                     heartbeatHealthy = true;
                     diagnostics.recordHeartbeatTransition(BackgroundContinuityDiagnostics.HeartbeatTransition.HEALTHY);
                 }
@@ -248,6 +259,10 @@ public final class BackgroundContinuityService extends Service {
             createNotificationChannel(this);
             startForegroundSafely();
             acquireWakeLock();
+            if (BuildConfig.CONTINUITY_TRACE && !serviceOwnerRequested && (starting || heartbeat)) {
+                ContinuityHeartbeatTrace.record(this, starting ? ContinuityHeartbeatTrace.Stage.WATCHDOG_ARMED
+                    : ContinuityHeartbeatTrace.Stage.HEARTBEAT_APPLIED, tickAtMs, -1, wakeLock != null && wakeLock.isHeld());
+            }
             running = true;
             if (serviceOwnerRequested) {
                 handler.removeCallbacks(heartbeatWatchdog);

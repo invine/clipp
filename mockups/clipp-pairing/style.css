@@ -1,0 +1,226 @@
+.pair-preview {
+  color: var(--clipp-text);
+  background: var(--clipp-field);
+  border: 1px solid var(--clipp-border);
+  border-radius: 12px;
+  padding: 0;
+  width: min(478px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  font: 15px/1.5 var(--clipp-font);
+  box-shadow: 0 3px 10px #14142010;
+}
+.pair-preview::backdrop {
+  background: rgb(22 21 28 / 32%);
+}
+.pair-preview *,
+.pair-preview {
+  box-sizing: border-box;
+}
+.pair-preview button,
+.pair-preview select,
+.pair-preview textarea {
+  font: inherit;
+}
+.pair-preview button,
+.pair-preview summary,
+.pair-preview select {
+  cursor: pointer;
+}
+.pair-preview :focus-visible {
+  outline: 2px solid var(--clipp-focus);
+  outline-offset: 3px;
+}
+.pair-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 13px 4px 23px;
+  border-bottom: 1px solid var(--clipp-border);
+}
+.pair-bar span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 620;
+  font-size: 14px;
+}
+.pair-bar button {
+  border: 0;
+  background: transparent;
+  color: var(--clipp-text-muted);
+  min-width: 40px;
+  min-height: 40px;
+  font-size: 24px;
+}
+#pair-content {
+  padding: 24px;
+}
+#pair-heading {
+  font-size: 26px;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+  font-weight: 650;
+  margin: 0;
+}
+#pair-heading:focus {
+  outline: none;
+}
+.pair-lead {
+  color: var(--clipp-text-muted);
+  margin: 9px 0 21px;
+  line-height: 1.5;
+  font-size: 15px;
+}
+#pair-content label {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+}
+#pair-content textarea {
+  width: 100%;
+  min-height: 85px;
+  margin: 7px 0 0;
+  padding: 12px;
+  resize: vertical;
+  background: var(--clipp-field);
+  color: var(--clipp-text);
+  border: 1px solid var(--clipp-border);
+  border-radius: 7px;
+  font-size: 14px;
+}
+.pair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#pair-submit .pair-actions {
+  margin-top: 12px;
+}
+.pair-primary,
+.pair-secondary {
+  border: 0;
+  border-radius: 6px;
+  padding: 9px 15px;
+  min-height: 42px;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+}
+.pair-primary {
+  color: var(--clipp-on-action);
+  background: var(--clipp-action);
+}
+.pair-secondary {
+  color: var(--clipp-text);
+  background: var(--clipp-surface-raised);
+}
+.pair-primary:hover,
+.pair-secondary:hover {
+  filter: brightness(0.93);
+}
+.pair-options {
+  margin-top: 22px;
+  border-top: 1px solid var(--clipp-border);
+  padding-top: 8px;
+  color: var(--clipp-text-muted);
+  font-size: 13px;
+}
+.pair-options summary,
+.pair-identity summary {
+  cursor: pointer;
+  width: fit-content;
+  padding: 6px 0;
+}
+.pair-options > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+}
+.pair-options select {
+  padding: 8px;
+  border: 1px solid var(--clipp-border);
+  border-radius: 5px;
+  color: var(--clipp-text);
+  background: var(--clipp-field);
+}
+.pair-options a {
+  color: var(--clipp-focus);
+}
+.pair-identity {
+  display: flex;
+  align-items: start;
+  gap: 11px;
+  margin: 0 0 18px;
+  padding: 14px;
+  border-radius: 6px;
+  background: var(--clipp-surface);
+}
+.pair-identity strong {
+  font-size: 15px;
+}
+.pair-identity details {
+  font-size: 13px;
+  color: var(--clipp-text-muted);
+}
+.pair-identity details p {
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+.pair-identity > div {
+  min-width: 0;
+}
+.pair-icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.pair-code {
+  margin: 0 auto 16px;
+  text-align: center;
+}
+.pair-code img {
+  width: min(248px, 100%);
+  image-rendering: pixelated;
+  vertical-align: middle;
+}
+.pair-or {
+  font-size: 13px;
+  color: var(--clipp-text-muted);
+  margin: 16px 0 8px;
+}
+.pair-feedback {
+  font-size: 14px;
+  margin: 8px 0;
+}
+.pair-feedback:empty {
+  display: none;
+}
+.pair-feedback[role="alert"] {
+  color: var(--clipp-danger);
+}
+.pair-preview.pair-compact {
+  width: 100%;
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+.pair-compact .pair-bar {
+  padding-left: 18px;
+}
+.pair-compact #pair-content {
+  max-width: 640px;
+  margin-inline: auto;
+  padding: 21px 18px;
+}
+.pair-compact #pair-heading {
+  font-size: 24px;
+}

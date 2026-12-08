@@ -13,4 +13,5 @@ apps/android/ios/
 
 # Generated bundles and npm-managed lockfiles
 apps/extension/offscreen.js
+mockups/clipp-pairing/preview.js
 package-lock.json

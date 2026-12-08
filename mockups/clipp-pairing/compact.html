@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Small-screen preview · Clipp</title>
+    <link rel="icon" href="clipp-icon.png" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f5f5f6;
+        color: #25242a;
+        font:
+          14px/1.45 system-ui,
+          sans-serif;
+      }
+      main {
+        width: min(390px, 100%);
+        margin: 18px auto;
+      }
+      header {
+        display: flex;
+        gap: 12px;
+        justify-content: space-between;
+        align-items: center;
+        padding: 0 0 10px;
+      }
+      strong {
+        font-weight: 600;
+      }
+      a {
+        color: #57429f;
+        text-underline-offset: 3px;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: min(844px, calc(100dvh - 70px));
+        border: 0;
+        border-radius: 8px;
+        outline: 1px solid #d5d5db;
+        background: white;
+      }
+      @media (max-width: 430px) {
+        main {
+          width: 100%;
+          margin: 0;
+        }
+        header {
+          padding: 8px 12px;
+        }
+        iframe {
+          border-radius: 0;
+          outline: 0;
+          height: calc(100dvh - 37px);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong>Small-screen preview</strong
+        ><a id="full" href="index.html" target="_top">Full window</a>
+      </header>
+      <iframe
+        title="Clipp compact workspace"
+        allow="clipboard-read; clipboard-write"
+      ></iframe>
+    </main>
+    <script>
+      function openPreview() {
+        const routes = {
+          "#pair": "#pair",
+          "#qr": "#qr",
+          "#incoming": "?request=1",
+        };
+        const url =
+          "index.html" +
+          (Object.hasOwn(routes, location.hash) ? routes[location.hash] : "");
+        document.querySelector("iframe").src = url;
+        document.querySelector("#full").href = url;
+      }
+      openPreview();
+      window.addEventListener("hashchange", openPreview);
+    </script>
+  </body>
+</html>

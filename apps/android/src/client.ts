@@ -870,7 +870,8 @@ export class AndroidClient {
         },
         startService: (autoSync) => this.backgroundNative.start(autoSync),
         stopService: () => this.backgroundNative.stop(),
-        sendHeartbeat: () => this.backgroundNative.heartbeat(),
+        traceHeartbeatTick: () => this.backgroundNative.traceHeartbeatTick(),
+        sendHeartbeat: (tickAtMs) => this.backgroundNative.heartbeat(tickAtMs),
         updateService: (state, connectedTrustedDeviceCount, autoSync) =>
           this.backgroundNative.update(
             state,

@@ -61,7 +61,8 @@ export type AndroidBackgroundContinuityPlatform = {
   setAutoSync(enabled: boolean): Promise<boolean>;
   startService(autoSync: boolean | null): Promise<void>;
   stopService(): Promise<void>;
-  sendHeartbeat(): Promise<void>;
+  traceHeartbeatTick?(): number | undefined;
+  sendHeartbeat(tickAtMs?: number): Promise<void>;
   updateService(
     state: BackgroundConnectionState,
     connectedTrustedDeviceCount: number,
@@ -202,10 +203,12 @@ export function createAndroidBackgroundContinuityCoordinator(
     return wasConnected ? "reconnecting" : "waiting";
   }
 
-  async function heartbeat(): Promise<AndroidBackgroundContinuitySnapshot> {
+  async function heartbeat(
+    tickAtMs?: number
+  ): Promise<AndroidBackgroundContinuitySnapshot> {
     if (!runtimeHealthy) return snapshot();
     lastHeartbeatAt = now();
-    if (service === "running") await platform.sendHeartbeat();
+    if (service === "running") await platform.sendHeartbeat(tickAtMs);
     return snapshot();
   }
 
@@ -460,14 +463,16 @@ export function createAndroidBackgroundContinuityCoordinator(
       if (cancelHeartbeatSchedule) return;
       const generation = ++heartbeatScheduleGeneration;
       cancelHeartbeatSchedule = schedulePeriodicHeartbeat(async () => {
+        const tickAtMs = platform.traceHeartbeatTick?.();
         if (
           !cancelHeartbeatSchedule ||
           generation !== heartbeatScheduleGeneration ||
           options.workFence?.isFenced()
         )
           return;
-        if (options.workFence) await options.workFence.run(heartbeat);
-        else await heartbeat();
+        if (options.workFence)
+          await options.workFence.run(() => heartbeat(tickAtMs));
+        else await heartbeat(tickAtMs);
       }, heartbeatIntervalMs);
     },
 

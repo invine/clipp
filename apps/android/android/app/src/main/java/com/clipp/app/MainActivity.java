@@ -1,16 +1,22 @@
 package com.clipp.app;
 
 import android.os.Bundle;
+import android.os.Build;
 import android.content.res.Configuration;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.webkit.WebSettings;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebView;
+import android.webkit.WebViewRenderProcess;
+import android.webkit.WebViewRenderProcessClient;
 import android.content.Intent;
 import android.net.Uri;
 import androidx.browser.customtabs.CustomTabsIntent;
 import com.getcapacitor.JSObject;
 import java.lang.ref.WeakReference;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
     private static volatile boolean activityOwnedRuntimeAvailable;
@@ -56,7 +62,31 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(IdentityResetStoragePlugin.class);
         registerPlugin(ServicePeerEnginePlugin.class);
         registerPlugin(ServicePeerStoragePlugin.class);
+        if (BuildConfig.CONTINUITY_TRACE) {
+            ContinuityHeartbeatTrace.record(this, ContinuityHeartbeatTrace.Stage.ACTIVITY_CREATED, 0);
+            bridgeBuilder.addWebViewListener(new WebViewListener() {
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    ContinuityHeartbeatTrace.record(MainActivity.this, detail.didCrash()
+                        ? ContinuityHeartbeatTrace.Stage.RENDERER_CRASHED : ContinuityHeartbeatTrace.Stage.RENDERER_KILLED, 0);
+                    return false;
+                }
+            });
+        }
         super.onCreate(savedInstanceState);
+        if (BuildConfig.CONTINUITY_TRACE && Build.VERSION.SDK_INT >= 29 && getBridge() != null) {
+            getBridge().getWebView().setWebViewRenderProcessClient(new WebViewRenderProcessClient() {
+                @Override
+                public void onRenderProcessUnresponsive(WebView view, WebViewRenderProcess renderer) {
+                    ContinuityHeartbeatTrace.record(MainActivity.this, ContinuityHeartbeatTrace.Stage.RENDERER_UNRESPONSIVE, 0);
+                }
+
+                @Override
+                public void onRenderProcessResponsive(WebView view, WebViewRenderProcess renderer) {
+                    ContinuityHeartbeatTrace.record(MainActivity.this, ContinuityHeartbeatTrace.Stage.RENDERER_RESPONSIVE, 0);
+                }
+            });
+        }
         applyNativeTextPreference();
         activityOwnedRuntimeAvailable = true;
         current = new WeakReference<>(this);

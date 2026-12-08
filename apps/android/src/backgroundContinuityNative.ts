@@ -15,6 +15,7 @@ import type {
 
 type NativePlatformInfo = AndroidBackgroundDiagnosticStatus & {
   apiLevel: number;
+  continuityTraceEnabled?: boolean;
   userStopped: boolean;
   enabled: boolean;
   enabledPersistenceKnown: boolean;
@@ -39,7 +40,7 @@ export type NativeBackgroundContinuityPlugin = {
     servicePeerEngine?: boolean;
   }): Promise<void>;
   stop(): Promise<void>;
-  heartbeat(): Promise<void>;
+  heartbeat(options?: { tickAtMs: number }): Promise<void>;
   update(options: {
     state: BackgroundConnectionState;
     connectedTrustedDeviceCount: number;
@@ -48,7 +49,9 @@ export type NativeBackgroundContinuityPlugin = {
   showReconnectNotification(): Promise<void>;
   openNotificationSettings(): Promise<void>;
   showControlFeedback(options: { message: string }): Promise<void>;
-  exportDiagnostics(): Promise<void>;
+  exportDiagnostics(options?: {
+    webViewTrace: readonly unknown[];
+  }): Promise<void>;
   getExplicitTextActions(): Promise<{ actions: string }>;
   prepareExplicitTextAction(options: {
     actionId: string;
@@ -97,7 +100,8 @@ export type AndroidBackgroundNative = {
   setEnabled(enabled: boolean): Promise<void>;
   start(autoSync: boolean | null, servicePeerEngine?: boolean): Promise<void>;
   stop(): Promise<void>;
-  heartbeat(): Promise<void>;
+  traceHeartbeatTick(): number | undefined;
+  heartbeat(tickAtMs?: number): Promise<void>;
   update(
     state: BackgroundConnectionState,
     connectedTrustedDeviceCount: number,
@@ -159,13 +163,51 @@ function parseExplicitTextActions(raw: string): AndroidExplicitTextAction[] {
   }
 }
 
+const WEBVIEW_TRACE_KEY = "clipp.continuityHeartbeatTrace";
+const WEBVIEW_TRACE_LIMIT = 120;
+
+function readWebViewTrace(): unknown[] {
+  try {
+    const stored: unknown = JSON.parse(
+      localStorage.getItem(WEBVIEW_TRACE_KEY) ?? "[]"
+    );
+    return Array.isArray(stored) ? stored.slice(-WEBVIEW_TRACE_LIMIT) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function createAndroidBackgroundNative(
   native: NativeBackgroundContinuityPlugin = NativeBackgroundContinuity,
   isAvailable: () => boolean = isNativeAndroid
 ): AndroidBackgroundNative {
+  let continuityTraceEnabled = false;
   const info = async (): Promise<NativePlatformInfo | null> => {
     if (!isAvailable()) return null;
-    return await native.getPlatformInfo();
+    const platform = await native.getPlatformInfo();
+    continuityTraceEnabled = platform.continuityTraceEnabled === true;
+    return platform;
+  };
+  const traceWebView = (
+    stage: "timer_tick" | "bridge_send" | "bridge_resolved" | "bridge_rejected",
+    tickAtMs: number
+  ): void => {
+    try {
+      const entries = readWebViewTrace();
+      entries.push({
+        stage,
+        timestamp: Date.now(),
+        tickAtMs,
+        visible: document.visibilityState === "visible",
+        focused: document.hasFocus(),
+      });
+      localStorage.setItem(
+        WEBVIEW_TRACE_KEY,
+        JSON.stringify(entries.slice(-WEBVIEW_TRACE_LIMIT))
+      );
+    } catch {
+      // A storage failure must not interrupt the heartbeat.
+    }
   };
   const invoke = async (operation: () => Promise<void>): Promise<void> => {
     if (!isAvailable()) return;
@@ -252,7 +294,23 @@ export function createAndroidBackgroundNative(
       if (!isAvailable()) throw new Error("background_continuity_unavailable");
       await native.stop();
     },
-    heartbeat: async () => await invoke(() => native.heartbeat()),
+    traceHeartbeatTick() {
+      if (!continuityTraceEnabled) return undefined;
+      const tickAtMs = Date.now();
+      traceWebView("timer_tick", tickAtMs);
+      return tickAtMs;
+    },
+    heartbeat: async (tickAtMs) =>
+      await invoke(async () => {
+        if (tickAtMs === undefined) return await native.heartbeat();
+        traceWebView("bridge_send", tickAtMs);
+        try {
+          await native.heartbeat({ tickAtMs });
+          traceWebView("bridge_resolved", tickAtMs);
+        } catch {
+          traceWebView("bridge_rejected", tickAtMs);
+        }
+      }),
     async update(state, connectedTrustedDeviceCount, autoSync) {
       if (!isAvailable()) throw new Error("background_continuity_unavailable");
       await native.update({
@@ -271,7 +329,11 @@ export function createAndroidBackgroundNative(
       await invoke(() => native.showReconnectNotification()),
     async exportDiagnostics() {
       if (!isAvailable()) throw new Error("diagnostic_export_unavailable");
-      await native.exportDiagnostics();
+      await native.exportDiagnostics(
+        continuityTraceEnabled
+          ? { webViewTrace: readWebViewTrace() }
+          : undefined
+      );
     },
     async explicitTextActions() {
       if (!isAvailable()) return [];

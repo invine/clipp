@@ -102,6 +102,7 @@ android {
         buildConfigField "boolean", "PEER_HOST_PROBE", "false"
         buildConfigField "boolean", "SERVICE_PEER_ENGINE", "false"
         buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '""'
+        buildConfigField "boolean", "CONTINUITY_TRACE", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -140,6 +141,8 @@ android {
                 manifestPlaceholders.servicePeerEngineEnabled = "true"
                 buildConfigField "boolean", "SERVICE_PEER_ENGINE", "true"
             }
+            // Release builds retain a bounded local heartbeat trace for diagnostics.
+            buildConfigField "boolean", "CONTINUITY_TRACE", "true"
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (System.getenv("CLIPP_ANDROID_UPLOAD_KEYSTORE")) {

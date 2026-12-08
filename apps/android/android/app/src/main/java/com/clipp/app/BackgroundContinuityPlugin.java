@@ -27,6 +27,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -143,30 +144,35 @@ public final class BackgroundContinuityPlugin extends Plugin {
 
     @Override
     protected void handleOnStart() {
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.ACTIVITY_STARTED, 0);
         activityStarted = true;
         notifyActivityState();
     }
 
     @Override
     protected void handleOnStop() {
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.ACTIVITY_STOPPED, 0);
         activityStarted = false;
         notifyActivityState();
     }
 
     @Override
     protected void handleOnResume() {
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.ACTIVITY_RESUMED, 0);
         activityResumed = true;
         notifyActivityState();
     }
 
     @Override
     protected void handleOnPause() {
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.ACTIVITY_PAUSED, 0);
         activityResumed = false;
         notifyActivityState();
     }
 
     @Override
     protected void handleOnDestroy() {
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.ACTIVITY_DESTROYED, 0);
         destroyed = true;
         if (observedActivityView != null) {
             ViewTreeObserver observer = observedActivityView.getViewTreeObserver();
@@ -194,6 +200,7 @@ public final class BackgroundContinuityPlugin extends Plugin {
         diagnostics.recordNotificationAvailability(notificationsAvailable);
         JSObject result = new JSObject();
         result.put("apiLevel", Build.VERSION.SDK_INT);
+        if (BuildConfig.CONTINUITY_TRACE) result.put("continuityTraceEnabled", true);
         result.put("enabledPersistenceKnown", BackgroundContinuityService.enabledPersistenceKnown());
         result.put("enabled", BackgroundContinuityService.preferences(getContext()).getBoolean(BackgroundContinuityService.ENABLED, false));
         result.put("serviceRunning", BackgroundContinuityService.isRunning());
@@ -284,12 +291,23 @@ public final class BackgroundContinuityPlugin extends Plugin {
 
     @PluginMethod
     public void heartbeat(PluginCall call) {
+        long tickAtMs = BuildConfig.CONTINUITY_TRACE ? call.getLong(ContinuityHeartbeatTrace.TICK_AT_MS, 0L) : 0L;
+        ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.BRIDGE_RECEIVED, tickAtMs);
         try {
-            if (!admit(call)) return;
-            getContext().startService(new Intent(getContext(), BackgroundContinuityService.class).setAction(BackgroundContinuityService.ACTION_HEARTBEAT).putExtra(BackgroundContinuityService.EXTRA_IDENTITY_RUNTIME_GENERATION, runtimeGeneration));
+            if (!admit(call)) {
+                ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.BRIDGE_FENCED, tickAtMs);
+                return;
+            }
+            Intent heartbeat = new Intent(getContext(), BackgroundContinuityService.class)
+                .setAction(BackgroundContinuityService.ACTION_HEARTBEAT)
+                .putExtra(BackgroundContinuityService.EXTRA_IDENTITY_RUNTIME_GENERATION, runtimeGeneration);
+            if (tickAtMs > 0) heartbeat.putExtra(ContinuityHeartbeatTrace.TICK_AT_MS, tickAtMs);
+            getContext().startService(heartbeat);
             call.resolve();
-
-        } catch (Exception error) { call.reject("identity_reset_native_operation_unavailable"); }
+        } catch (Exception error) {
+            ContinuityHeartbeatTrace.record(getContext(), ContinuityHeartbeatTrace.Stage.SERVICE_START_REJECTED, tickAtMs);
+            call.reject("identity_reset_native_operation_unavailable");
+        }
     }
 
     @PluginMethod
@@ -387,7 +405,7 @@ public final class BackgroundContinuityPlugin extends Plugin {
             return;
         }
         try {
-            File export = writeDiagnosticsExport(getContext());
+            File export = writeDiagnosticsExport(getContext(), call.getArray("webViewTrace"));
             Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", export);
             Intent share = new Intent(Intent.ACTION_SEND)
                 .setType("application/json")
@@ -401,6 +419,10 @@ public final class BackgroundContinuityPlugin extends Plugin {
     }
 
     static File writeDiagnosticsExport(Context context) throws Exception {
+        return writeDiagnosticsExport(context, null);
+    }
+
+    private static File writeDiagnosticsExport(Context context, JSONArray webViewTrace) throws Exception {
         BackgroundContinuityDiagnostics diagnostics = new BackgroundContinuityDiagnostics(context);
         diagnostics.recordEnvironmentSnapshot();
         File directory = new File(context.getCacheDir(), "diagnostics");
@@ -418,8 +440,12 @@ public final class BackgroundContinuityPlugin extends Plugin {
                 }
             }
         }
+        String json = diagnostics.exportJson();
+        if (BuildConfig.CONTINUITY_TRACE) {
+            json = new JSONObject(json).put("heartbeatTrace", ContinuityHeartbeatTrace.export(context, webViewTrace)).toString();
+        }
         try (FileOutputStream output = new FileOutputStream(export, false)) {
-            output.write(diagnostics.exportJson().getBytes(StandardCharsets.UTF_8));
+            output.write(json.getBytes(StandardCharsets.UTF_8));
         }
         return export;
     }

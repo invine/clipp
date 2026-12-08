@@ -636,6 +636,33 @@ test("schedules runtime heartbeats through an injectable coordinator clock and c
   });
 });
 
+test("traces timer ticks independently of whether the service receives a heartbeat", async () => {
+  const fake = createPlatform();
+  const ticks = [1000, 21000];
+  const recordTick = jest.fn(() => ticks.shift());
+  const sendHeartbeat = jest.fn(async () => {});
+  let tick = async () => {};
+  const coordinator = createAndroidBackgroundContinuityCoordinator(
+    { ...fake.platform, traceHeartbeatTick: recordTick, sendHeartbeat },
+    {
+      schedulePeriodicHeartbeat: (callback) => {
+        tick = callback;
+        return () => {};
+      },
+    }
+  );
+  coordinator.startRuntimeHeartbeat();
+
+  await tick();
+  expect(recordTick).toHaveBeenCalledTimes(1);
+  expect(sendHeartbeat).not.toHaveBeenCalled();
+
+  await coordinator.setEnabledFromUser(true);
+  await tick();
+  expect(recordTick).toHaveBeenCalledTimes(2);
+  expect(sendHeartbeat.mock.calls).toEqual([[21000]]);
+});
+
 test("keeps background continuity available when notifications are blocked without claiming a reconnect alert", async () => {
   const fake = createPlatform(31, "blocked");
   const coordinator = createAndroidBackgroundContinuityCoordinator(
