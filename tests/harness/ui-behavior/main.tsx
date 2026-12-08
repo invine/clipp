@@ -141,6 +141,12 @@ function ScenarioControls() {
       >
         Resolve Pairing: failure
       </button>
+      <button
+        type="button"
+        onClick={() => settle({ ok: false, error: "outcome_unconfirmed" })}
+      >
+        Resolve Pairing: unconfirmed
+      </button>
       <button type="button" onClick={() => settle({ ok: true })}>
         Resolve Pairing: success
       </button>

@@ -2,7 +2,11 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import jsQR from "jsqr";
 import { PNG } from "pngjs";
-import { decodePairingTarget } from "../../packages/core/pairing/v2";
+import { createPairingCode } from "../../packages/core/pairing/qrCode";
+import {
+  decodePairingTarget,
+  encodePairingTarget,
+} from "../../packages/core/pairing/v2";
 const signedTarget: { targetPeerId: string; signedPeerRecord: string } =
   JSON.parse(
     readFileSync(
@@ -232,8 +236,8 @@ test("permission recovery waits for a new user scan and scanned text uses Pairin
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   const controls = page.getByTestId("pairing-code-controls");
   await controls.locator("summary").click();
@@ -255,7 +259,7 @@ test("permission recovery waits for a new user scan and scanned text uses Pairin
   );
   await expect(controls.getByTestId("scan-effects")).toContainText("1");
 
-  await page.getByRole("button", { name: "Scan QR" }).click();
+  await page.getByRole("button", { name: "Scan QR code" }).click();
   await controls.getByRole("button", { name: "Resolve scan: target" }).click();
   await expect(page.getByText("Submitting pairing text…")).toBeVisible();
   await expect(page.getByTestId("pairing-effects")).toContainText(
@@ -277,8 +281,8 @@ test("scan cancellation and camera failure stay distinct from a scanned Pairing 
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   const controls = page.getByTestId("pairing-code-controls");
   await controls.locator("summary").click();
@@ -286,15 +290,17 @@ test("scan cancellation and camera failure stay distinct from a scanned Pairing 
     .getByRole("button", { name: "Resolve scan: cancelled" })
     .click();
   await expect(
-    page.getByLabel("Pairing", { exact: true }).getByRole("button", {
-      name: "Scan QR",
-    })
+    page
+      .getByRole("dialog", { name: "Pair another device" })
+      .getByRole("button", {
+        name: "Scan QR code",
+      })
   ).toBeEnabled();
   await expect(controls.getByTestId("pairing-effects")).toContainText("[]");
 
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   await controls
     .getByRole("button", { name: "Resolve scan: camera failure" })
@@ -311,8 +317,8 @@ test("leaving the scan task retires capture so a late scan cannot submit", async
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   const controls = page.getByTestId("pairing-code-controls");
   await controls.locator("summary").click();
@@ -342,8 +348,8 @@ test("replacing the runtime owner retires capture and ignores a late scan result
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   const diagnostics = page.locator(".ui-scenario-controls");
   await diagnostics.locator(":scope > summary").click();
@@ -379,8 +385,8 @@ test("changing Device Identity retires late QR generation and scan results", asy
 
   await page.getByRole("button", { name: "Pair this device" }).click();
   await page
-    .getByLabel("Pairing", { exact: true })
-    .getByRole("button", { name: "Scan QR" })
+    .getByRole("dialog", { name: "Pair another device" })
+    .getByRole("button", { name: "Scan QR code" })
     .click();
   await external
     .getByRole("button", { name: "Replace Device Identity" })
@@ -399,15 +405,17 @@ test("replacing the runtime owner retires an active scan and permits a new scan"
 }) => {
   await page.goto("/pairing-code.html");
   await page.getByRole("button", { name: "Pair this device" }).click();
-  const pairing = page.getByLabel("Pairing", { exact: true });
-  await pairing.getByRole("button", { name: "Scan QR" }).click();
+  const pairing = page.getByRole("dialog", { name: "Pair another device" });
+  await pairing.getByRole("button", { name: "Scan QR code" }).click();
   const external = page.locator(".ui-scenario-controls");
   await external.locator(":scope > summary").click();
   await external.getByTestId("late-scan-controls").locator("summary").click();
   await external
     .getByRole("button", { name: "Replace runtime adapter" })
     .click();
-  await expect(pairing.getByRole("button", { name: "Scan QR" })).toBeEnabled();
+  await expect(
+    pairing.getByRole("button", { name: "Scan QR code" })
+  ).toBeEnabled();
   await external
     .getByRole("button", { name: "Resolve late scan after task close" })
     .click();
@@ -415,4 +423,79 @@ test("replacing the runtime owner retires an active scan and permits a new scan"
   await expect(external.getByTestId("late-pairing-effects")).toContainText(
     "[]"
   );
+});
+
+test("import recovery leaves the direct Pair draft editable and decoded QR uses the submission path", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        readText: async () => {
+          throw new DOMException("refused", "NotAllowedError");
+        },
+      },
+    });
+  });
+  await page.goto("/pairing-code.html?imports");
+  await page.getByRole("button", { name: "Pair this device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Pair another device" });
+  const text = dialog.getByRole("textbox", { name: "Pairing text" });
+  const controls = dialog.getByTestId("pairing-code-controls");
+  await text.fill("retained manual text");
+  const methods = dialog
+    .getByRole("button")
+    .filter({ hasText: /Scan QR code|Import QR image|Read clipboard/ });
+  await expect(methods).toHaveText([
+    "Scan QR code",
+    "Import QR image",
+    "Read clipboard",
+  ]);
+  await dialog.getByRole("button", { name: "Read clipboard" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Unable to read clipboard"
+  );
+  await expect(text).toHaveValue("retained manual text");
+
+  const pickImage = async (buffer: Buffer) => {
+    const picking = page.waitForEvent("filechooser");
+    await dialog.getByRole("button", { name: "Import QR image" }).click();
+    await (
+      await picking
+    ).setFiles({ name: "target.png", mimeType: "image/png", buffer });
+  };
+  await pickImage(Buffer.from("unreadable image"));
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Unable to load this image"
+  );
+  await expect(text).toHaveValue("retained manual text");
+
+  const code = await createPairingCode(
+    encodePairingTarget({
+      targetPeerId: signedTarget.targetPeerId,
+      signedPeerRecord: Buffer.from(signedTarget.signedPeerRecord, "base64"),
+    })
+  );
+  if (!code.image)
+    throw new Error("The signed target fixture must fit a QR image");
+  await pickImage(Buffer.from(code.image.split(",")[1], "base64"));
+  await expect(text).toHaveValue(/^clipp:pair:/i);
+  expect(decodePairingTarget(await text.inputValue())).toEqual(
+    decodePairingTarget(code.text)
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Send pairing request" })
+  ).toBeDisabled();
+  await controls.locator("summary").click();
+  await expect(controls.getByTestId("pairing-effects")).toHaveText(
+    JSON.stringify([await text.inputValue()])
+  );
+  await controls
+    .getByRole("button", { name: "Resolve Pairing: success" })
+    .click();
+  await expect(
+    dialog.getByRole("status").filter({
+      hasText: "Request submitted. Waiting for approval.",
+    })
+  ).toBeVisible();
 });

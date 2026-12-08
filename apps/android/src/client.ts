@@ -162,7 +162,8 @@ export type AndroidAppState = {
   backgroundContinuity?: AndroidBackgroundContinuitySnapshot;
 };
 
-type PairingFailureCode = "invalid" | "no_target" | "dial_failed";
+type PairingFailureCode =
+  "invalid" | "no_target" | "self_target" | "dial_failed";
 
 export type PairingAttemptDiagnostics = {
   attemptId: string;
@@ -2042,10 +2043,12 @@ export class AndroidClient {
     try {
       const target = decodePairingTarget(txt);
       if (!target) return fail("invalid");
-      await this.ensureMessaging();
-      await this.workFence.run(() => this.transport!.start());
       const localIdentity = await this.identitySvc.get();
       if (!localIdentity.privateKey) return fail("invalid");
+      if (target.targetPeerId === localIdentity.deviceId)
+        return fail("self_target");
+      await this.ensureMessaging();
+      await this.workFence.run(() => this.transport!.start());
       await importPairingTargetAndRequest({
         text: txt,
         network: this.workFence.protect(this.transport!),

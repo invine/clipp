@@ -9,6 +9,7 @@ import {
 import { encodePairingTarget } from "../../../packages/core/pairing/v2";
 import signedTargetJson from "../../core/pairing/fixtures/signed-qr-target.json?raw";
 import type { PayloadCopyResult } from "../../../packages/core/clipboard/payloadCopy";
+import { QRScanner } from "../../../apps/extension/src/components/QRScanner";
 import { ClipboardWorkspace } from "../../../packages/ui/src/ClipboardWorkspace";
 import { createUiSession } from "../../../packages/ui/src/uiSession";
 import type { ClipboardAppProps } from "../../../packages/ui/src/ClipboardApp";
@@ -66,6 +67,14 @@ function replaceIdentity() {
   });
 }
 
+async function submitPairing(text: string): Promise<PairingSubmissionResult> {
+  pairingEffects.push(text);
+  changed();
+  return await new Promise<PairingSubmissionResult>((resolve) => {
+    pairingResults.push({ resolve });
+  });
+}
+
 const props: ClipboardAppProps = {
   clips: [],
   devices: [],
@@ -86,13 +95,7 @@ const props: ClipboardAppProps = {
   onReject: async () => {
     throw new Error("unexpected effect");
   },
-  onPairText: async (text) => {
-    pairingEffects.push(text);
-    changed();
-    return await new Promise<PairingSubmissionResult>((resolve) => {
-      pairingResults.push({ resolve });
-    });
-  },
+  onPairText: submitPairing,
   onRequestPairingCode: async () => {
     codeEffects.push(codeEffects.length + 1);
     changed();
@@ -333,6 +336,17 @@ function PairingCodeScenario() {
     <ClipboardWorkspace
       adapter={runtimeAdapter}
       session={session}
+      pairingImport={
+        new URLSearchParams(location.search).has("imports") ? (
+          <QRScanner
+            session={session}
+            onScan={async (text) => {
+              session.pairing.change(text);
+              await session.pairing.submit(submitPairing);
+            }}
+          />
+        ) : undefined
+      }
       pairingDiagnostics={
         <LateScanControls
           replaceRuntimeOwner={() =>

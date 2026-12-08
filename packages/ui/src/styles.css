@@ -2597,6 +2597,69 @@ html[data-host-geometry="android"] .android-host {
 .task-dialog {
   box-sizing: border-box;
 }
+.pairing-task-dialog .pairing-receive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pairing-task-dialog fieldset.pairing-receive-actions {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.pairing-task-dialog .pairing-receive-divider {
+  margin: 16px 0 10px;
+  color: var(--clipp-text-muted);
+  font-size: 0.8125rem;
+}
+
+.pairing-task-dialog .pairing-receive-secondary {
+  border-color: transparent;
+  background: var(--clipp-surface-raised);
+  color: var(--clipp-text);
+}
+
+.pairing-task-dialog .pairing-receive-form {
+  display: grid;
+  gap: 12px;
+}
+
+.pairing-task-dialog .pairing-receive-form label {
+  display: grid;
+  gap: 7px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pairing-task-dialog .pairing-receive-form label > textarea {
+  box-sizing: border-box;
+  min-height: 89px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  resize: vertical;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.pairing-task-dialog .pairing-receive-form p {
+  margin: 0;
+}
+
+.pairing-task-dialog .pairing-receive-import-issue {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.pairing-task-dialog .pairing-receive-error {
+  color: var(--clipp-danger);
+}
+
 /* The first access pass gives wide cards a shared content budget; final density is separate. */
 .history-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(16.25rem, 100%), 1fr));

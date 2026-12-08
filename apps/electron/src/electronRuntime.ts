@@ -1751,6 +1751,8 @@ async function composeElectronRuntime(
   handleRuntime("clipp:pair-text", async (_evt, txt: string) => {
     const target = decodePairingTarget(txt);
     if (!target) return { ok: false, error: "invalid" as const };
+    if (target.targetPeerId === peerId.toString())
+      return { ok: false, error: "self_target" as const };
     if (!privateKey)
       return { ok: false, error: "identity_unavailable" as const };
     try {

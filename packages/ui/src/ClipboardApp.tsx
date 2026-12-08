@@ -1266,7 +1266,12 @@ export function ClipboardApp({
   }
 
   async function submitPairText() {
-    if (!identityReady) return;
+    if (
+      !identityReady ||
+      isScanningPairing ||
+      session.getSnapshot().pairingImport.pending
+    )
+      return;
     await pairingTask.submit(onPairText);
   }
 
@@ -2853,7 +2858,7 @@ export function ClipboardApp({
                   if (device) deviceBehavior.beginEditDeviceName(device);
                 }
                 if (issue.code === "pairing")
-                  session.open({ kind: "pairing", origin: "pairing-paste" });
+                  session.open({ kind: "pairing", origin: "pairing-start" });
                 if (
                   issue.code === "relay-edit" ||
                   issue.code === "relay-action"
@@ -3309,95 +3314,162 @@ export function ClipboardApp({
         )}
       {activeTask?.kind === "pairing" &&
         createPortal(
-          <TaskDialog
-            title="Pairing"
+          <PairingTaskDialog
+            title="Pair another device"
+            lead={
+              onScanPairingCode
+                ? "On the other device, open Devices and select the QR icon. Scan its code here or paste its pairing text."
+                : "On the other device, open Devices, select the QR icon, and copy its pairing text."
+            }
             focusVersion={sessionState.navigationVersion}
-            initialFocusKey={activeTask?.initialFocusKey}
-            pending={pair.pending || sessionState.pairingImport.pending}
-            originKey={activeTask?.origin}
+            initialFocusKey={activeTask.initialFocusKey}
+            originKey={activeTask.origin}
             returnLabel="Close Pairing"
-            onDismiss={() => session.close()}
-            cancelLabel="Discard pairing input"
-            onCancel={() => session.discard()}
-          >
-            <p>
-              Choose how to pair. Closing this view retains unsaved text for
-              this session; submitted requests continue.
-            </p>
-            <button
-              type="button"
-              data-session-focus="pairing-paste"
-              onClick={() =>
-                session.open({ kind: "paste", origin: "pairing-paste" })
-              }
-            >
-              Paste pairing text
-            </button>
-            {onScanPairingCode && (
-              <button
-                type="button"
-                data-session-focus="pairing-scan"
-                disabled={!identityReady || isScanningPairing || pair.pending}
-                onClick={scanPairingCode}
-              >
-                {isScanningPairing ? "Scanning…" : "Scan QR"}
-              </button>
-            )}
-            {pairingTaskDiagnostics}
-            {pair.pending && <p role="status">Submitting pairing text…</p>}
-            {scanError && (
-              <p role="alert">
-                {scanError === "camera_permission_denied" &&
-                cameraPermission === "granted"
-                  ? "Camera permission is now allowed. Choose Scan QR to try again, or paste pairing text."
-                  : scanError === "camera_permission_denied" &&
-                      scanCameraPermission &&
-                      cameraPermission === "unknown"
-                    ? "Camera permission could not be confirmed. Check Camera in Android Settings, then choose Scan QR to try again, or paste pairing text."
-                    : pairingScanErrorMessage(scanError)}
-              </p>
-            )}
-            {pairingImport}
-            {pair.result && (
-              <p role="status">{pairingSubmissionMessage(pair.result)}</p>
-            )}
-          </TaskDialog>,
-          document.body
-        )}
-      {activeTask?.kind === "paste" &&
-        createPortal(
-          <TaskDialog
-            title="Paste pairing text"
-            focusVersion={sessionState.navigationVersion}
-            pending={pair.pending}
-            initialFocusKey="pairing-text"
-            originKey="pairing-paste"
-            returnLabel="Back to Pairing"
             onDismiss={() => session.back()}
-            cancelLabel="Discard pairing input"
-            onCancel={() => session.discard()}
           >
-            <label>
-              Pairing text
-              <textarea
-                aria-label="Pairing text"
-                data-session-focus="pairing-text"
-                value={pair.raw}
-                onChange={(event) => pairingTask.change(event.target.value)}
-              />
-            </label>
-            {pair.result && (
-              <p role="status">{pairingSubmissionMessage(pair.result)}</p>
+            {(onScanPairingCode || pairingImport) && (
+              <>
+                <fieldset
+                  className="pairing-receive-actions"
+                  disabled={
+                    !identityReady ||
+                    isScanningPairing ||
+                    pair.pending ||
+                    sessionState.pairingImport.pending
+                  }
+                >
+                  {onScanPairingCode && (
+                    <button
+                      type="button"
+                      className="primary-button"
+                      data-session-focus="pairing-scan"
+                      onClick={scanPairingCode}
+                    >
+                      {isScanningPairing ? "Scanning…" : "Scan QR code"}
+                    </button>
+                  )}
+                  {pairingImport}
+                </fieldset>
+                <p className="pairing-receive-divider">Or use pairing text</p>
+              </>
             )}
-            {pair.pending && <p role="status">Submitting pairing text…</p>}
-            <button
-              type="button"
-              disabled={!identityReady || pair.pending || isScanningPairing}
-              onClick={() => void submitPairText()}
+            <form
+              className="pairing-receive-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitPairText();
+              }}
             >
-              Submit pairing text
-            </button>
-          </TaskDialog>,
+              <label>
+                Pairing text
+                <textarea
+                  aria-label="Pairing text"
+                  data-session-focus="pairing-text"
+                  placeholder="Paste the pairing text from the other device"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={pair.raw}
+                  onChange={(event) => pairingTask.change(event.target.value)}
+                />
+              </label>
+              {scanError && (
+                <p role="alert">
+                  {scanError === "camera_permission_denied" &&
+                  cameraPermission === "granted"
+                    ? "Camera permission is now allowed. Choose Scan QR code to try again, or paste pairing text."
+                    : scanError === "camera_permission_denied" &&
+                        scanCameraPermission &&
+                        cameraPermission === "unknown"
+                      ? "Camera permission could not be confirmed. Check Camera in Android Settings, then choose Scan QR code to try again, or paste pairing text."
+                      : pairingScanErrorMessage(scanError)}
+                </p>
+              )}
+              {sessionState.pairingImport.error && (
+                <div className="pairing-receive-import-issue">
+                  <p role="alert">{sessionState.pairingImport.error}</p>
+                  <button
+                    type="button"
+                    className="pairing-receive-secondary text-button"
+                    disabled={
+                      !identityReady || pair.pending || isScanningPairing
+                    }
+                    onClick={() => void session.retryPairingImport()}
+                  >
+                    Retry import
+                  </button>
+                </div>
+              )}
+              {pair.pending ? (
+                <p role="status">Submitting pairing text…</p>
+              ) : sessionState.pairingImport.pending ? (
+                <p role="status">Reading pairing input…</p>
+              ) : pair.result ? (
+                <p
+                  role="status"
+                  className={
+                    pair.result.ok ? undefined : "pairing-receive-error"
+                  }
+                >
+                  {pairingSubmissionMessage(pair.result)}
+                </p>
+              ) : null}
+              <div className="pairing-receive-actions">
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={
+                    !identityReady ||
+                    !pair.raw.trim() ||
+                    pair.pending ||
+                    isScanningPairing ||
+                    sessionState.pairingImport.pending
+                  }
+                >
+                  Send pairing request
+                </button>
+                {pair.result?.ok === false &&
+                  pair.result.error === "outcome_unconfirmed" && (
+                    <button
+                      type="button"
+                      className="pairing-receive-secondary text-button"
+                      onClick={() => {
+                        session.back();
+                        if (sessionState.destination !== "devices")
+                          session.update({
+                            destination: "devices",
+                            showNav: false,
+                            focusKey: "pairing-start",
+                          });
+                      }}
+                    >
+                      Check Devices
+                    </button>
+                  )}
+                {pair.raw && (
+                  <button
+                    type="button"
+                    className="pairing-receive-secondary text-button"
+                    disabled={
+                      pair.pending ||
+                      isScanningPairing ||
+                      sessionState.pairingImport.pending
+                    }
+                    onClick={(event) => {
+                      event.currentTarget.form
+                        ?.querySelector("textarea")
+                        ?.focus();
+                      session.discardPairingInput();
+                      pairingScan.clearError();
+                    }}
+                  >
+                    Discard text
+                  </button>
+                )}
+              </div>
+            </form>
+            {pairingTaskDiagnostics}
+          </PairingTaskDialog>,
           document.body
         )}
 

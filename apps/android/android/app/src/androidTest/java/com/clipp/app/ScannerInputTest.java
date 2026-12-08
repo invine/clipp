@@ -152,7 +152,7 @@ public final class ScannerInputTest {
         openPairing();
         long before = camera.sequence();
         logStage("scanTap.enter");
-        tap("Scan QR");
+        tap("Scan QR code");
         logStage("scanTap.exit");
         logStage("cameraWitness.acquired.enter");
         camera.awaitAcquiredAfter(before);
@@ -168,7 +168,6 @@ public final class ScannerInputTest {
         JSONObject attempt = new JSONObject(diagnostics);
         assertTrue("Decoded payload reaches actual Android Pairing action", attempt.getInt("inputLength") > 0);
         assertFalse("Actual Pairing invocation has no currently rendered invalid-payload result; running is not terminal validation proof", "invalid".equals(attempt.optString("error")));
-        tap("Paste pairing text");
         web.await("public decoded Pairing text", "document.querySelector('textarea[aria-label=\"Pairing text\"]') !== null");
         String payload = web.evaluate("document.querySelector('textarea[aria-label=\"Pairing text\"]').value");
         assertEquals("Actual camera text must match declared public fixture", PAYLOAD_SHA, sha256(payload));
@@ -225,14 +224,14 @@ public final class ScannerInputTest {
         assertTrue("Root must explicitly distinguish prompt selection from already-denied profile", "true".equals(prompt) || "false".equals(prompt));
         openPairing();
         logStage("scanTap.enter");
-        tap("Scan QR");
+        tap("Scan QR code");
         logStage("scanTap.exit");
         boolean selectedDeny = tapPermissionDenyIfRequested();
         if ("true".equals(prompt)) assertTrue("Prompt profile requires a real system Don't allow selection", selectedDeny);
         web.await("typed denial with Paste recovery", "[...document.querySelectorAll('[role=\"alert\"]')].some(e => e.textContent.includes('Camera permission is required'))");
         awaitScanReturn("permission-denial");
         assertEquals("Denial is not an active camera", "true", web.evaluate(OVERLAY + " === null"));
-        assertEquals("Paste alternative remains reachable", "true", web.evaluate("!!(" + web.button("Paste pairing text") + ")"));
+        assertEquals("Paste alternative remains reachable", "true", web.evaluate("!!document.querySelector('textarea[aria-label=\"Pairing text\"]')"));
         logStage("cameraWitness.available.enter");
         camera.awaitAllAvailable();
         logStage("cameraWitness.available.exit");
@@ -266,11 +265,11 @@ public final class ScannerInputTest {
         tap("Pair this device");
         awaitPairing();
     }
-    private void awaitPairing() throws Exception { web.await("Pairing parent retained", "[...document.querySelectorAll('[role=\"dialog\"]')].some(e => document.getElementById(e.getAttribute('aria-labelledby'))?.textContent.trim() === 'Pairing')"); }
+    private void awaitPairing() throws Exception { web.await("Pairing parent retained", "[...document.querySelectorAll('[role=\"dialog\"]')].some(e => document.getElementById(e.getAttribute('aria-labelledby'))?.textContent.trim() === 'Pair another device')"); }
     private void openBlankCamera() throws Exception {
         long before = camera.sequence();
         logStage("scanTap.enter");
-        tap("Scan QR");
+        tap("Scan QR code");
         logStage("scanTap.exit");
         logStage("publicVideoReady.enter");
         web.await("actual camera acquired and playing", OVERLAY + "?.innerText.includes('Point the camera at the QR code') && " + OVERLAY + ".querySelector('video').readyState >= 2 && " + OVERLAY + ".querySelector('video').videoWidth > 0");

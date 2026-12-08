@@ -201,9 +201,9 @@ public final class PairingElectronCounterpartTest {
     private String outcomeCard() { return "document.querySelector('[data-pairing-target=" + JSONObject.quote(electronPeer) + "]')"; }
     private String outcomeContains(String text) { return "(!!(" + outcomeCard() + ")&&(" + outcomeCard() + ").textContent.includes(" + JSONObject.quote(text) + "))"; }
     private void destination(String name) throws Exception { tapButton(name); }
-    private void openPaste() throws Exception { destination("Devices"); tapButton("Pair this device"); tapButton("Paste pairing text"); await("Paste task", "!!(" + TEXT + ")"); }
-    private void backAndClosePairing() throws Exception { tapButton("Back to Pairing"); tapButton("Close Pairing"); await("no task", "!(" + DIALOG + ")"); }
-    private void submitAndRetain() throws Exception { tapButton("Submit pairing text"); await("signed request sent", "[...document.querySelectorAll('[role=status]')].some(e=>e.textContent==='Request submitted. Waiting for approval.')"); backAndClosePairing(); }
+    private void openPaste() throws Exception { destination("Devices"); tapButton("Pair this device"); await("Paste task", "!!(" + TEXT + ")"); }
+    private void backAndClosePairing() throws Exception { tapButton("Close Pairing"); await("no task", "!(" + DIALOG + ")"); }
+    private void submitAndRetain() throws Exception { tapButton("Send pairing request"); await("signed request sent", "[...document.querySelectorAll('[role=status]')].some(e=>e.textContent==='Request submitted. Waiting for approval.')"); backAndClosePairing(); }
     private void replaceText(String element, String value) throws Exception {
         tap(element); check(); long down = SystemClock.uptimeMillis();
         for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {

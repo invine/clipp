@@ -77,6 +77,7 @@ export function usePairingScanBehavior(options: {
       !ready ||
       !scan ||
       active.current ||
+      session.getSnapshot().pairingImport.pending ||
       session.pairing.getSnapshot().pending
     )
       return;

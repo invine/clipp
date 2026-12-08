@@ -416,18 +416,17 @@ export function createUiSession() {
       if (task?.kind === "device-name") name.cancel();
       if (task?.kind === "alias") alias.cancel();
       if (task?.kind === "relay") relay.discard();
-      if (task?.kind === "paste" || task?.kind === "pairing") {
-        if (
-          !pairing.getSnapshot().pending &&
-          !pairingImportOperation?.submitted
-        ) {
-          pairingImportOperation = undefined;
-          pairing.discard();
-          retryPairingImport = undefined;
-          update({ pairingImport: { pending: false, error: null } });
-        }
-      }
+      if (task?.kind === "paste" || task?.kind === "pairing")
+        this.discardPairingInput();
       this.back();
+    },
+    discardPairingInput() {
+      if (pairing.getSnapshot().pending || pairingImportOperation?.submitted)
+        return;
+      pairingImportOperation = undefined;
+      pairing.discard();
+      retryPairingImport = undefined;
+      update({ pairingImport: { pending: false, error: null } });
     },
     rotateIdentity() {
       historyGeneration++;

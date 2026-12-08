@@ -1757,6 +1757,8 @@ chrome.runtime.onMessage.addListener(
           if (!id.privateKey) throw new Error("missing_private_key");
           const target = decodePairingTarget(msg.pairingText);
           if (!target) throw new Error("invalid_pairing_target");
+          if (target.targetPeerId === id.deviceId)
+            throw new Error("self_target");
           await importPairingTargetAndRequest({
             text: msg.pairingText,
             network: extensionNetwork,
