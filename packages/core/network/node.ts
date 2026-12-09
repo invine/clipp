@@ -20,7 +20,11 @@ import { kadDHT } from "@libp2p/kad-dht";
 import { identify, identifyPush } from "@libp2p/identify";
 import { ping } from "@libp2p/ping";
 import { DEFAULT_CIRCUIT_RELAY_ADDRESSES } from "./constants.js";
-import { FaultTolerance } from "@libp2p/interface";
+import {
+  FaultTolerance,
+  type Connection,
+  type Stream,
+} from "@libp2p/interface";
 import { patchGlobalMultiaddrCompat } from "./multiaddrCompat.js";
 
 patchGlobalMultiaddrCompat();
@@ -258,17 +262,25 @@ export async function createClipboardNode(
         });
         services.dcutr = (components: any) => {
           const service: any = createDCUtRService(components);
-          for (const method of ["upgradeInbound", "upgradeOutbound"] as const) {
-            const original = service?.[method]?.bind(service);
-            if (!original) continue;
-            service[method] = async (connection: any) => {
-              if (options.canUpgradeRelayConnection?.() === false) return;
-              options.onDCUtRAttempt?.(
-                connection?.remotePeer?.toString?.() ?? ""
-              );
-              return original(connection);
-            };
-          }
+          const upgradeInbound = service.upgradeInbound.bind(service);
+          service.upgradeInbound = async (connection: Connection) => {
+            if (options.canUpgradeRelayConnection?.() === false) return;
+            options.onDCUtRAttempt?.(connection.remotePeer.toString());
+            return upgradeInbound(connection);
+          };
+          const handleIncomingUpgrade =
+            service.handleIncomingUpgrade.bind(service);
+          service.handleIncomingUpgrade = async (
+            stream: Stream,
+            connection: Connection
+          ) => {
+            if (options.canUpgradeRelayConnection?.() === false) {
+              // The upgrade stream is optional. Keep the working relay path open.
+              stream.abort(new Error("direct_upgrade_deferred"));
+              return;
+            }
+            return handleIncomingUpgrade(stream, connection);
+          };
           return service;
         };
       } else {
