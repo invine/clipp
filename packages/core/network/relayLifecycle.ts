@@ -394,7 +394,8 @@ export class RelayLifecycle {
       () => {
         if (this.reservationTimer !== timer) return;
         this.reservationTimer = null;
-        void this.ensureReservations(generation);
+        if (Date.now() < next) this.armReservationRepair(generation);
+        else void this.ensureReservations(generation);
       },
       Math.ceil(Math.max(0, next - Date.now()))
     );
