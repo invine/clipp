@@ -52,6 +52,7 @@ final class ServicePeerEngine implements ServiceConnection {
     private boolean bound;
     private boolean sentDescriptor;
     private boolean unexpected;
+    private String networkActivity = "active";
     private ServicePeerRpc rpc;
     private IBinder binder;
     private IBinder.DeathRecipient death;
@@ -101,6 +102,7 @@ final class ServicePeerEngine implements ServiceConnection {
             sentDescriptor = true;
             new Messenger(binder).send(request);
             com.getcapacitor.JSObject params = new com.getcapacitor.JSObject();
+            params.put("networkActivity", networkActivity);
             if (!BuildConfig.SERVICE_PEER_RELAY_TRANSPORT.isEmpty())
                 params.put("relayTransport", BuildConfig.SERVICE_PEER_RELAY_TRANSPORT);
             rpc.request("start", params, (result, error) -> {
@@ -148,6 +150,17 @@ final class ServicePeerEngine implements ServiceConnection {
             return;
         }
         rpc.request(method, params, done);
+    }
+
+    void setNetworkActivity(String activity, boolean routeChanged) {
+        if ("stopping".equals(phase) || (activity.equals(networkActivity) && !routeChanged)) return;
+        networkActivity = activity;
+        if (rpc == null) return;
+        // Dispatch during startup too, so a changed route can be applied before dials start.
+        com.getcapacitor.JSObject params = new com.getcapacitor.JSObject();
+        params.put("activity", activity);
+        params.put("routeChanged", routeChanged);
+        rpc.request("networkActivity", params, (result, error) -> {});
     }
 
     void signal(String method, JSONObject params) {
