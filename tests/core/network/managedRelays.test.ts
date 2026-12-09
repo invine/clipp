@@ -762,6 +762,130 @@ describe("bounded address attempts", () => {
   });
 });
 
+describe("quiet relay maintenance", () => {
+  it("defers discovery for a healthy session while quiet and resumes it once on activity", async () => {
+    jest.useFakeTimers();
+    try {
+      const { adapter, connection } = adapterHarness();
+      adapter.discover = jest.fn(async () => ({
+        version: 1 as const,
+        relay: { peerId: peer, addresses: [address] },
+        validUntil: Date.now() + 60_000,
+      }));
+      adapter.authenticate = jest.fn(async () => ({
+        sessionExpiresAt: Date.now() + 120_000,
+        renewAfterMillis: 60_000,
+      }));
+      const controller = new ManagedRelayController(adapter);
+      await controller.setConfigurations([
+        {
+          key: "a",
+          name: "A",
+          kind: "managed",
+          discoveryUrl: "https://a.example/v1/relay",
+        },
+      ]);
+      controller.setActivity("quiet");
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(adapter.discover).toHaveBeenCalledTimes(1);
+      expect(adapter.authenticate).toHaveBeenCalledTimes(61);
+      expect(connection.close).not.toHaveBeenCalled();
+      expect(controller.states()[0].status).toBe("ready");
+
+      controller.setActivity("active");
+      controller.setActivity("active");
+      await jest.advanceTimersByTimeAsync(1);
+      expect(adapter.discover).toHaveBeenCalledTimes(2);
+      await controller.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("drops expired authentication while suspended and establishes a fresh route on wake", async () => {
+    jest.useFakeTimers();
+    try {
+      const { adapter, connection } = adapterHarness();
+      adapter.authenticate = jest.fn(async () => ({
+        sessionExpiresAt: Date.now() + 30_000,
+        renewAfterMillis: 15_000,
+      }));
+      const controller = new ManagedRelayController(adapter, () => 1);
+      await controller.setConfigurations([
+        {
+          key: "a",
+          name: "A",
+          kind: "managed",
+          discoveryUrl: "https://a.example/v1/relay",
+        },
+      ]);
+      const route = `${address}/p2p-circuit/p2p/member`;
+      expect(controller.eligibleDialAddresses([route])).toEqual([route]);
+      controller.setActivity("suspended");
+      await jest.advanceTimersByTimeAsync(75_000);
+      expect(adapter.discover).toHaveBeenCalledTimes(1);
+      expect(adapter.authenticate).toHaveBeenCalledTimes(1);
+      expect(adapter.dial).toHaveBeenCalledTimes(1);
+      expect(connection.close).toHaveBeenCalled();
+      expect(controller.eligibleDialAddresses([route])).toEqual([]);
+      expect(controller.states()[0].status).not.toBe("ready");
+
+      controller.setActivity("quiet");
+      controller.setActivity("quiet");
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(adapter.discover).toHaveBeenCalledTimes(2);
+      expect(adapter.authenticate).toHaveBeenCalledTimes(2);
+      expect(adapter.dial).toHaveBeenCalledTimes(2);
+      expect(controller.states()[0].status).toBe("ready");
+      expect(controller.eligibleDialAddresses([route])).toEqual([route]);
+      await controller.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("shares an in-flight repair after a failed Rendezvous registration", async () => {
+    jest.useFakeTimers();
+    try {
+      const { adapter } = adapterHarness();
+      let finishRepair!: () => void;
+      const repairing = new Promise<void>((resolve) => {
+        finishRepair = resolve;
+      });
+      adapter.register = jest
+        .fn()
+        .mockRejectedValueOnce(new Error("transport_unavailable"))
+        .mockReturnValue(repairing);
+      const controller = new ManagedRelayController(
+        adapter,
+        () => 0,
+        () => Date.now()
+      );
+      await controller.setConfigurations([
+        {
+          key: "a",
+          name: "A",
+          kind: "explicit",
+          peerId: peer,
+          addresses: [address],
+        },
+      ]);
+      const then = Date.now();
+      jest.setSystemTime(then + 500);
+      const first = controller.retry("a");
+      const second = controller.retry("a");
+      await jest.advanceTimersByTimeAsync(0);
+      expect(adapter.register).toHaveBeenCalledTimes(2);
+      finishRepair();
+      await Promise.all([first, second]);
+      expect(controller.states()[0].status).toBe("ready");
+      await controller.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe("discovery freshness", () => {
   it("refreshes the document at validUntil without closing an active authenticated circuit", async () => {
     jest.useFakeTimers();

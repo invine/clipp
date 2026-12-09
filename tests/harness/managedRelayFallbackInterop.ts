@@ -116,7 +116,7 @@ try {
   await Promise.all(
     clients.map((c) => c.controller.setConfigurations(configurations))
   );
-  for (const c of clients) {
+  const ownedRelay = (c: (typeof clients)[number]) => {
     assert.equal(c.controller.states()[0].status, "ready");
     const physical = c.node
       .getConnections()
@@ -124,7 +124,10 @@ try {
     assert.equal(physical.length, 1, "retain exactly one relay connection");
     assert.equal(family(physical[0].remoteAddr.toString()), expectedFamily);
     assert.equal(c.node.peerId.toString(), c.identity);
-  }
+    return physical[0];
+  };
+  const original = ownedRelay(a);
+  ownedRelay(b);
   assert.ok(await b.host.lookupPeer(a.identity, AbortSignal.timeout(10_000)));
   const received: string[] = [];
   await a.node.handle(
@@ -142,29 +145,39 @@ try {
     (candidate: string) => family(candidate) === expectedFamily
   );
   assert.ok(address);
-  const stream = await b.node.dialProtocol(
-    multiaddr(`${address}/p2p-circuit/p2p/${a.identity}`),
-    "/clipp/fallback-conformance/1.0.0",
-    {
-      signal: AbortSignal.timeout(10_000),
-      runOnLimitedConnection: true,
-    }
-  );
-  await writeMessageStream(
-    stream,
-    new TextEncoder().encode("synthetic fallback clip")
-  );
-  await closeMessageStream(stream);
-  await until(() => received.includes("synthetic fallback clip"));
-  transfers = received.length;
-  for (const c of clients)
-    assert.equal(
-      c.node
-        .getConnections()
-        .filter((connection: any) => connection.remotePeer.toString() === peer)
-        .length,
-      1
+  const send = async (body: string) => {
+    const stream = await b.node.dialProtocol(
+      multiaddr(`${address}/p2p-circuit/p2p/${a.identity}`),
+      "/clipp/fallback-conformance/1.0.0",
+      { signal: AbortSignal.timeout(10_000), runOnLimitedConnection: true }
     );
+    await writeMessageStream(stream, new TextEncoder().encode(body));
+    await closeMessageStream(stream);
+    await until(() => received.includes(body));
+  };
+  await send("synthetic fallback clip");
+
+  a.host.setActivity("suspended");
+  a.controller.setActivity("suspended");
+  await original.close();
+  await until(() => a.controller.states()[0].status !== "ready");
+  assert.equal(
+    a.node
+      .getConnections()
+      .some((connection: any) => connection.remotePeer.toString() === peer),
+    false
+  );
+  a.host.setActivity("quiet");
+  a.controller.setActivity("quiet");
+  await until(() => a.controller.states()[0].status === "ready");
+  assert.notEqual(ownedRelay(a), original);
+  ownedRelay(b);
+  await send("synthetic clip after relay recovery");
+  assert.deepEqual(received, [
+    "synthetic fallback clip",
+    "synthetic clip after relay recovery",
+  ]);
+  transfers = received.length;
 } finally {
   const stopped = await Promise.allSettled(
     clients.map((c) => c.controller.stop())

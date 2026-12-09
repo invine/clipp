@@ -41,6 +41,7 @@ import {
   peerDialTargets,
   type SignedPeerRecordPersistence,
 } from "./peerRecords.js";
+import type { NetworkActivity } from "./networkActivity.js";
 import { RelayLifecycle } from "./relayLifecycle.js";
 import { createManagedRelayHost } from "./managedRelayHost.js";
 import type {
@@ -154,6 +155,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     addresses
   ) => addresses;
   private readonly relayLifecycle: RelayLifecycle;
+  private relayActivity: NetworkActivity = "active";
   private readonly reportPairingRejection = createPairingRejectionReporter({
     emit: (diagnostic) => log.warn(diagnostic.event, diagnostic),
   });
@@ -308,11 +310,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
     onConnectionClosed?: Parameters<typeof createManagedRelayHost>[2]
   ): ReturnType<typeof createManagedRelayHost> {
     if (!this.node || !this.started) throw new Error("messaging_not_started");
-    return (this.managedHost ??= createManagedRelayHost(
-      this.node,
-      () => this.getSignedPeerRecord(),
-      onConnectionClosed
-    ));
+    if (!this.managedHost) {
+      this.managedHost = createManagedRelayHost(
+        this.node,
+        () => this.getSignedPeerRecord(),
+        onConnectionClosed
+      );
+      this.managedHost.setActivity(this.relayActivity);
+    }
+    return this.managedHost;
+  }
+
+  setRelayActivity(activity: NetworkActivity): void {
+    this.relayActivity = activity;
+    this.relayLifecycle.setActivity(activity);
+    this.managedHost?.setActivity(activity);
   }
 
   /** Restricts circuit routes to relays currently owned by the runtime controller. */
@@ -999,18 +1011,25 @@ class Libp2pMessagingTransport implements MessagingTransport {
       await this.importSignedPeerRecord(peerId, managedRecord);
       return;
     }
-    await this.relayLifecycle.lookupPeer(peerId, async (peer, record) => {
-      signal?.throwIfAborted();
-      try {
-        await this.importSignedPeerRecord(peer, record);
-        return true;
-      } catch {
-        log.debug("Rendezvous lookup returned an invalid Signed Peer Record", {
-          peerId,
-        });
-        return false;
-      }
-    });
+    await this.relayLifecycle.lookupPeer(
+      peerId,
+      async (peer, record) => {
+        signal?.throwIfAborted();
+        try {
+          await this.importSignedPeerRecord(peer, record);
+          return true;
+        } catch {
+          log.debug(
+            "Rendezvous lookup returned an invalid Signed Peer Record",
+            {
+              peerId,
+            }
+          );
+          return false;
+        }
+      },
+      signal
+    );
   }
 
   private async openStream(protocol: string, target: string): Promise<any> {
@@ -1647,6 +1666,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
       const key = [...unique].sort().join("\n");
       if (key === this.lastSelfMultiaddrsKey) return;
       this.lastSelfMultiaddrsKey = key;
+      this.managedHost?.reachabilityUpdated(unique);
       this.selfPeerUpdateBus.emit(unique);
     } catch {
       // ignore
