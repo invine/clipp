@@ -56,6 +56,12 @@ let offscreen = false;
 let failPeerRead = false;
 let reloads = 0;
 let lastGeneration;
+let offscreenCreations = 0;
+let offscreenClosures = 0;
+let retainedRuntime;
+let remotePeer;
+const clipboardWrites = [];
+const offscreenActions = [];
 globalThis.indexedDB = new IDBFactory();
 globalThis.chrome = {
   storage: { local: area(), session: area() },
@@ -68,13 +74,27 @@ globalThis.chrome = {
     sendMessage(message, callback) {
       if (message.target === "offscreen") {
         lastGeneration = message.runtimeGeneration ?? lastGeneration;
+        offscreenActions.push(message.action);
+        if (message.action === "clipboardWrite")
+          clipboardWrites.push(message.text);
+        if (message.action === "inspectRuntime") {
+          callback?.({ ok: true, ...retainedRuntime });
+          return Promise.resolve();
+        }
+        if (message.action === "init") {
+          retainedRuntime = {
+            ...retainedRuntime,
+            runtimeGeneration: message.runtimeGeneration,
+            transportOwner: message.transportOwner,
+          };
+        }
         if (message.action === "getPeers" && failPeerRead) {
           callback?.({ ok: false, error: "fixture_peer_read_failed" });
           return Promise.resolve();
         }
         callback?.({
           ok: true,
-          peers: [],
+          peers: remotePeer ? [remotePeer] : [],
           peerConnections: [],
           multiaddrs: [],
         });
@@ -93,9 +113,12 @@ globalThis.chrome = {
     Reason: { WEB_RTC: "WEB_RTC", CLIPBOARD: "CLIPBOARD" },
     hasDocument: async () => offscreen,
     createDocument: async () => {
+      offscreenCreations++;
       offscreen = true;
     },
     closeDocument: async () => {
+      offscreenClosures++;
+      retainedRuntime = undefined;
       offscreen = false;
     },
   },
@@ -121,8 +144,45 @@ const ask = (message, source = sender) =>
         resolve(response);
       });
   });
-let failed = false;
-try {
+async function run() {
+  const workerRestart = process.argv.includes("--worker-restart");
+  let makeLiveFrame;
+  let makeHistoryFrame;
+  let liveProtocol;
+  let historyProtocol;
+  if (workerRestart) {
+    const entry = (file) => JSON.stringify(join(repo, file));
+    await build({
+      stdin: {
+        resolveDir: repo,
+        contents: `
+          import { createIdentityManager, createKVIdentityRepository, IDENTITY_KEY } from ${entry("packages/core/trust/index.ts")};
+          import { ChromeStorageBackend } from ${entry("apps/extension/src/chromeStorage.ts")};
+          import { generateExtensionIdentityKeyMaterial } from ${entry("apps/extension/src/identityKeyMaterial.ts")};
+          export { encodeLiveClipFrame, LIVE_CLIP_PROTOCOL } from ${entry("packages/core/protocols/liveClip.ts")};
+          export { encodeHistoryBatchFrame, HISTORY_PROTOCOL } from ${entry("packages/core/protocols/history.ts")};
+          export async function setupPeer() {
+            const repo = createKVIdentityRepository({storage: new ChromeStorageBackend(), key: IDENTITY_KEY});
+            const identity = createIdentityManager({repo, initialDeviceName: "Fixture", generateKeyMaterial: generateExtensionIdentityKeyMaterial});
+            const remote = await generateExtensionIdentityKeyMaterial();
+            await identity.admit(remote.peerId);
+            return remote.peerId;
+          }
+        `,
+      },
+      bundle: true,
+      platform: "node",
+      packages: "external",
+      format: "esm",
+      outfile: join(own, "peer-fixture.mjs"),
+    });
+    const peer = await import(join(own, "peer-fixture.mjs"));
+    remotePeer = await peer.setupPeer();
+    makeLiveFrame = peer.encodeLiveClipFrame;
+    makeHistoryFrame = peer.encodeHistoryBatchFrame;
+    liveProtocol = peer.LIVE_CLIP_PROTOCOL;
+    historyProtocol = peer.HISTORY_PROTOCOL;
+  }
   await build({
     entryPoints: [join(repo, "apps/extension/src/background.ts")],
     bundle: true,
@@ -159,6 +219,179 @@ try {
   const initial = await owner.publicState();
   assert.ok(initial.identity?.deviceId);
   assert.equal(initial.connectionStateKnown, true);
+  if (workerRestart) {
+    retainedRuntime.deviceId = initial.identity.deviceId;
+    const generation = lastGeneration;
+    const ownerId = retainedRuntime.transportOwner;
+    const offscreenSender = {
+      id: chrome.runtime.id,
+      url: chrome.runtime.getURL("offscreen.html"),
+    };
+    const makeClip = (serial, content) => ({
+      id: `00000000-0000-4000-8000-${String(serial).padStart(12, "0")}`,
+      type: "text",
+      originPeerId: remotePeer,
+      content,
+      capturedAt: Date.now(),
+      shareExpiresAt: Date.now() + 60_000,
+    });
+    const inbound = (action, fields, wire = retainedRuntime) =>
+      ask(
+        {
+          ...fields,
+          action,
+          source: "offscreen",
+          runtimeGeneration: wire.runtimeGeneration,
+          transportOwner: wire.transportOwner,
+        },
+        offscreenSender
+      );
+    const live = (clip, wire) =>
+      inbound(
+        "runtimeProtocol",
+        {
+          protocol: liveProtocol,
+          from: remotePeer,
+          data: Array.from(makeLiveFrame({ clip })),
+        },
+        wire
+      );
+    const waitFor = async (matches) => {
+      for (let attempt = 0; attempt < 80 && !(await matches()); attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.ok(await matches(), "expected clipboard or history observation");
+    };
+    const retainedBinding = { ...retainedRuntime };
+    for (const suspend of chrome.runtime.onSuspend.listeners) suspend();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+      offscreen,
+      true,
+      "worker suspension must leave networking alive"
+    );
+
+    onMessage.listeners.clear();
+    chrome.runtime.onConnect.listeners.clear();
+    chrome.runtime.onSuspend.listeners.clear();
+    const { chromeRuntime: resumed } = await import(
+      join(own, "background.mjs") + "?worker-restart"
+    );
+    const liveClip = makeClip(101, "remote while popup is closed");
+    assert.deepEqual(await live(liveClip, retainedBinding), { ok: true });
+    await resumed.ready;
+    await waitFor(() => clipboardWrites.includes(liveClip.content));
+    assert.equal(
+      (await resumed.publicState()).clips.find(
+        (clip) => clip.id === liveClip.id
+      )?.content,
+      liveClip.content
+    );
+    assert.equal(
+      (await resumed.publicState()).identity.deviceId,
+      initial.identity.deviceId
+    );
+    assert.equal(
+      offscreenCreations,
+      1,
+      "restart must adopt the existing document"
+    );
+    assert.equal(
+      offscreenClosures,
+      0,
+      "restart must preserve the working transport"
+    );
+    assert.equal(
+      lastGeneration,
+      generation,
+      "retained transport keeps its wire generation"
+    );
+    assert.equal(retainedRuntime.transportOwner, ownerId);
+    const initializations = offscreenActions.filter(
+      (action) => action === "init"
+    ).length;
+    await ask({ type: "getStatus" });
+    await ask({ type: "getRuntimeState" });
+    assert.equal(
+      offscreenActions.filter((action) => action === "init").length,
+      initializations,
+      "status reads cannot reinitialize networking"
+    );
+    assert.equal(offscreenActions.includes("connectPairedPeers"), false);
+
+    const missedClip = makeClip(
+      102,
+      "history repair stays out of the clipboard"
+    );
+    for (const action of [
+      "runtimeStreamStart",
+      "runtimeStreamChunk",
+      "runtimeStreamEnd",
+    ]) {
+      const reply = await inbound(action, {
+        protocol: historyProtocol,
+        streamId: "history-repair",
+        from: remotePeer,
+        data: Array.from(makeHistoryFrame({ clips: [missedClip] })),
+      });
+      assert.deepEqual(reply, { ok: true });
+    }
+    await waitFor(async () =>
+      (await resumed.publicState()).clips.some(
+        (clip) => clip.id === missedClip.id
+      )
+    );
+    assert.deepEqual(clipboardWrites, [liveClip.content]);
+
+    offscreen = false;
+    retainedRuntime = undefined;
+    assert.equal(
+      (await ask({ type: "getRuntimeState" })).state.connectionStateKnown,
+      true
+    );
+    assert.equal(
+      offscreenCreations,
+      2,
+      "activation must recover a lost document"
+    );
+    assert.notEqual(
+      lastGeneration,
+      generation,
+      "a new document retires the old wire generation"
+    );
+    const newClip = makeClip(103, "remote after recovering a lost document");
+    const stale = await live(newClip, retainedBinding);
+    assert.deepEqual(stale, { ok: false, error: "identity_runtime_retired" });
+    assert.deepEqual(await live(newClip), { ok: true });
+    await waitFor(() => clipboardWrites.includes(newClip.content));
+
+    await ask({ type: "setSettings", settings: { autoSync: false } });
+    const disabledClip = makeClip(104, "remote while Auto Sync is off");
+    await live(disabledClip);
+    await ask({
+      type: "clipboardUpdate",
+      text: "manual capture with Auto Sync off",
+    });
+    assert.equal(
+      (await resumed.publicState()).clips.some(
+        (clip) => clip.id === disabledClip.id
+      ),
+      false
+    );
+    assert.deepEqual(
+      await ask({ type: "shareNow", text: "one explicit share" }),
+      { ok: true }
+    );
+    await waitFor(
+      () =>
+        offscreenActions.filter((action) => action === "connectPairedPeers")
+          .length === 1
+    );
+    await resumed.stop();
+    console.log(
+      "Chrome worker restart preserves and recovers offscreen networking"
+    );
+    return;
+  }
   failPeerRead = true;
   const unavailable = (await ask({ type: "getRuntimeState" })).state;
   assert.equal(
@@ -323,6 +556,10 @@ try {
   console.log(
     "actual Chrome composition reset remains sealed after rejected OS reload (source adapters only)"
   );
+}
+let failed = false;
+try {
+  await run();
 } catch (error) {
   failed = true;
   console.error(error.stack ?? error);

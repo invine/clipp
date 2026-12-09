@@ -1713,7 +1713,7 @@ export function createLibp2pMessagingTransport(
 ): StreamingMessagingTransport &
   Pick<
     Libp2pMessagingTransport,
-    "managedRelayHost" | "setEligibleDialAddresses"
+    "managedRelayHost" | "setEligibleDialAddresses" | "setRelayActivity"
   > {
   return new Libp2pMessagingTransport(options);
 }

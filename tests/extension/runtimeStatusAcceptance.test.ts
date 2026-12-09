@@ -86,8 +86,9 @@ function connectedRuntime(compiled = true) {
     },
   });
   execute(
-    `let offscreenInitialized = true, offscreenOwned = true, offscreenCreateFlight = null, offscreenInitFlight = null;
-const startupResetChecked = true, startupResetReady = Promise.resolve(), offscreenReady = Promise.resolve();
+    `const offscreenGeneration = "synthetic-offscreen";
+class OffscreenUnavailableError extends Error {}
+const startupResetChecked = true, startupResetReady = Promise.resolve(), offscreenReady = () => Promise.resolve();
 const clipboardSync = { isAutoSync: () => true };
 let managedConfigurations = [], managedStates = [], persistedConfigurations = [], managedConfigurationUpdate = Promise.resolve();
 const managedConfigurationsReady = Promise.resolve();
@@ -126,8 +127,8 @@ const sharedRuntime = { publishState: async () => {} };`,
   }
   execute(
     functions(backgroundFile, [
-      "ensureOffscreenDocument",
-      "initializeOffscreen",
+      "assertCurrentOffscreen",
+      "requestOffscreen",
       "sendOffscreen",
     ]) + listener(backgroundFile, 'msg.type === "getStatus"'),
     worker

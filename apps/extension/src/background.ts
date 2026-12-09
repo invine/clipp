@@ -272,18 +272,16 @@ chrome.runtime.onConnect.addListener((port) => {
   }
   port.onMessage.addListener((value: unknown) => {
     const request = parseAccessRequest(value);
-    if (
-      !request ||
-      request.runtimeGeneration !== identityWork.generation() ||
-      identityWork.isFenced()
-    ) {
+    if (!request || identityWork.isFenced()) {
       port.postMessage({ error: "invalid_relay_access_request" });
       return;
     }
-    void startupResetReady
+    const generation = identityWork.generation();
+    void admitOffscreenMessage(request.runtimeGeneration)
       .then(() => managedConfigurationsReady)
       .then(() => {
-        identityWork.assertOpen(request.runtimeGeneration);
+        identityWork.assertOpen(generation);
+        assertCurrentOffscreen(request.runtimeGeneration);
         if (
           !isConfiguredManagedEndpoint(
             managedConfigurations,
@@ -297,7 +295,7 @@ chrome.runtime.onConnect.addListener((port) => {
               request.discoveryUrl,
               scope.configurationKey,
               scope.attempt,
-              request.runtimeGeneration
+              generation
             )
           : undefined;
         return diagnostics
@@ -307,7 +305,8 @@ chrome.runtime.onConnect.addListener((port) => {
           : managedCredentials.accessToken(request.discoveryUrl);
       })
       .then((accessToken) => {
-        identityWork.assertOpen(request.runtimeGeneration);
+        identityWork.assertOpen(generation);
+        assertCurrentOffscreen(request.runtimeGeneration);
         if (
           !isConfiguredManagedEndpoint(
             managedConfigurations,
@@ -326,7 +325,8 @@ chrome.runtime.onConnect.addListener((port) => {
         try {
           const current =
             !identityWork.isFenced() &&
-            identityWork.generation() === request.runtimeGeneration &&
+            identityWork.generation() === generation &&
+            offscreenGeneration === request.runtimeGeneration &&
             isConfiguredManagedEndpoint(
               managedConfigurations,
               request.discoveryUrl
@@ -349,19 +349,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     message?.action !== "offscreenStorage"
   )
     return;
-  void (identityWork.isFenced() ? Promise.resolve() : startupResetReady)
-    .then(() =>
-      handleOffscreenStorageRequest(message, sender, {
-        storage: resetStorage,
-        workFence: identityWork,
-        extensionId: chrome.runtime.id,
-        offscreenUrl: OFFSCREEN_URL,
-      })
-    )
+  if (sender.id !== chrome.runtime.id || sender.url !== OFFSCREEN_URL) {
+    sendResponse({ ok: false, error: "storage_proxy_unauthorized" });
+    return false;
+  }
+  const generation = identityWork.generation();
+  void admitOffscreenMessage(message.runtimeGeneration)
+    .then(() => {
+      assertCurrentOffscreen(message.runtimeGeneration);
+      return handleOffscreenStorageRequest(
+        { ...message, runtimeGeneration: generation },
+        sender,
+        {
+          storage: resetStorage,
+          workFence: identityWork,
+          extensionId: chrome.runtime.id,
+          offscreenUrl: OFFSCREEN_URL,
+        }
+      );
+    })
     .then(sendResponse)
-    .catch(() =>
-      sendResponse({ ok: false, error: "identity_runtime_suspended" })
-    );
+    .catch((error) => sendResponse({ ok: false, error: error.message }));
   return true;
 });
 
@@ -382,79 +390,166 @@ function createOffscreenStartupGate(): {
   };
 }
 
-let offscreenOwned = false;
+let offscreenGeneration: string | undefined;
 let offscreenCreateFlight: Promise<void> | null = null;
 let offscreenInitialized = false;
 let offscreenInitFlight: Promise<void> | null = null;
 let offscreenTransportOwner: string | undefined;
 
+async function hasOffscreenDocument(): Promise<boolean> {
+  const offscreen = chrome.offscreen as typeof chrome.offscreen & {
+    hasDocument?(): Promise<boolean>;
+  };
+  if (offscreen?.hasDocument) return offscreen.hasDocument();
+  const runtime = chrome.runtime as typeof chrome.runtime & {
+    getContexts?(filter: {
+      contextTypes: ["OFFSCREEN_DOCUMENT"];
+      documentUrls: string[];
+    }): Promise<unknown[]>;
+  };
+  if (runtime.getContexts) {
+    return (
+      (
+        await runtime.getContexts({
+          contextTypes: ["OFFSCREEN_DOCUMENT"],
+          documentUrls: [OFFSCREEN_URL],
+        })
+      ).length > 0
+    );
+  }
+  const worker = globalThis as typeof globalThis & {
+    clients?: {
+      matchAll(options: {
+        includeUncontrolled: true;
+      }): Promise<{ url: string }[]>;
+    };
+  };
+  return (
+    (await worker.clients?.matchAll({ includeUncontrolled: true }))?.some(
+      (client) => client.url === OFFSCREEN_URL
+    ) ?? false
+  );
+}
+
+function clearOffscreenOwnership(): void {
+  offscreenGeneration = undefined;
+  offscreenTransportOwner = undefined;
+  offscreenInitialized = false;
+  managedStates = [];
+  updateOffscreenPeers([]);
+}
+
+function assertCurrentOffscreen(generation: unknown): void {
+  identityWork.assertOpen();
+  if (typeof generation !== "string" || generation !== offscreenGeneration)
+    throw new Error("identity_runtime_retired");
+}
+
+async function admitOffscreenMessage(generation: unknown): Promise<void> {
+  identityWork.assertOpen();
+  await startupResetReady;
+  if (!offscreenGeneration) await ensureOffscreenDocument();
+  assertCurrentOffscreen(generation);
+}
+
 async function ensureOffscreenDocument(): Promise<void> {
   await startupResetReady;
-  identityWork.assertOpen();
-  if (
-    !chrome.offscreen ||
-    typeof chrome.offscreen.createDocument !== "function"
-  )
-    return;
+  const generation = identityWork.generation();
+  identityWork.assertOpen(generation);
+  if (!chrome.offscreen?.createDocument)
+    throw new Error("offscreen_unavailable");
   if (!offscreenCreateFlight) {
     offscreenCreateFlight = (async () => {
-      let has = (chrome.offscreen as any).hasDocument
-        ? await (chrome.offscreen as any).hasDocument()
-        : false;
-      identityWork.assertOpen();
-      if (has && !offscreenOwned) {
-        await stopOffscreenDocument(true);
-        identityWork.assertOpen();
-        has = false;
-      }
-      if (!has) {
-        offscreenInitialized = false;
-        offscreenTransportOwner = undefined;
-        try {
-          await chrome.offscreen.createDocument({
-            url: OFFSCREEN_URL,
-            reasons: [
-              chrome.offscreen.Reason.WEB_RTC,
-              chrome.offscreen.Reason.CLIPBOARD,
-            ],
-            justification:
-              "Run libp2p WebRTC networking and access the clipboard",
-          });
-          offscreenOwned = true;
-        } catch (err) {
-          log.error("Failed to create offscreen document", err);
-          throw err;
+      const has = await hasOffscreenDocument();
+      identityWork.assertOpen(generation);
+      if (has && offscreenGeneration) return;
+      if (has) {
+        const binding = await requestOffscreen<{
+          deviceId?: string;
+          runtimeGeneration?: string;
+          transportOwner?: string;
+        }>({ action: "inspectRuntime" }, 0).catch(() => undefined);
+        const identity = await identityRepo.get();
+        identityWork.assertOpen(generation);
+        if (
+          identity &&
+          binding?.deviceId === identity.deviceId &&
+          typeof binding.runtimeGeneration === "string" &&
+          binding.runtimeGeneration.length > 0 &&
+          typeof binding.transportOwner === "string" &&
+          binding.transportOwner.length > 0
+        ) {
+          offscreenGeneration = binding.runtimeGeneration;
+          offscreenTransportOwner = binding.transportOwner;
+          return;
         }
+        await stopOffscreenDocument(true);
+        identityWork.assertOpen(generation);
       }
+      clearOffscreenOwnership();
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_URL,
+        reasons: [
+          chrome.offscreen.Reason.WEB_RTC,
+          chrome.offscreen.Reason.CLIPBOARD,
+        ],
+        justification: "Run libp2p WebRTC networking and access the clipboard",
+      });
+      identityWork.assertOpen(generation);
+      offscreenGeneration = crypto.randomUUID();
+      offscreenTransportOwner = crypto.randomUUID();
     })().finally(() => {
       offscreenCreateFlight = null;
     });
   }
   await offscreenCreateFlight;
-  identityWork.assertOpen();
+  identityWork.assertOpen(generation);
 }
 
 async function initializeOffscreen(): Promise<void> {
-  identityWork.assertOpen();
   if (offscreenInitialized) return;
   if (!offscreenInitFlight) {
+    const generation = identityWork.generation();
+    const wireGeneration = offscreenGeneration;
+    const transportOwner = offscreenTransportOwner;
     offscreenInitFlight = (async () => {
       await managedConfigurationsReady;
       await troubleshooting.synchronizeOffscreen();
-      const transportOwner = (offscreenTransportOwner ??= crypto.randomUUID());
-      await sendOffscreen({
-        action: "init",
-        relays: [],
-        managedConfigurations,
-        transportOwner,
-      });
+      const send = async <T>(message: object, retries = 0): Promise<T> => {
+        identityWork.assertOpen(generation);
+        assertCurrentOffscreen(wireGeneration);
+        const reply = await requestOffscreen<T>(
+          {
+            ...message,
+            runtimeGeneration: wireGeneration,
+          },
+          retries
+        );
+        identityWork.assertOpen(generation);
+        assertCurrentOffscreen(wireGeneration);
+        return reply;
+      };
+      const snapshot = await send<{
+        peers?: string[];
+        peerConnections?: PeerConnectionInfo[];
+        states?: RelayState[];
+      }>(
+        {
+          action: "init",
+          relays: [],
+          managedConfigurations,
+          transportOwner,
+        },
+        5
+      );
+      if (Array.isArray(snapshot.peers))
+        updateOffscreenPeers(snapshot.peers, snapshot.peerConnections);
+      if (Array.isArray(snapshot.states)) managedStates = snapshot.states;
       for (const protocol of runtimeProtocolHandlers.keys())
-        await sendOffscreen({ action: "runtimeRegisterProtocol", protocol });
+        await send({ action: "runtimeRegisterProtocol", protocol });
       for (const protocol of runtimeRegisteredStreamProtocols)
-        await sendOffscreen({
-          action: "runtimeRegisterStreamProtocol",
-          protocol,
-        });
+        await send({ action: "runtimeRegisterStreamProtocol", protocol });
+      offscreenInitialized = true;
     })().finally(() => {
       offscreenInitFlight = null;
     });
@@ -463,95 +558,90 @@ async function initializeOffscreen(): Promise<void> {
 }
 
 async function stopOffscreenDocument(retire = false): Promise<void> {
-  offscreenTransportOwner = undefined;
-  const offscreen = chrome.offscreen as typeof chrome.offscreen & {
-    hasDocument?(): Promise<boolean>;
-    closeDocument?(): Promise<void>;
-  };
-  if (!offscreen) return;
-  const hasDocument = offscreen.hasDocument
-    ? await offscreen.hasDocument()
-    : true;
-  if (!hasDocument) return;
+  clearOffscreenOwnership();
+  const offscreen = chrome.offscreen;
+  if (!offscreen || !(await hasOffscreenDocument())) return;
   if (retire && !offscreen.closeDocument)
     throw new Error("offscreen_retirement_unavailable");
-  if (!retire) {
-    await new Promise<void>((resolve) => {
-      chrome.runtime.sendMessage(
-        { target: "offscreen", action: "shutdown" },
-        () => resolve()
-      );
-    });
-  }
+  if (!retire)
+    await requestOffscreen({ action: "shutdown" }).catch(() => undefined);
   await troubleshooting.flushOffscreen();
-  offscreenInitialized = false;
-  offscreenOwned = false;
   await offscreen.closeDocument?.();
 }
 
-async function sendOffscreen<T = any>(
-  message: any,
-  attempt = 0,
-  generation = identityWork.generation()
+class OffscreenUnavailableError extends Error {}
+
+async function requestOffscreen<T = any>(
+  message: object,
+  retries = 0
 ): Promise<T> {
-  await startupResetReady;
-  identityWork.assertOpen(generation);
-  await ensureOffscreenDocument();
-  if (
-    message.action !== "init" &&
-    message.action !== "ping" &&
-    message.action !== "shutdown"
-  ) {
-    await initializeOffscreen();
-  }
-  return await new Promise((resolve, reject) => {
-    identityWork.assertOpen(generation);
+  return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage(
-      { target: "offscreen", ...message, runtimeGeneration: generation },
-      (resp) => {
-        try {
-          identityWork.assertOpen(generation);
-        } catch (error) {
-          reject(error);
-          return;
+      { target: "offscreen", ...message },
+      (response) => {
+        const error = chrome.runtime.lastError;
+        if (error && retries > 0) {
+          setTimeout(() => {
+            requestOffscreen<T>(message, retries - 1).then(resolve, reject);
+          }, 200);
+        } else if (
+          error ||
+          !response ||
+          response.error === "identity_runtime_retired" ||
+          response.error === "not_initialized"
+        ) {
+          reject(
+            new OffscreenUnavailableError(
+              error?.message || response?.error || "offscreen_unavailable"
+            )
+          );
+        } else if (response.ok === false) {
+          reject(new Error(response.error || "offscreen_error"));
+        } else {
+          resolve(response as T);
         }
-        // @ts-ignore
-        const err = chrome.runtime.lastError;
-        if (err) {
-          if (attempt < 5) {
-            setTimeout(
-              () => {
-                sendOffscreen<T>(message, attempt + 1, generation)
-                  .then(resolve)
-                  .catch(reject);
-              },
-              200 * (attempt + 1)
-            );
-            return;
-          }
-          reject(new Error(err.message || "offscreen_unavailable"));
-          return;
-        }
-        if (resp?.ok === false) {
-          reject(new Error(resp.error || "offscreen_error"));
-          return;
-        }
-        if (message.action === "init") offscreenInitialized = true;
-        resolve(resp as T);
       }
     );
   });
 }
 
+async function offscreenReady(): Promise<void> {
+  await offscreenInitializationGate.ready;
+  await ensureOffscreenDocument();
+  await initializeOffscreen();
+}
+
+async function sendOffscreen<T = any>(message: object): Promise<T> {
+  const generation = identityWork.generation();
+  await offscreenReady();
+  identityWork.assertOpen(generation);
+  const wireGeneration = offscreenGeneration;
+  try {
+    const response = await requestOffscreen<T>({
+      ...message,
+      runtimeGeneration: wireGeneration,
+    });
+    identityWork.assertOpen(generation);
+    assertCurrentOffscreen(wireGeneration);
+    return response;
+  } catch (error) {
+    if (
+      error instanceof OffscreenUnavailableError &&
+      wireGeneration === offscreenGeneration
+    )
+      clearOffscreenOwnership();
+    // A following activation can recover the document. Do not replay a
+    // command whose delivery was not acknowledged.
+    throw error;
+  }
+}
+
 identitySvc.onMembershipChanged(() => {
-  if (identityWork.isFenced()) return;
-  void chrome.runtime
-    .sendMessage({
-      target: "offscreen",
-      action: "pairedMembershipChanged",
-      runtimeGeneration: identityWork.generation(),
-    })
-    .catch(() => undefined);
+  if (!offscreenGeneration || identityWork.isFenced()) return;
+  void requestOffscreen({
+    action: "pairedMembershipChanged",
+    runtimeGeneration: offscreenGeneration,
+  }).catch(() => undefined);
 });
 
 const extensionClipboard = createExtensionClipboardBridge((request) =>
@@ -559,20 +649,6 @@ const extensionClipboard = createExtensionClipboardBridge((request) =>
 );
 
 const offscreenInitializationGate = createOffscreenStartupGate();
-const offscreenReady = (async () => {
-  await offscreenInitializationGate.ready;
-  await ensureOffscreenDocument();
-  // simple ping/handshake retry
-  for (let i = 0; i < 5; i++) {
-    try {
-      await sendOffscreen({ action: "ping" });
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 200 * (i + 1)));
-    }
-  }
-  await initializeOffscreen();
-})();
 
 // Background state
 
@@ -757,15 +833,32 @@ const runtimeSelfPeerUpdateHandlers = new Set<(multiaddrs: string[]) => void>();
 let runtimeConnectedPeers = new Set<string>();
 let runtimePeerConnections: PeerConnectionInfo[] = [];
 
+function updateOffscreenPeers(
+  peers: unknown[],
+  connections?: PeerConnectionInfo[]
+): void {
+  const nextPeers = new Set(
+    peers.filter((peer): peer is string => typeof peer === "string")
+  );
+  const previous = runtimeConnectedPeers;
+  runtimeConnectedPeers = nextPeers;
+  runtimePeerConnections = Array.isArray(connections) ? connections : [];
+  for (const peer of nextPeers)
+    if (!previous.has(peer))
+      runtimePeerConnectedHandlers.forEach((handler) => handler(peer));
+  for (const peer of previous)
+    if (!nextPeers.has(peer))
+      runtimePeerDisconnectedHandlers.forEach((handler) => handler(peer));
+}
+
 const extensionNetwork: StreamingMessagingTransport = {
   async start() {
-    await offscreenReady;
+    await offscreenReady();
   },
   async stop() {
     await stopOffscreenDocument();
   },
   async send(protocol, target, data) {
-    await offscreenReady;
     await sendOffscreen({
       action: "runtimeSend",
       protocol,
@@ -774,7 +867,6 @@ const extensionNetwork: StreamingMessagingTransport = {
     });
   },
   async sendStream(protocol, target, frames, options) {
-    await offscreenReady;
     await sendBufferedExtensionStream({
       protocol,
       target,
@@ -785,33 +877,33 @@ const extensionNetwork: StreamingMessagingTransport = {
     });
   },
   async connect(target) {
-    await offscreenReady;
     await sendOffscreen({ action: "runtimeConnect", peerTarget: target });
   },
   async disconnect(peerId) {
-    await offscreenReady;
-    await sendOffscreen({ action: "runtimeDisconnect", peerId });
+    await offscreenReady();
+    await sendOffscreen({
+      action: "runtimeDisconnect",
+      peerId,
+      transportOwner: offscreenTransportOwner,
+    });
   },
   onMessage(protocol, handler) {
     const handlers = runtimeProtocolHandlers.get(protocol) ?? [];
     runtimeProtocolHandlers.set(protocol, [...handlers, handler]);
     if (handlers.length === 0) {
-      void offscreenReady
-        .then(() =>
-          sendOffscreen({ action: "runtimeRegisterProtocol", protocol })
-        )
-        .catch(() => {});
+      void sendOffscreen({ action: "runtimeRegisterProtocol", protocol }).catch(
+        () => {}
+      );
     }
   },
   onStream(protocol, handler) {
     extensionStreamReceiver.onStream(protocol, handler);
     if (runtimeRegisteredStreamProtocols.has(protocol)) return;
     runtimeRegisteredStreamProtocols.add(protocol);
-    void offscreenReady
-      .then(() =>
-        sendOffscreen({ action: "runtimeRegisterStreamProtocol", protocol })
-      )
-      .catch(() => {});
+    void sendOffscreen({
+      action: "runtimeRegisterStreamProtocol",
+      protocol,
+    }).catch(() => {});
   },
   onPeerConnected(handler) {
     runtimePeerConnectedHandlers.add(handler);
@@ -861,9 +953,7 @@ const identityRotation = createChromeIdentityRotationCoordinator({
     ? {
         lifecycle: createChromeIdentityResetLifecycle({
           workFence: identityWork,
-          retireOffscreenOwnership: () => {
-            offscreenOwned = false;
-          },
+          retireOffscreenOwnership: clearOffscreenOwnership,
           stopRuntime: () => identityRotationShutdown(),
           waitForOffscreenStartup: async () => {
             await Promise.allSettled(
@@ -979,10 +1069,10 @@ const runtimeAdapter = createChromeExtensionRuntimeAdapter({
     clearSelections: notificationSelection.clear,
   },
   lifecycle: {
-    onShutdown(handler) {
-      const listener = () => void handler();
-      chrome.runtime.onSuspend?.addListener(listener);
-      return () => chrome.runtime.onSuspend?.removeListener(listener);
+    onShutdown() {
+      // Worker suspension can be cancelled, and the offscreen transport has
+      // its own lifetime. Explicit reset and teardown use the ownership fence.
+      return () => {};
     },
     async openApprovalView(selection) {
       // Canonical management IDs are bounded opaque identifiers. Hash the
@@ -1030,17 +1120,13 @@ const runtimeAdapter = createChromeExtensionRuntimeAdapter({
             : identitySvc.get(),
           suspended || identityRotationRecovery
             ? Promise.resolve({ peers: undefined, peerConnections: undefined })
-            : offscreenReady
-                .then(() =>
-                  sendOffscreen<{
-                    peers?: string[];
-                    peerConnections?: PeerConnectionInfo[];
-                  }>({ action: "getPeers" })
-                )
-                .catch(() => ({
-                  peers: undefined,
-                  peerConnections: undefined,
-                })),
+            : sendOffscreen<{
+                peers?: string[];
+                peerConnections?: PeerConnectionInfo[];
+              }>({ action: "getPeers" }).catch(() => ({
+                peers: undefined,
+                peerConnections: undefined,
+              })),
           identityRotation.notice(),
         ]);
       return {
@@ -1194,8 +1280,6 @@ const sharedRuntime = createRuntimeOrchestrator({
         const generation = identityWork.generation();
         identityWork.assertOpen(generation);
         offscreenInitializationGate.open();
-        await offscreenReady;
-        identityWork.assertOpen(generation);
         await extensionNetwork.start();
         identityWork.assertOpen(generation);
         await clipExchange.activateReadyTransport(extensionNetwork);
@@ -1257,7 +1341,6 @@ const relayMutationOwner = createChromeRelayMutationOwner({
     }
   },
   apply: async (next) => {
-    await offscreenReady;
     await sendOffscreen({ action: "setManagedRelays", configurations: next });
   },
   reconcile: async () => {
@@ -1483,7 +1566,6 @@ chrome.runtime.onMessage.addListener(
                   )
                 )
                   throw new Error("relay_not_found");
-                await offscreenReady;
                 await sendOffscreen({
                   action: "retryManagedRelay",
                   key: config.key,
@@ -1597,13 +1679,10 @@ chrome.runtime.onMessage.addListener(
     // Handle getPeerStatus from popup
     if (msg.type === "getPeerStatus") {
       // Example: get peer count and connection status from messaging layer
-      offscreenReady
-        .then(() =>
-          sendOffscreen<{
-            peers: string[];
-            peerConnections?: PeerConnectionInfo[];
-          }>({ action: "getPeers" })
-        )
+      sendOffscreen<{
+        peers: string[];
+        peerConnections?: PeerConnectionInfo[];
+      }>({ action: "getPeers" })
         .then((resp) => {
           const peers = Array.isArray(resp?.peers) ? resp!.peers : [];
           sendResponse({
@@ -1737,7 +1816,6 @@ chrome.runtime.onMessage.addListener(
     if (msg.type === "getPairingTarget") {
       void (async () => {
         try {
-          await offscreenReady;
           const identity = await identitySvc.get();
           if (!extensionNetwork.getSignedPeerRecord)
             throw new Error("signed_peer_record_unavailable");
@@ -1769,7 +1847,6 @@ chrome.runtime.onMessage.addListener(
     if (msg.type === "pairDevice" && typeof msg.pairingText === "string") {
       void (async () => {
         try {
-          await offscreenReady;
           const id = await identitySvc.get();
           if (!id.privateKey) throw new Error("missing_private_key");
           const preflight = await preflightPairingTarget(
@@ -1799,15 +1876,12 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
     if (msg.type === "getStatus") {
-      offscreenReady
-        .then(() =>
-          sendOffscreen<{
-            peers: string[];
-            started?: boolean;
-            acceptanceMemoryClipboard?: boolean;
-            relayAcceptanceTransport?: "wss" | "webrtc-direct";
-          }>({ action: "getStatus" })
-        )
+      sendOffscreen<{
+        peers: string[];
+        started?: boolean;
+        acceptanceMemoryClipboard?: boolean;
+        relayAcceptanceTransport?: "wss" | "webrtc-direct";
+      }>({ action: "getStatus" })
         .then((resp) => {
           const peers = Array.isArray(resp?.peers) ? resp!.peers : [];
           sendResponse({
@@ -1829,13 +1903,10 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
     if (msg.type === "getConnectedPeers") {
-      offscreenReady
-        .then(() =>
-          sendOffscreen<{
-            peers: string[];
-            peerConnections?: PeerConnectionInfo[];
-          }>({ action: "getPeers" })
-        )
+      sendOffscreen<{
+        peers: string[];
+        peerConnections?: PeerConnectionInfo[];
+      }>({ action: "getPeers" })
         .then((resp) =>
           sendResponse({
             peers: Array.isArray(resp?.peers) ? resp!.peers : [],
@@ -1974,20 +2045,31 @@ chrome.runtime.onMessage.addListener(
 );
 
 // Listen for messages forwarded from offscreen (libp2p)
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.source !== "offscreen") return;
-  try {
-    if (
-      _sender.id !== chrome.runtime.id ||
-      _sender.url !== OFFSCREEN_URL ||
-      typeof msg.runtimeGeneration !== "string"
-    )
-      throw new Error("identity_runtime_retired");
-    identityWork.assertOpen(msg.runtimeGeneration);
-  } catch {
+  if (sender.id !== chrome.runtime.id || sender.url !== OFFSCREEN_URL) {
     sendResponse({ ok: false, error: "identity_runtime_retired" });
     return false;
   }
+  void admitOffscreenMessage(msg.runtimeGeneration)
+    .then(async () => {
+      // The first Clip or history frame can wake the worker before its
+      // protocol handlers have been installed in this incarnation.
+      if (msg.action === "runtimeProtocol" || isExtensionStreamMessage(msg))
+        await ready;
+      assertCurrentOffscreen(msg.runtimeGeneration);
+      if (isExtensionStreamMessage(msg))
+        return extensionStreamReceiver.handle(msg);
+      receiveOffscreenMessage(msg);
+      return { ok: true };
+    })
+    .then(sendResponse, () =>
+      sendResponse({ ok: false, error: "identity_runtime_retired" })
+    );
+  return true;
+});
+
+function receiveOffscreenMessage(msg: any): void {
   if (msg?.action === "managedRelayIncident") {
     if (
       typeof msg.discoveryUrl === "string" &&
@@ -2003,19 +2085,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return;
   }
   if (msg?.action === "managedRelayStates") {
-    if (
-      _sender.id !== chrome.runtime.id ||
-      _sender.url !== OFFSCREEN_URL ||
-      !Array.isArray(msg.states)
-    )
-      return;
+    if (!Array.isArray(msg.states)) return;
     managedStates = msg.states;
     void sharedRuntime.publishState();
     return;
-  }
-  if (isExtensionStreamMessage(msg)) {
-    void extensionStreamReceiver.handle(msg).then(sendResponse);
-    return true;
   }
   if (msg?.action === "selfPeerUpdate" && Array.isArray(msg.multiaddrs)) {
     void identitySvc.updateMultiaddrs(msg.multiaddrs);
@@ -2036,29 +2109,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       ?.forEach((handler) => handler(msg.from, data, msg.transportOwner));
     return;
   }
-  if (msg?.action === "peers" && Array.isArray(msg.peers)) {
-    const nextPeers = new Set<string>(
-      msg.peers.filter(
-        (peer: unknown): peer is string => typeof peer === "string"
-      )
-    );
-    nextPeers.forEach((peerId) => {
-      if (!runtimeConnectedPeers.has(peerId)) {
-        runtimePeerConnectedHandlers.forEach((handler) => handler(peerId));
-      }
-    });
-    runtimeConnectedPeers.forEach((peerId) => {
-      if (!nextPeers.has(peerId)) {
-        runtimePeerDisconnectedHandlers.forEach((handler) => handler(peerId));
-      }
-    });
-    runtimeConnectedPeers = nextPeers;
-    runtimePeerConnections = Array.isArray(msg.peerConnections)
-      ? msg.peerConnections
-      : [];
-    return;
-  }
-});
+  if (msg?.action === "peers" && Array.isArray(msg.peers))
+    updateOffscreenPeers(msg.peers, msg.peerConnections);
+}
 
 // One owning composition per worker incarnation. Product pages retain only their
 // existing authenticated message interface; these controls never cross it.
