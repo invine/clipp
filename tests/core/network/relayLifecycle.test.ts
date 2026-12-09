@@ -168,6 +168,29 @@ describe("RelayLifecycle", () => {
     }
   });
 
+  it("keeps a failed reservation eligible when the repair timer fires before its wall-clock deadline", async () => {
+    jest.useFakeTimers();
+    const now = jest.spyOn(Date, "now");
+    try {
+      const f = harness();
+      await f.lifecycle.start(f.node, [relayA]);
+      now.mockReturnValue(Date.now());
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(f.node.components.transportManager.listen).toHaveBeenCalledTimes(
+        1
+      );
+      now.mockRestore();
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(f.node.components.transportManager.listen).toHaveBeenCalledTimes(
+        2
+      );
+      await f.lifecycle.stop();
+    } finally {
+      now.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it("coalesces repeated announcements without moving the required registration refresh", async () => {
     jest.useFakeTimers();
     const random = jest.spyOn(Math, "random").mockReturnValue(0.5);
