@@ -243,7 +243,7 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() {}"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,shell,systemPreferences,Notification}=globalThis.windowBoundary;"
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,powerMonitor,shell,systemPreferences,Notification}=globalThis.windowBoundary;"
                   : "export default {};",
             loader: "js",
           }));

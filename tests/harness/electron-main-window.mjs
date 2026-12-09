@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { createNetworkActivityFixture } from "./electron-network-activity.mjs";
 
 // Load the production main entry and its actual window/tray installation. Only
 // Electron, WebRTC and network OS boundaries are inert; SQLite/identity/runtime
@@ -22,6 +23,8 @@ const entryMode = process.argv[2]?.startsWith("reset-entry-")
 const transportMode = process.argv[2]?.startsWith("transport-")
   ? process.argv[2].slice("transport-".length)
   : undefined;
+const activityFixture =
+  process.argv[2] === "activity" ? createNetworkActivityFixture() : undefined;
 const resetMode = process.argv[2] === "reset" || !!entryMode || !!transportMode;
 let restartAttempts = 0;
 let clipboardText = "";
@@ -40,6 +43,8 @@ require("node:net").Server.prototype.listen = function (...args) {
 };
 require("node:net").Socket.prototype.connect = () => denyNetwork("connect");
 require("node:dgram").createSocket = () => denyNetwork("datagram");
+if (activityFixture)
+  require("node:os").networkInterfaces = activityFixture.networkInterfaces;
 syncBuiltinESMExports();
 const app = new EventEmitter();
 let dockVisible = true;
@@ -188,7 +193,8 @@ globalThis.windowBoundary = {
     },
   },
   safeStorage: { isEncryptionAvailable: () => false },
-  net: { isOnline: () => true },
+  net: activityFixture?.net ?? { isOnline: () => true },
+  powerMonitor: activityFixture?.power,
   shell: { openExternal: denyNetwork },
   Notification: class {
     static isSupported() {
@@ -207,10 +213,19 @@ let failed = false;
 globalThis.nativeWebRtcCleanups = 0;
 try {
   await build({
-    ...(entryMode
+    ...(entryMode || activityFixture
       ? {
           stdin: {
-            contents: `export {startElectronRuntime} from "./apps/electron/src/electronRuntime.ts"; export {startElectronResetOwningAcceptance} from "./apps/electron/src/resetOwningAcceptance.ts";`,
+            contents: `export {startElectronRuntime} from "./apps/electron/src/electronRuntime.ts"; export {startElectronResetOwningAcceptance} from "./apps/electron/src/resetOwningAcceptance.ts";
+            ${
+              activityFixture
+                ? `export { generateIdentityKeyMaterial } from "./packages/core/trust/identity.ts";
+            export { IDENTITY_KEY } from "./packages/core/trust/index.ts";
+            export { openDatabase, SQLiteKVStore } from "./apps/electron/src/storage.ts";
+            export { LIVE_CLIP_PROTOCOL, decodeLiveClipFrame } from "./packages/core/protocols/liveClip.ts";
+            export { HISTORY_PROTOCOL, encodeHistoryBatchFrame } from "./packages/core/protocols/history.ts";`
+                : ""
+            }`,
             resolveDir: repo,
             loader: "ts",
           },
@@ -235,6 +250,13 @@ try {
       {
         name: "inert-desktop-os",
         setup(builder) {
+          if (activityFixture) {
+            globalThis.fixtureTransport = activityFixture.createTransport;
+            builder.onResolve({ filter: /network\/engine\.js$/ }, () => ({
+              path: "transport",
+              namespace: "os",
+            }));
+          }
           builder.onResolve({ filter: /nativeWebrtcCleanup\.js$/ }, () => ({
             path: "native-cleanup",
             namespace: "os",
@@ -248,8 +270,10 @@ try {
               args.path === "native-cleanup"
                 ? "export function cleanupNativeWebRtc() { globalThis.nativeWebRtcCleanups++; }"
                 : args.path === "electron"
-                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,shell,systemPreferences,Notification}=globalThis.windowBoundary;"
-                  : "export default {};",
+                  ? "export const {app,BrowserWindow,Tray,Menu,nativeImage,nativeTheme,ipcMain,dialog,clipboard,safeStorage,net,powerMonitor,shell,systemPreferences,Notification}=globalThis.windowBoundary;"
+                  : args.path === "transport"
+                    ? "export const createLibp2pMessagingTransport = globalThis.fixtureTransport;"
+                    : "export default {};",
             loader: "js",
           }));
         },
@@ -257,6 +281,48 @@ try {
     ],
   });
   let entry = await import(join(directory, "main.mjs"));
+  if (activityFixture) {
+    await activityFixture.seed(entry, directory);
+    const owner = await entry.startElectronRuntime();
+    await owner.ready;
+    const { dialed, activity } = await activityFixture.exercise({
+      entry,
+      owner,
+      window: windows[0],
+      call: (channel, ...args) => handlers.get(channel)({}, ...args),
+      clipboard: {
+        read: () => clipboardText,
+        write: (text) => {
+          clipboardText = text;
+        },
+      },
+      waitFor,
+    });
+    await owner.stop();
+    assert.deepEqual(
+      activityFixture.power.eventNames(),
+      [],
+      "shutdown leaked power listeners"
+    );
+    const beforeQuit = dialed.length;
+    activityFixture.power.emit("resume");
+    assert.equal(dialed.length, beforeQuit);
+    globalThis.windowBoundary.net = {
+      isOnline() {
+        throw new Error("unavailable");
+      },
+    };
+    entry = await import(join(directory, "main.mjs") + "?replace");
+    const replacement = await entry.startElectronRuntime();
+    await replacement.ready;
+    assert.equal(activityFixture.power.listenerCount("resume"), 1);
+    assert.equal(activity(), "active");
+    await replacement.stop();
+    assert.deepEqual(activityFixture.power.eventNames(), []);
+    console.log("Electron tray activity, wake recovery, and history passed");
+    rmSync(directory, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (entryMode === "invalid") {
     await assert.rejects(
       entry.startElectronResetOwningAcceptance('{"command":"reset"}', () => {}),
