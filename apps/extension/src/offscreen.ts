@@ -87,6 +87,7 @@ const writeClipboardText = acceptanceMemory
   ? writeAcceptanceMemoryClipboard
   : createOffscreenClipboardWriter();
 const runtimeOutboundStreamControllers = new Map<string, AbortController>();
+let networkAvailable = true;
 const networkActivity = createOffscreenNetworkActivity({
   browser: window,
   document,
@@ -95,8 +96,32 @@ const networkActivity = createOffscreenNetworkActivity({
     transport?.setRelayActivity(activity);
     managedController?.setActivity(activity);
     pairedConnections?.setActivity(activity);
+    const available = canAttemptNetwork(activity);
+    if (networkAvailable === available) return;
+    networkAvailable = available;
+    if (started) emitPeers();
   },
 });
+
+function peerSnapshot() {
+  return {
+    peers: networkAvailable ? (transport?.getConnectedPeers() ?? []) : [],
+    peerConnections: networkAvailable
+      ? (transport?.getPeerConnectionInfo?.() ?? [])
+      : [],
+  };
+}
+
+function emitPeers(): void {
+  void chrome.runtime
+    .sendMessage({
+      source: "offscreen",
+      runtimeGeneration,
+      action: "peers",
+      ...peerSnapshot(),
+    })
+    .catch(() => undefined);
+}
 
 function base64ToBytes(b64: string): Uint8Array {
   try {
@@ -193,19 +218,6 @@ async function initMessaging(
       })
       .catch(() => {});
   });
-  const emitPeers = () => {
-    const peers = transport?.getConnectedPeers?.() ?? [];
-    const peerConnections = transport?.getPeerConnectionInfo?.() ?? [];
-    chrome.runtime
-      .sendMessage({
-        source: "offscreen",
-        runtimeGeneration,
-        action: "peers",
-        peers,
-        peerConnections,
-      })
-      .catch(() => {});
-  };
   transport.onPeerConnected(emitPeers);
   transport.onPeerDisconnected(emitPeers);
 
@@ -363,8 +375,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await messagingInitFlight;
       sendResponse({
         ok: true,
-        peers: transport?.getConnectedPeers() ?? [],
-        peerConnections: transport?.getPeerConnectionInfo?.() ?? [],
+        ...peerSnapshot(),
         states: managedController?.states() ?? [],
       });
       return;
@@ -536,21 +547,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     if (msg.action === "getPeers") {
-      const peers = transport.getConnectedPeers
-        ? transport.getConnectedPeers()
-        : [];
-      const peerConnections = transport.getPeerConnectionInfo?.() ?? [];
-      sendResponse({ peers, peerConnections });
+      sendResponse(peerSnapshot());
       return;
     }
     if (msg.action === "getStatus") {
-      const peers = transport.getConnectedPeers
-        ? transport.getConnectedPeers()
-        : [];
-      const peerConnections = transport.getPeerConnectionInfo?.() ?? [];
       sendResponse({
-        peers,
-        peerConnections,
+        ...peerSnapshot(),
         started,
         ...(acceptanceMemory
           ? {

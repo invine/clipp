@@ -393,7 +393,7 @@ function createOffscreenStartupGate(): {
 let offscreenGeneration: string | undefined;
 let offscreenCreateFlight: Promise<void> | null = null;
 let offscreenInitialized = false;
-let offscreenInitFlight: Promise<void> | null = null;
+const offscreenInitFlights = new Map<string, Promise<void>>();
 let offscreenTransportOwner: string | undefined;
 
 async function hasOffscreenDocument(): Promise<boolean> {
@@ -508,11 +508,13 @@ async function ensureOffscreenDocument(): Promise<void> {
 
 async function initializeOffscreen(): Promise<void> {
   if (offscreenInitialized) return;
-  if (!offscreenInitFlight) {
+  const wireGeneration = offscreenGeneration;
+  if (!wireGeneration) throw new Error("offscreen_unavailable");
+  let flight = offscreenInitFlights.get(wireGeneration);
+  if (!flight) {
     const generation = identityWork.generation();
-    const wireGeneration = offscreenGeneration;
     const transportOwner = offscreenTransportOwner;
-    offscreenInitFlight = (async () => {
+    flight = (async () => {
       await managedConfigurationsReady;
       await troubleshooting.synchronizeOffscreen();
       const send = async <T>(message: object, retries = 0): Promise<T> => {
@@ -551,10 +553,11 @@ async function initializeOffscreen(): Promise<void> {
         await send({ action: "runtimeRegisterStreamProtocol", protocol });
       offscreenInitialized = true;
     })().finally(() => {
-      offscreenInitFlight = null;
+      offscreenInitFlights.delete(wireGeneration);
     });
+    offscreenInitFlights.set(wireGeneration, flight);
   }
-  await offscreenInitFlight;
+  await flight;
 }
 
 async function stopOffscreenDocument(retire = false): Promise<void> {
@@ -956,9 +959,10 @@ const identityRotation = createChromeIdentityRotationCoordinator({
           retireOffscreenOwnership: clearOffscreenOwnership,
           stopRuntime: () => identityRotationShutdown(),
           waitForOffscreenStartup: async () => {
-            await Promise.allSettled(
-              [offscreenCreateFlight, offscreenInitFlight].filter(Boolean)
-            );
+            await Promise.allSettled([
+              offscreenCreateFlight,
+              ...offscreenInitFlights.values(),
+            ]);
           },
           finalizeOffscreen: () => stopOffscreenDocument(),
           clearHostState: async () => {
@@ -2166,9 +2170,10 @@ export const chromeRuntime = {
         await identityRotationShutdown();
         await identityWork.quiesce();
         await identityRotationShutdown();
-        await Promise.allSettled(
-          [offscreenCreateFlight, offscreenInitFlight].filter(Boolean)
-        );
+        await Promise.allSettled([
+          offscreenCreateFlight,
+          ...offscreenInitFlights.values(),
+        ]);
         await stopOffscreenDocument(true);
         await sharedRuntime.stop();
       }

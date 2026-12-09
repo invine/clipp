@@ -467,9 +467,20 @@ describe("paired peer connections", () => {
         "member",
       ]);
 
+      const alternate = "/ip4/192.0.2.3/tcp/1234/p2p/member";
+      discover?.("member", [alternate]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect).toHaveBeenCalledWith(
+        alternate,
+        expect.any(AbortSignal)
+      );
+      transport.connect.mockClear();
+
+      discover?.("member", [target]);
+      discover?.("member", [alternate]);
       discover?.("member", [target]);
       await jest.advanceTimersByTimeAsync(1000);
-      expect(transport.connect).toHaveBeenCalledTimes(3);
+      expect(transport.connect).not.toHaveBeenCalled();
     } finally {
       await manager.stop();
     }

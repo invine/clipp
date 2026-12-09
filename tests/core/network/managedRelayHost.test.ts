@@ -545,6 +545,35 @@ describe("configured reservation renewal", () => {
     };
   }
 
+  it("reports expired and renewed registration across a network interruption", async () => {
+    const f = await fixture();
+    const statuses: boolean[] = [];
+    const stop = f.owned.observeRegistration?.(() => {
+      statuses.push((f.owned.registrationExpiresAt ?? Infinity) > Date.now());
+    });
+    try {
+      await f.host.register(
+        f.owned,
+        Uint8Array.of(1),
+        2,
+        new AbortController().signal
+      );
+      expect(f.owned.registrationExpiresAt).toBe(Date.now() + 10_000);
+      f.host.setActivity("suspended");
+      await jest.advanceTimersByTimeAsync(11_000);
+      expect(f.payloads).toHaveLength(1);
+      f.host.setActivity("quiet");
+      expect(statuses).toEqual([false]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(statuses).toEqual([false, true]);
+      expect(f.payloads).toHaveLength(2);
+    } finally {
+      stop?.();
+      await f.handle.release();
+      await f.owned.close();
+    }
+  });
+
   it("restores advertised addresses only for its authenticated connection and detaches on release", async () => {
     const f = await fixture();
     f.remove();

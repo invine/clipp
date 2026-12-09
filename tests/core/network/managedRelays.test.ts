@@ -111,6 +111,35 @@ function adapterHarness() {
 }
 
 describe("managed relay controller", () => {
+  it("does not report an expired Rendezvous registration ready after suspension", async () => {
+    jest.useFakeTimers();
+    const { adapter, connection } = adapterHarness();
+    const configuration = {
+      key: "lease",
+      name: "Lease",
+      kind: "managed" as const,
+      discoveryUrl: "https://relay.example/v1/relay",
+    };
+    Object.assign(connection, { registrationExpiresAt: Date.now() + 5_000 });
+    const controller = new ManagedRelayController(adapter);
+    try {
+      await controller.setConfigurations([configuration]);
+      expect(controller.states()[0].status).toBe("ready");
+      controller.setActivity("suspended");
+      jest.setSystemTime(Date.now() + 10_000);
+      controller.setActivity("quiet");
+      expect(controller.states()[0]).toMatchObject({
+        status: "degraded",
+        reason: "rendezvous_registration_expired",
+      });
+      Object.assign(connection, { registrationExpiresAt: Date.now() + 5_000 });
+      expect(controller.states()[0].status).toBe("ready");
+    } finally {
+      await controller.stop();
+      jest.useRealTimers();
+    }
+  });
+
   it("retries an interrupted sign-in enrollment without reopening the browser", async () => {
     jest.useFakeTimers();
     const { adapter } = adapterHarness();

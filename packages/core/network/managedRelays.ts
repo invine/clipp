@@ -238,6 +238,8 @@ export type ManagedRelayConnection = {
   verifiedPeerId: string;
   address?: string;
   initialAuthDeadlineMs?: number;
+  readonly registrationExpiresAt?: number;
+  observeRegistration?(listener: () => void): () => void;
   close(): Promise<void>;
 };
 export type ManagedRelayReservation = {
@@ -364,6 +366,7 @@ type Entry = {
   generation: number;
   controller: AbortController;
   connection?: ManagedRelayConnection;
+  stopRegistrationObservation?: () => void;
   reservation?: ManagedRelayReservation;
   rendezvousStatus?: "connecting" | "degraded" | "ready";
   rendezvousReason?: string;
@@ -491,6 +494,17 @@ export class ManagedRelayController {
         (state.status === "ready" || state.status === "degraded")
       )
         return { ...state, status: "connecting" };
+      const registrationExpiresAt = connection?.registrationExpiresAt;
+      if (
+        registrationExpiresAt !== undefined &&
+        registrationExpiresAt <= this.now() &&
+        state.status === "ready"
+      )
+        return {
+          ...state,
+          status: "degraded",
+          reason: "rendezvous_registration_expired",
+        };
       return { ...state };
     });
   }
@@ -666,6 +680,8 @@ export class ManagedRelayController {
     return flight;
   }
   private clearTimers(entry: Entry): void {
+    entry.stopRegistrationObservation?.();
+    entry.stopRegistrationObservation = undefined;
     if (entry.retryTimer) clearTimeout(entry.retryTimer);
     if (entry.authRetry.retryTimer) clearTimeout(entry.authRetry.retryTimer);
     entry.authRetry.retryTimer = undefined;
@@ -1038,6 +1054,15 @@ export class ManagedRelayController {
         return;
       }
       entry.connection = connection;
+      entry.stopRegistrationObservation = connection.observeRegistration?.(
+        () => {
+          if (
+            this.current(entry, generation) &&
+            entry.connection === connection
+          )
+            this.notify();
+        }
+      );
       entry.discoveryAttempt = 0;
       entry.discoveryAt = entry.document?.validUntil;
       this.armDiscoveryRefresh(entry);

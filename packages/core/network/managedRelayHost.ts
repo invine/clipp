@@ -153,6 +153,8 @@ type Owned = ManagedRelayConnection & { raw: any; address: string };
 type Registration = {
   version: 1 | 2;
   dueAt: number;
+  expiresAt?: number;
+  valid: boolean;
   failures: number;
   retryAt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -161,17 +163,22 @@ type Registration = {
 };
 const REGISTRATION_RETRY = [5_000, 15_000, 30_000, 60_000, 300_000, 900_000];
 
-function registrationDelay(leaseExpiresAt: unknown): number {
-  const remaining =
-    typeof leaseExpiresAt === "string"
-      ? Date.parse(leaseExpiresAt) - Date.now()
-      : NaN;
-  // The authenticated v2 lease is bounded to five minutes and can be shorter
-  // when the auth session or reservation expires first. Refresh with at least
-  // half the advertised lease to spare. Keep the legacy cadence without a
-  // usable lease, including timestamps inconsistent with the relay's bound.
-  if (!Number.isFinite(remaining) || remaining > 305_000) return 30_000;
-  return Math.max(1_000, Math.min(120_000, remaining / 2));
+function registrationExpiry(
+  version: 1 | 2,
+  leaseExpiresAt: unknown
+): number | undefined {
+  if (version !== 2 || typeof leaseExpiresAt !== "string") return undefined;
+  const parsed = Date.parse(leaseExpiresAt);
+  // The authenticated v2 lease is bounded to five minutes, with limited clock skew.
+  return Number.isFinite(parsed) && parsed - Date.now() <= 305_000
+    ? parsed
+    : undefined;
+}
+
+function registrationDelay(expiresAt?: number): number {
+  if (expiresAt === undefined) return 30_000;
+  // Refresh known leases with at least half of the lease remaining.
+  return Math.max(1_000, Math.min(120_000, (expiresAt - Date.now()) / 2));
 }
 
 /** Host operations used by each runtime adapter on the already-running Device Identity host. */
@@ -198,6 +205,7 @@ export function createManagedRelayHost(
   const rendezvousVersions = new Map<Owned, 2 | 1>();
   const reservationCleanup = new Map<Owned, () => void>();
   const registrations = new Map<Owned, Registration>();
+  const registrationObservers = new Map<Owned, () => void>();
   const missingReservations = new Set<Owned>();
   const authExpiries = new Map<Owned, number>();
   let advertisedAddresses = "";
@@ -230,6 +238,7 @@ export function createManagedRelayHost(
     const registration = registrations.get(connection);
     if (registration) cancelRegistration(registration);
     registrations.delete(connection);
+    registrationObservers.delete(connection);
     authExpiries.delete(connection);
     missingReservations.delete(connection);
     reservationCleanup.get(connection)?.();
@@ -242,15 +251,36 @@ export function createManagedRelayHost(
     registrations.get(connection) === registration &&
     sessionValid(connection) &&
     canAttemptNetwork(activity);
+  const updateRegistrationValidity = (
+    connection: Owned,
+    registration: Registration
+  ) => {
+    const valid =
+      registration.expiresAt === undefined ||
+      registration.expiresAt > Date.now();
+    if (valid === registration.valid) return;
+    registration.valid = valid;
+    registrationObservers.get(connection)?.();
+  };
   const armRegistration = (connection: Owned, registration: Registration) => {
     cancelRegistration(registration);
-    if (registration.running || !canRegister(connection, registration)) return;
+    if (registrations.get(connection) !== registration) return;
+    updateRegistrationValidity(connection, registration);
+    if (!canRegister(connection, registration)) return;
+    const dueAt = Math.max(registration.dueAt, registration.retryAt);
+    const expiresAt = registration.valid ? registration.expiresAt : undefined;
+    const nextAt = Math.min(
+      registration.running ? Infinity : dueAt,
+      expiresAt ?? Infinity
+    );
+    if (!Number.isFinite(nextAt)) return;
     const timer = setTimeout(
       () => {
         if (registration.timer !== timer) return;
         registration.timer = undefined;
+        updateRegistrationValidity(connection, registration);
         if (!canRegister(connection, registration)) return;
-        if (Date.now() < Math.max(registration.dueAt, registration.retryAt)) {
+        if (registration.running || Date.now() < dueAt) {
           armRegistration(connection, registration);
           return;
         }
@@ -266,13 +296,17 @@ export function createManagedRelayHost(
               registration.version,
               AbortSignal.timeout(8_000)
             );
+            registration.expiresAt = registrationExpiry(
+              registration.version,
+              result.leaseExpiresAt
+            );
             registration.failures = 0;
             registration.retryAt = 0;
             registration.dueAt =
               Date.now() +
               (registration.routeChanged
                 ? 0
-                : registrationDelay(result.leaseExpiresAt));
+                : registrationDelay(registration.expiresAt));
           } catch (error) {
             const hint =
               error instanceof RelayOperationError
@@ -289,13 +323,10 @@ export function createManagedRelayHost(
             armRegistration(connection, registration);
           }
         })();
+        // Observe expiry even if a refresh attempt is still in flight.
+        armRegistration(connection, registration);
       },
-      Math.ceil(
-        Math.max(
-          0,
-          Math.max(registration.dueAt, registration.retryAt) - Date.now()
-        )
-      )
+      Math.ceil(Math.max(0, nextAt - Date.now()))
     );
     timer.unref?.();
     registration.timer = timer;
@@ -377,6 +408,16 @@ export function createManagedRelayHost(
         address,
         verifiedPeerId: raw.remotePeer.toString(),
         initialAuthDeadlineMs: Date.now() + 9_000,
+        get registrationExpiresAt() {
+          return registrations.get(connection)?.expiresAt;
+        },
+        observeRegistration(listener) {
+          registrationObservers.set(connection, listener);
+          return () => {
+            if (registrationObservers.get(connection) === listener)
+              registrationObservers.delete(connection);
+          };
+        },
         async close() {
           if (closed) return;
           cleanup(connection);
@@ -550,9 +591,12 @@ export function createManagedRelayHost(
         rendezvousVersions.set(current, version);
         const previous = registrations.get(current);
         if (previous) cancelRegistration(previous);
+        const expiresAt = registrationExpiry(version, result.leaseExpiresAt);
         const registration: Registration = {
           version,
-          dueAt: Date.now() + registrationDelay(result.leaseExpiresAt),
+          expiresAt,
+          valid: previous?.valid ?? true,
+          dueAt: Date.now() + registrationDelay(expiresAt),
           failures: 0,
           retryAt: 0,
           running: false,

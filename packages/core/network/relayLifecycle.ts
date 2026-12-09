@@ -8,7 +8,7 @@ import {
 import * as log from "../logger.js";
 import {
   canAttemptNetwork,
-  combineNetworkSignals,
+  networkDialOptions,
   type NetworkActivity,
 } from "./networkActivity.js";
 
@@ -226,15 +226,7 @@ export class RelayLifecycle {
     runOnLimitedConnection: true;
     signal?: AbortSignal;
   } {
-    const timeout = this.options.dialTimeoutMs ?? 12_000;
-    const supportsTimeout =
-      typeof AbortSignal !== "undefined" &&
-      typeof (AbortSignal as any).timeout === "function";
-    const deadline = supportsTimeout ? AbortSignal.timeout(timeout) : undefined;
-    return {
-      runOnLimitedConnection: true,
-      signal: combineNetworkSignals(signal, deadline),
-    };
+    return networkDialOptions(signal, this.options.dialTimeoutMs);
   }
 
   private rendezvousOptions(signal?: AbortSignal) {

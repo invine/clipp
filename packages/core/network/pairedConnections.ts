@@ -9,6 +9,7 @@ import { canAttemptNetwork, type NetworkActivity } from "./networkActivity.js";
 
 const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 300_000, 900_000];
 const MAX_RETRY_DELAY_MS = 900_000;
+const MAX_DISCOVERED_ROUTES = 32;
 
 export type PairedPeer = {
   deviceId: string;
@@ -380,11 +381,13 @@ export function createPairedPeerConnectionManager(
   function peerDiscovered(peerId: string, targets: string[]): void {
     const state = retries.get(peerId);
     if (!state || stopped) return;
-    const added = targets.some(
+    const added = targets.filter(
       (target) => !state.discoveredTargets.includes(target)
     );
-    if (!added) return;
-    state.discoveredTargets = targets;
+    if (!added.length) return;
+    state.discoveredTargets = [
+      ...new Set([...state.discoveredTargets, ...added]),
+    ].slice(-MAX_DISCOVERED_ROUTES);
     refreshReachability([state]);
     if (canRun(state)) void queueAttempt(state, true, false);
   }

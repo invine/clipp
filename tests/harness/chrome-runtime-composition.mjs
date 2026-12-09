@@ -58,6 +58,8 @@ let reloads = 0;
 let lastGeneration;
 let offscreenCreations = 0;
 let offscreenClosures = 0;
+let holdNextOffscreenInit = false;
+let releaseOffscreenInit;
 let retainedRuntime;
 let remotePeer;
 const clipboardWrites = [];
@@ -87,6 +89,11 @@ globalThis.chrome = {
             runtimeGeneration: message.runtimeGeneration,
             transportOwner: message.transportOwner,
           };
+          if (holdNextOffscreenInit) {
+            holdNextOffscreenInit = false;
+            releaseOffscreenInit = () => callback?.({ ok: true, peers: [] });
+            return Promise.resolve();
+          }
         }
         if (message.action === "getPeers" && failPeerRead) {
           callback?.({ ok: false, error: "fixture_peer_read_failed" });
@@ -344,14 +351,25 @@ async function run() {
 
     offscreen = false;
     retainedRuntime = undefined;
-    assert.equal(
-      (await ask({ type: "getRuntimeState" })).state.connectionStateKnown,
-      true
-    );
+    holdNextOffscreenInit = true;
+    const interrupted = ask({ type: "getStatus" });
+    try {
+      await waitFor(() => releaseOffscreenInit);
+      offscreen = false;
+      retainedRuntime = undefined;
+      assert.equal(
+        (await ask({ type: "getRuntimeState" })).state.connectionStateKnown,
+        true,
+        "another activation must initialize the replacement while the old reply is pending"
+      );
+    } finally {
+      releaseOffscreenInit?.();
+      await interrupted;
+    }
     assert.equal(
       offscreenCreations,
-      2,
-      "activation must recover a lost document"
+      3,
+      "activation must recover both lost documents"
     );
     assert.notEqual(
       lastGeneration,

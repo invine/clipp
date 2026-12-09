@@ -65,6 +65,7 @@ export async function createClipboardNode(
     enableWebRTCDirect?: boolean;
     enableDCUtR?: boolean;
     onDCUtRAttempt?: (peerId: string) => void;
+    canUpgradeRelayConnection?: () => boolean;
     dcutrTimeoutMs?: number;
     dcutrRetries?: number;
     enableTcp?: boolean;
@@ -261,6 +262,7 @@ export async function createClipboardNode(
             const original = service?.[method]?.bind(service);
             if (!original) continue;
             service[method] = async (connection: any) => {
+              if (options.canUpgradeRelayConnection?.() === false) return;
               options.onDCUtRAttempt?.(
                 connection?.remotePeer?.toString?.() ?? ""
               );

@@ -30,3 +30,19 @@ export function combineNetworkSignals(
   }
   return controller.signal;
 }
+
+/** Shared deadline for opening an application or relay connection. */
+export function networkDialOptions(
+  signal?: AbortSignal,
+  timeoutMs = 12_000
+): { runOnLimitedConnection: true; signal?: AbortSignal } {
+  const timeout =
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  return {
+    runOnLimitedConnection: true,
+    signal: combineNetworkSignals(signal, timeout),
+  };
+}
