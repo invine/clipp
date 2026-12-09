@@ -97,6 +97,7 @@ public final class BackgroundContinuityService extends Service {
     private BackgroundContinuityDiagnostics diagnostics;
     private BackgroundPeerHostProbe peerHostProbe;
     private ServicePeerEngine servicePeerEngine;
+    private ServicePeerNetworkActivity servicePeerNetworkActivity;
     private boolean destroying;
 
     private final Runnable heartbeatWatchdog = new Runnable() {
@@ -259,6 +260,9 @@ public final class BackgroundContinuityService extends Service {
                         notifyServiceStarted();
                         ServicePeerEngine.signalActive("activityState", MainActivity.peerActivityState());
                     }, this::peerWorkerEnded);
+                servicePeerNetworkActivity = new ServicePeerNetworkActivity(
+                    this, handler, servicePeerEngine::setNetworkActivity);
+                servicePeerNetworkActivity.start();
                 servicePeerEngine.start();
                 return START_NOT_STICKY;
             }
@@ -308,11 +312,19 @@ public final class BackgroundContinuityService extends Service {
     }
 
     private void stopPeerWorker(Runnable complete) {
+        stopPeerNetworkActivity();
         if (servicePeerEngine == null) complete.run();
         else servicePeerEngine.stop(complete);
     }
 
+    private void stopPeerNetworkActivity() {
+        if (servicePeerNetworkActivity == null) return;
+        servicePeerNetworkActivity.close();
+        servicePeerNetworkActivity = null;
+    }
+
     private void peerWorkerEnded(boolean failure) {
+        stopPeerNetworkActivity();
         servicePeerEngine = null;
         if (!failure || destroying) return;
         running = false;
