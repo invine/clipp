@@ -1,3 +1,4 @@
+import { combineNetworkSignals } from "./networkActivity.js";
 import { createClipboardNode } from "./node.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { EventBus } from "./events.js";
@@ -74,6 +75,8 @@ export type Libp2pMessagingOptions = {
   relayAddresses?: string[];
   enableWebRTCDirect?: boolean;
   enableDCUtR?: boolean;
+  /** Report discovery to the paired connection owner instead of dialing it here. */
+  schedulePeerDiscovery?: boolean;
   onDCUtRAttempt?: (peerId: string) => void;
   dcutrTimeoutMs?: number;
   dcutrRetries?: number;
@@ -136,6 +139,10 @@ class Libp2pMessagingTransport implements MessagingTransport {
     ReturnType<typeof setTimeout>
   >();
   private readonly discoveryDialing = new Set<string>();
+  private readonly peerDiscoveryBus = new EventBus<{
+    peerId: string;
+    targets: string[];
+  }>();
   private readonly connectedPeerIds = new Set<string>();
   private readonly observedConnectionPaths = new Map<
     string,
@@ -473,7 +480,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     }
   }
 
-  async connect(target: string): Promise<void> {
+  async connect(target: string, signal?: AbortSignal): Promise<void> {
     if (!this.node || !this.started) {
       throw new Error("messaging_not_started");
     }
@@ -481,7 +488,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       throw new Error("invalid_target");
     }
 
+    const node = this.node;
     const peerId = await this.targetPeerId(target);
+    const assertEligible = async () => {
+      if (
+        signal &&
+        peerId &&
+        this.opts.isPeerKnown &&
+        !(await this.opts.isPeerKnown(peerId))
+      )
+        throw new Error("peer_not_active");
+      signal?.throwIfAborted();
+      if (!this.started || this.node !== node)
+        throw new Error("messaging_not_started");
+    };
+    await assertEligible();
     const targetPath = connectionPathForAddr(target);
     const dialContext = {
       peerId,
@@ -509,13 +530,14 @@ class Libp2pMessagingTransport implements MessagingTransport {
     if (target.startsWith("/")) {
       if (!this.eligibleDialAddresses([target]).includes(target))
         throw new Error("no_eligible_address");
-      dialedConnection = await this.node.dial(
+      dialedConnection = await node.dial(
         ensureLegacyMultiaddrApi(multiaddr(target)),
         {
-          ...this.dialOptions(),
+          ...this.dialOptions(signal),
           force: existing?.hasRelay === true && targetPath === "direct",
         }
       );
+      signal?.throwIfAborted();
       assertDialedPeer(dialedConnection, peerId);
       this.observePeerConnection(dialedConnection, "dial result", dialContext);
       if (peerId)
@@ -524,7 +546,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     }
 
     const peerIdObject = await peerIdObjectForTarget(target);
-    const storedPeer = await this.node.peerStore
+    const storedPeer = await node.peerStore
       ?.get?.(peerIdObject)
       .catch(() => undefined);
     const allStoredTargets = (storedPeer?.addresses ?? [])
@@ -545,10 +567,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
     });
     let lastError: unknown;
     for (const storedTarget of storedTargets) {
+      await assertEligible();
       try {
-        const connection = await this.node.dial(
+        const connection = await node.dial(
           ensureLegacyMultiaddrApi(multiaddr(storedTarget)),
-          { ...this.dialOptions(), force: true }
+          { ...this.dialOptions(signal), force: true }
         );
         assertDialedPeer(connection, peerId);
         dialedConnection = connection;
@@ -561,8 +584,13 @@ class Libp2pMessagingTransport implements MessagingTransport {
       if (allStoredTargets.length > 0 && storedTargets.length === 0)
         throw new Error("no_eligible_address");
       if (storedTargets.length > 0 && lastError) throw lastError;
-      dialedConnection = await this.node.dial(peerIdObject, this.dialOptions());
+      await assertEligible();
+      dialedConnection = await node.dial(
+        peerIdObject,
+        this.dialOptions(signal)
+      );
     }
+    signal?.throwIfAborted();
     assertDialedPeer(dialedConnection, peerId);
     this.observePeerConnection(dialedConnection, "dial result", dialContext);
     if (peerId)
@@ -602,6 +630,38 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
   onPeerDisconnected(cb: (peerId: string) => void): void {
     this.disconnectBus.on(cb);
+  }
+
+  subscribePeerReachability(cb: (peerId: string) => void): () => void {
+    const unsubscribeConnect = this.connectBus.on(cb);
+    const unsubscribeDisconnect = this.disconnectBus.on(cb);
+    return () => {
+      unsubscribeConnect();
+      unsubscribeDisconnect();
+    };
+  }
+
+  subscribePeerDiscovery(
+    cb: (peerId: string, targets: string[]) => void
+  ): () => void {
+    return this.peerDiscoveryBus.on(({ peerId, targets }) =>
+      cb(peerId, targets)
+    );
+  }
+
+  subscribeRelayReachability(cb: (peerIds: string[]) => void): () => void {
+    const publish = (addrs: string[]) => {
+      cb(
+        dedupeStrings(
+          addrs.flatMap((addr) => {
+            const id = addr.match(/\/p2p\/([^/]+)\/p2p-circuit(?:\/|$)/)?.[1];
+            return id ? [id] : [];
+          })
+        )
+      );
+    };
+    publish(this.selfMultiaddrs());
+    return this.selfPeerUpdateBus.on(publish);
   }
 
   onRelayConnectionChanged(cb: () => void): void {
@@ -918,21 +978,29 @@ class Libp2pMessagingTransport implements MessagingTransport {
     await this.peerRecordWrite;
   }
 
-  async refreshPeerRecord(peerId: string): Promise<void> {
+  async refreshPeerRecord(peerId: string, signal?: AbortSignal): Promise<void> {
     if (!this.node || !this.started) throw new Error("messaging_not_started");
-    if (await this.opts.isPeerRevoked?.(peerId))
+    if (signal && this.opts.isPeerKnown) {
+      if (!(await this.opts.isPeerKnown(peerId)))
+        throw new Error("peer_not_active");
+    } else if (await this.opts.isPeerRevoked?.(peerId)) {
       throw new Error("revoked_peer");
+    }
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(
+      this.opts.rendezvousTimeoutMs ?? this.opts.dialTimeoutMs ?? 12_000
+    );
     const managedRecord = await this.managedHost?.lookupPeer(
       peerId,
-      AbortSignal.timeout(
-        this.opts.rendezvousTimeoutMs ?? this.opts.dialTimeoutMs ?? 12_000
-      )
+      combineNetworkSignals(signal, timeout) ?? timeout
     );
+    signal?.throwIfAborted();
     if (managedRecord) {
       await this.importSignedPeerRecord(peerId, managedRecord);
       return;
     }
     await this.relayLifecycle.lookupPeer(peerId, async (peer, record) => {
+      signal?.throwIfAborted();
       try {
         await this.importSignedPeerRecord(peer, record);
         return true;
@@ -995,6 +1063,13 @@ class Libp2pMessagingTransport implements MessagingTransport {
       return;
     }
 
+    if (this.opts.schedulePeerDiscovery) {
+      const routes = targets.filter((target) => target.startsWith("/"));
+      if (routes.length)
+        this.peerDiscoveryBus.emit({ peerId, targets: routes });
+      return;
+    }
+
     this.discoveryDialing.add(peerId);
     log.debug("Discovered peer", { peerId, targets });
     try {
@@ -1022,7 +1097,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     return this.dialOptions();
   }
 
-  private dialOptions(): {
+  private dialOptions(signal?: AbortSignal): {
     runOnLimitedConnection: true;
     signal?: AbortSignal;
   } {
@@ -1030,11 +1105,12 @@ class Libp2pMessagingTransport implements MessagingTransport {
     const supportsTimeout =
       typeof AbortSignal !== "undefined" &&
       typeof (AbortSignal as any).timeout === "function";
+    const timeout = supportsTimeout
+      ? AbortSignal.timeout(dialTimeoutMs)
+      : undefined;
     return {
       runOnLimitedConnection: true,
-      ...(supportsTimeout
-        ? { signal: (AbortSignal as any).timeout(dialTimeoutMs) }
-        : {}),
+      signal: combineNetworkSignals(signal, timeout),
     };
   }
 

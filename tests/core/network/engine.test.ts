@@ -1094,6 +1094,38 @@ describe("Libp2pMessagingTransport", () => {
     expect(node.dial).toHaveBeenCalledTimes(1);
   });
 
+  it("offers authorized discovery routes to the reconnect owner without an eager dial", async () => {
+    const transport = createLibp2pMessagingTransport({
+      isPeerKnown: async (peerId) => peerId === "peer-1",
+      schedulePeerDiscovery: true,
+    });
+    await transport.start();
+    const node = await createClipboardNode.mock.results[0].value;
+    const discovered = eventHandlers.get("peer:discovery")?.[0];
+    const offer = jest.fn();
+    const unsubscribe = transport.subscribePeerDiscovery?.(offer);
+    const address = "/ip4/127.0.0.1/tcp/1/ws/p2p/peer-1";
+
+    discovered?.({
+      detail: {
+        id: { toString: () => "peer-1" },
+        multiaddrs: [address],
+      },
+    });
+    discovered?.({
+      detail: {
+        id: { toString: () => "unknown" },
+        multiaddrs: ["/ip4/127.0.0.1/tcp/1/ws/p2p/unknown"],
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(offer).toHaveBeenCalledWith("peer-1", [address]);
+    expect(offer).toHaveBeenCalledTimes(1);
+    expect(node.dial).not.toHaveBeenCalled();
+    unsubscribe?.();
+    await transport.stop();
+  });
+
   it("dials direct discovery targets when an existing peer connection is relay-only", async () => {
     const relay = "/ip4/127.0.0.1/tcp/9999/ws/p2p/relay";
     const transport = createLibp2pMessagingTransport({

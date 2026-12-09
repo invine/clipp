@@ -543,6 +543,17 @@ async function sendOffscreen<T = any>(
   });
 }
 
+identitySvc.onMembershipChanged(() => {
+  if (identityWork.isFenced()) return;
+  void chrome.runtime
+    .sendMessage({
+      target: "offscreen",
+      action: "pairedMembershipChanged",
+      runtimeGeneration: identityWork.generation(),
+    })
+    .catch(() => undefined);
+});
+
 const extensionClipboard = createExtensionClipboardBridge((request) =>
   sendOffscreen(request)
 );
@@ -1696,7 +1707,13 @@ chrome.runtime.onMessage.addListener(
       }
       Promise.all([historyPolicyReady, autoSyncReady])
         .then(() => clipboard.processLocalText(msg.text, { shareNow: true }))
-        .then(() => sendResponse({ ok: true }))
+        .then((clip) => {
+          if (clip)
+            void sendOffscreen({ action: "connectPairedPeers" }).catch(
+              () => undefined
+            );
+          sendResponse({ ok: true });
+        })
         .catch((error) =>
           sendResponse({ ok: false, error: (error as Error).message })
         );

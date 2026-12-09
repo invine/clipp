@@ -63,9 +63,10 @@ export interface MessagingTransport {
    * Establish a best-effort connection to a peer without opening an application
    * protocol stream.
    *
-   * `target` can be a peer id or a multiaddr string - the concrete transport decides.
+   * `target` can be a peer id or a multiaddr string. A supplied signal scopes
+   * this to a cancellable Active Member reconnect.
    */
-  connect(target: string): Promise<void>;
+  connect(target: string, signal?: AbortSignal): Promise<void>;
 
   /** Close authenticated connections to a peer after an invalid unknown-peer message. */
   disconnect?(peerId: string): Promise<void>;
@@ -80,6 +81,14 @@ export interface MessagingTransport {
 
   onPeerConnected(cb: (peerId: string) => void): void;
   onPeerDisconnected(cb: (peerId: string) => void): void;
+  /** Observes peer path changes and loss until the returned unsubscribe is called. */
+  subscribePeerReachability?(cb: (peerId: string) => void): () => void;
+  /** Supplies discovered addresses for authorized peers to the reconnect owner. */
+  subscribePeerDiscovery?(
+    cb: (peerId: string, targets: string[]) => void
+  ): () => void;
+  /** Observes usable circuit routes identified by the configured relay Peer IDs. */
+  subscribeRelayReachability?(cb: (peerIds: string[]) => void): () => void;
   onRelayConnectionChanged?(cb: () => void): void;
 
   /**
@@ -108,7 +117,7 @@ export interface MessagingTransport {
   forgetPeer?(peerId: string): Promise<void>;
 
   /** Looks up, verifies, imports, and persists one peer's latest reachability record. */
-  refreshPeerRecord?(peerId: string): Promise<void>;
+  refreshPeerRecord?(peerId: string, signal?: AbortSignal): Promise<void>;
 }
 
 export interface StreamingMessagingTransport extends MessagingTransport {

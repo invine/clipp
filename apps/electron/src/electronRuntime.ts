@@ -515,6 +515,7 @@ async function composeElectronRuntime(
       }
     : undefined;
   let transport = createLibp2pMessagingTransport({
+    schedulePeerDiscovery: true,
     peerId,
     privateKey,
     relayAddresses,
@@ -539,7 +540,12 @@ async function composeElectronRuntime(
         if (!managedHost) throw new Error("messaging_not_started");
         return managedHost;
       },
-      onStateChange: () => {
+      onStateChange: (states) => {
+        pairedConnections.setUsableRelayRoutes(
+          states
+            .filter((state) => state.status === "ready")
+            .map((state) => state.peerId ?? state.key)
+        );
         void emitState();
       },
     })
@@ -553,6 +559,8 @@ async function composeElectronRuntime(
   let pairedConnections = createPairedPeerConnectionManager({
     transport,
     getPairedPeers: activeMemberReconnectPeers(identitySvc),
+    onMembershipChanged: (listener) =>
+      identitySvc.onMembershipChanged(listener),
   });
   let messagingStarted = false;
 
@@ -928,6 +936,7 @@ async function composeElectronRuntime(
     identityWork.assertOpen(generation);
     messagingStarted = false;
     transport = createLibp2pMessagingTransport({
+      schedulePeerDiscovery: true,
       peerId,
       privateKey,
       relayAddresses,
@@ -943,6 +952,8 @@ async function composeElectronRuntime(
     pairedConnections = createPairedPeerConnectionManager({
       transport,
       getPairedPeers: activeMemberReconnectPeers(identitySvc),
+      onMembershipChanged: (listener) =>
+        identitySvc.onMembershipChanged(listener),
     });
     bindTransportHandlers(transport);
     runtimeNetwork.bindCurrent();
@@ -1743,9 +1754,13 @@ async function composeElectronRuntime(
   });
 
   handleRuntime("clipp:share-now", async () => {
-    await clipboardSvc.processLocalText(clipboard.readText() ?? "", {
-      shareNow: true,
-    });
+    const clip = await clipboardSvc.processLocalText(
+      clipboard.readText() ?? "",
+      {
+        shareNow: true,
+      }
+    );
+    if (clip) void pairedConnections.reconnectNow();
     await emitState();
     return { ok: true };
   });
