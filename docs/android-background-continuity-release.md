@@ -5,10 +5,10 @@ Android Background Continuity is experimental and best-effort. This document is 
 ## Product boundary
 
 - The experiment is opt-in and available on Android 12 (API 31) or later. Clipp remains installable with its existing foreground behavior below API 31.
-- The foreground service keeps the existing Activity-owned WebView process more important; it cannot reconstruct that runtime and owns no Clipp network or domain state.
-- The active service holds one partial CPU wake lock to mitigate screen-off suspension. It releases the lock on every stop and destruction path. This can materially increase battery use and remains an experiment rather than a continuity guarantee.
+- On supported Android builds, the foreground service owns the peer worker independently of the Activity. On builds without that worker, Background Continuity uses the existing Activity-owned WebView.
+- The service allows the CPU to sleep between transfers. It requests no partial wake lock or periodic wakeup. The legacy Activity heartbeat timeout counts CPU uptime so suspension alone does not expire it.
 - Clipboard capture is allowed only while the Activity is resumed and its window is focused. The service never reads the clipboard.
-- Android and OEM lifecycle control can interrupt the WebView and network during Doze, process pressure, task removal, Task Manager stop, force-stop, or reboot.
+- Doze and OEM power controls can interrupt network access. When execution and connectivity return to a running worker, it reconnects and reconciles eligible Clipboard History. Process pressure, task removal, Task Manager stop, force-stop, and reboot can end the runtime.
 - Connected requires a usable authenticated Active Member connection. A running service or relay reservation is insufficient.
 - Application-level notification blocking, channel blocking, or runtime permission denial degrades reconnect alerts but does not block opt-in or count as a background-runtime failure.
 - Three observed heartbeat-loss failures label the configuration limited and reveal battery-management troubleshooting. Clipp never requests a battery exemption during universal onboarding.
@@ -58,8 +58,8 @@ Coverage is deliberately split at the settled seams:
 | API 31+ opt-in, service startup acknowledgement and visible-boundary retry, all notification states/actions, effective notification availability, usable Trusted Device count, heartbeat loss, focus-gated capture, Home/screen-off, task-removal and reboot policy | `tests/android/backgroundContinuity.test.ts`                                               |
 | durable selected-text/Sharesheet actions, distinct event identity, newest-only pending live application, at-most-once resume retry, Auto Sync/history/rotation cancellation                                                                                         | `tests/android/clipContinuity.test.ts`                                                     |
 | historical reconciliation never writes the system clipboard                                                                                                                                                                                                         | `tests/core/sync/historyReconciliation.test.ts` and runtime conformance tests              |
-| Android discovery and cold/warm ingress                                                                                                                                                                                                                             | `BackgroundContinuityManifestTest` on each selected API 31, 33, 34, 35, and 36 emulator    |
-| native foreground notification/actions, service-lifetime partial wake-lock acquisition/release, heartbeat expiry, task removal, reboot notification, version-appropriate notification degradation, payload-free diagnostics                                         | `BackgroundContinuityLifecycleTest` on each selected API 31, 33, 34, 35, and 36 emulator   |
+| Android discovery, absence of wake-lock permission, and cold/warm ingress                                                                                                                                                                                           | `BackgroundContinuityManifestTest` on each selected API 31, 33, 34, 35, and 36 emulator    |
+| native foreground notification/actions, absence of a partial wake lock while waiting and paused, heartbeat expiry, task removal, reboot notification, version-appropriate notification degradation, payload-free diagnostics                                        | `BackgroundContinuityLifecycleTest` on each selected API 31, 33, 34, 35, and 36 emulator   |
 | 512-event bound, schema allowlist, notification availability independent of the failure counter, repeated-failure qualification                                                                                                                                     | `BackgroundContinuityDiagnosticsTest` on each selected API 31, 33, 34, 35, and 36 emulator |
 
 Do not substitute instrumentation compilation for the selected-device matrix. Record every API result in ticket 04. Notification blocking is exercised on API 31–32-compatible paths; runtime notification-permission denial is exercised on API 33 and later. Task Manager Stop is required only where the platform exposes it, but every API must preserve the user-stop invariant.
@@ -81,7 +81,7 @@ Run background continuity for at least eight continuous hours. During the run ex
 
 For each transition, record only timestamp, action, observed notification/status, reconnect duration, pending counts/presence, and pass/fail. Verify the exported diagnostic schema before attaching it.
 
-For configurations previously observed losing the WebView after screen-off, perform an A/B run with the pre-wake-lock and wake-lock builds under the same battery and network conditions. Record time to the first heartbeat expiry and battery-level change over the same duration. Treat an improvement as configuration-specific evidence, not proof that the wake lock defeats every OEM or Android lifecycle restriction.
+For each physical configuration, compare Background Continuity off, the prior build with it enabled, and the candidate with it enabled. Keep the unplugged duration, workload, paired devices, network and power policy matched. Record whole-phone battery and charge-counter change, partial wake-lock time attributable to Clipp, CPU suspend time, and live receipt and history recovery after wake. Measure the first usable Trusted Device connection and Clip receipt while locked and before opening Clipp.
 
 The run passes only if:
 
@@ -93,7 +93,7 @@ The run passes only if:
 - notification Stop, task removal, Task Manager stop, force-stop, and reboot respect their documented restart boundaries; and
 - notifications, logs, and diagnostics contain none of the prohibited content or identity fields.
 
-An immortal socket is not required. Accurate state, bounded recovery, durable explicit actions, and privacy are required. If the foreground service repeatedly fails to preserve the Activity-owned WebView on a selected device, classify that observed configuration as **limited** or **unsupported** and do not weaken the gate. Experimental API 31+ availability alone is never a qualified-support claim.
+An immortal socket is not required. Accurate state, bounded recovery, durable explicit actions, and privacy are required. If a running worker repeatedly fails to recover after execution and connectivity return on a selected device, classify that observed configuration as **limited** or **unsupported**. Experimental API 31+ availability alone is never a qualified-support claim.
 
 ## Google Play foreground-service declaration draft
 
@@ -107,11 +107,11 @@ Authoritative references:
 
 Suggested declaration:
 
-**Functionality:** Clipp's core purpose is peer-to-peer text and URL continuity among a user's Trusted Devices. After the user explicitly enables experimental, best-effort Android Background Continuity on Android 12+, a foreground-service companion keeps Clipp's already-running, Activity-owned peer connection available while Android permits it. Android 14 and later use the declared `remoteMessaging` service type; Android 12 and 13 use the compatible legacy foreground-service start. This lets newly received live text reach Android and lets explicitly shared text remain available to the user's other devices. The service does not read the Android clipboard, create a second network client, or collect telemetry.
+**Functionality:** Clipp's core purpose is peer-to-peer text and URL continuity among a user's Trusted Devices. After the user explicitly enables experimental, best-effort Android Background Continuity on Android 12+, a foreground service runs Clipp's peer worker independently of the Activity on supported builds. Android 14 and later use the declared `remoteMessaging` service type; Android 12 and 13 use the compatible legacy foreground-service start. This lets newly received live text reach Android and lets explicitly shared text remain available to the user's other devices. The Activity remains the only clipboard capture owner, and only one runtime owns the network at a time. The service collects no telemetry.
 
 **User initiation and visibility:** The mode is disabled by default and starts only from a visible in-app opt-in after reliability, privacy, notification, battery, and clipboard-focus limits are explained. Android shows an ongoing, content-free status notification with Pause, Resume, Stop, and reopen actions. Stop disables the persisted opt-in before ending the service.
 
-**Impact of deferral or interruption:** Deferral or interruption makes Trusted Devices temporarily unreachable, delays live cross-device text continuity, and can require the user to reopen Clipp. Accepted explicit shares remain durable locally for later normal delivery. The app never claims delivery or connectivity while the Activity-owned runtime is absent.
+**Impact of deferral or interruption:** Deferral or interruption makes Trusted Devices temporarily unreachable, delays live cross-device text continuity, and can require the user to reopen Clipp. Accepted explicit shares remain durable locally for later normal delivery. The notification reports connectivity only when the running peer engine has a usable Trusted Device connection.
 
 **Demonstration video:** Show first launch with the setting disabled; open the explanatory setting; opt in; show the ongoing notification and state changes with a connected Trusted Device; use Pause, Resume, and Stop; reopen and explicitly restart; show selected-text or Sharesheet ingress; then demonstrate runtime loss producing Disconnected/reconnect guidance without showing any Clip value or identity.
 
