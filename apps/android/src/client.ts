@@ -648,6 +648,8 @@ export class AndroidClient {
         this.pairedConnections = createPairedPeerConnectionManager({
           transport: this.transport,
           getPairedPeers: activeMemberReconnectPeers(this.identitySvc),
+          onMembershipChanged: (listener) =>
+            this.identitySvc.onMembershipChanged(listener),
         });
       }
       return;
@@ -671,6 +673,7 @@ export class AndroidClient {
     });
     this.workFence.assertOpen();
     this.transport = createLibp2pMessagingTransport({
+      schedulePeerDiscovery: true,
       peerId,
       privateKey,
       relayAddresses,
@@ -702,6 +705,8 @@ export class AndroidClient {
     this.pairedConnections = createPairedPeerConnectionManager({
       transport: this.transport,
       getPairedPeers: activeMemberReconnectPeers(this.identitySvc),
+      onMembershipChanged: (listener) =>
+        this.identitySvc.onMembershipChanged(listener),
     });
     this.membershipReconciler = createMembershipReconciler({
       transport: this.transport,
@@ -912,11 +917,14 @@ export class AndroidClient {
             ? clip
             : null;
         },
-        captureExplicitText: (action) =>
-          this.clipboard.processLocalText(action.text, {
+        captureExplicitText: async (action) => {
+          const clip = await this.clipboard.processLocalText(action.text, {
             shareNow: true,
             event: action.event,
-          }),
+          });
+          if (clip) void this.pairedConnections?.reconnectNow();
+          return clip;
+        },
         showExplicitTextFeedback: (state) =>
           this.backgroundNative.showExplicitTextFeedback(state),
         readPendingClipboardApplication: () =>
@@ -1162,26 +1170,16 @@ export class AndroidClient {
           void controller?.connectionLost(state.key, connection);
       }
     });
-    let readyRelays = new Set<string>();
     const adapter = createAndroidManagedRelayAdapter(
       host,
       this.relayAuth,
       this.relaySecrets,
       (states) => {
-        const previouslyReady = readyRelays;
-        readyRelays = new Set(
+        this.pairedConnections?.setUsableRelayRoutes(
           states
             .filter((state) => state.status === "ready")
-            .map((state) => state.key)
+            .map((state) => state.peerId ?? state.key)
         );
-        // The startup pass covers relays already ready when networking starts.
-        // A later registration makes new circuit routes usable immediately.
-        if (
-          this.networkReady &&
-          [...readyRelays].some((key) => !previouslyReady.has(key))
-        ) {
-          void this.pairedConnections?.reconnectNow();
-        }
         void this.emitState();
       },
       {
@@ -2092,7 +2090,10 @@ export class AndroidClient {
   async shareCurrentClipboard() {
     this.assertIdentityWorkReady();
     const text = await this.workFence.run(() => this.readHostClipboard());
-    await this.clipboard.processLocalText(text, { shareNow: true });
+    const clip = await this.clipboard.processLocalText(text, {
+      shareNow: true,
+    });
+    if (clip) void this.pairedConnections?.reconnectNow();
     await this.emitState();
   }
 }

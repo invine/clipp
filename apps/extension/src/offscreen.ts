@@ -128,6 +128,7 @@ async function initMessaging(
   runtimeRegisteredProtocols.clear();
   runtimeRegisteredStreamProtocols.clear();
   transport = createLibp2pMessagingTransport({
+    schedulePeerDiscovery: true,
     peerId,
     privateKey,
     relayAddresses: relays,
@@ -215,6 +216,11 @@ async function initMessaging(
         runtimeGeneration: () => runtimeGeneration,
         acceptanceTransport,
         onStateChange: (states) => {
+          pairedConnections?.setUsableRelayRoutes(
+            states
+              .filter((state) => state.status === "ready")
+              .map((state) => state.peerId ?? state.key)
+          );
           void chrome.runtime
             .sendMessage({
               source: "offscreen",
@@ -515,8 +521,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       return;
     }
+    if (msg.action === "pairedMembershipChanged") {
+      pairedConnections?.membershipChanged();
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.action === "connectPairedPeers") {
-      await pairedConnections?.reconnectNow();
+      void pairedConnections?.reconnectNow();
       sendResponse({ ok: true });
       return;
     }
