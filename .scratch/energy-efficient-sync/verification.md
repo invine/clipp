@@ -81,4 +81,12 @@ The Chrome process-tree CPU sample rates were 19–37 seconds/hour with extensio
 
 ## Physical measurement
 
-ADB reported no attached physical Android device. The Android disabled, baseline, and candidate eight-hour unplugged runs remain outstanding. Physical battery delta, CPU suspend time, and real-time delivery and recovery latency remain unmeasured. The [measurement plan](./spec.md#energy-and-delivery-evidence) describes the matched Android, Electron, and Chrome runs.
+The first physical Android control ran on a OnePlus 7 Pro (GM1917, Android 12 / API 31, OxygenOS GM1917_11_H.41). The isolated baseline app had Background Continuity off and retained one paired synthetic member. The peer was offline throughout the interval, and the operator temporarily stopped regular Clipp. Before the interval, the test Clip arrived once with both peers connected.
+
+| Physical Android phase                    | Duration      | Battery level | Charge counter     |
+| ----------------------------------------- | ------------- | ------------- | ------------------ |
+| Baseline build, Background Continuity off | 8 h 4 min 9 s | 100% to 97%   | 4,000 to 3,880 mAh |
+| Baseline build, Background Continuity on  | Pending       |               |                    |
+| Candidate build, Background Continuity on | Pending       |               |                    |
+
+The control is one whole-phone observation. BatteryStats recorded full Doze about 1 h 5 min into the interval and recorded zero Clipp Background Continuity wake-lock acquisitions. Android reported no charging when the endpoint was captured. The 3 percentage-point and 120 mAh decreases are the control readings. Incremental drain, physical CPU suspend duration, and delivery and recovery timing remain open. See the [measurement plan](./spec.md#energy-and-delivery-evidence).

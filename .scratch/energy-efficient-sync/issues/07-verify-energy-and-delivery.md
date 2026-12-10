@@ -14,4 +14,4 @@
 
 ## Comments
 
-The [verification record](../verification.md) contains the matched loopback timings, the Electron and Chrome work samples, and the isolated runtime checks. No physical Android device was attached. The unplugged control, baseline, and candidate runs and real-device delivery and recovery measurements remain open. The short desktop CPU trials remain inconclusive.
+The [verification record](../verification.md) contains one physical OnePlus control. The battery dropped 3 percentage points and the charge counter fell 120 mAh over 8 h 4 min 9 s with Background Continuity off. Both background-on runs and the physical recovery measurements remain open. The desktop CPU pilots remain inconclusive.
