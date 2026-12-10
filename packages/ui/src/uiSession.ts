@@ -102,7 +102,10 @@ export function createUiSession() {
     if (task?.kind === "clip-details" && task.entity)
       return { kind: "clip-details", entity: task.entity };
     if (state.destination === "settings")
-      return { kind: "settings", category: state.settingsCategory };
+      return {
+        kind: "settings",
+        category: state.settingsCategory ?? undefined,
+      };
     return { kind: state.destination };
   };
   const occupied = () =>

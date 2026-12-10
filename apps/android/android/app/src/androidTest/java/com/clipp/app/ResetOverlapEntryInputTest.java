@@ -200,11 +200,16 @@ public final class ResetOverlapEntryInputTest {
         assertTrue(initial.getBoolean("backgroundStateKnown"));
         assertTrue("This partial journey does not enable background mode", !initial.getBoolean("backgroundEnabled"));
         openDestination("Settings");
-        openSettingsCategory("general");
-        select("document.querySelector('select[aria-label=\"Appearance\"]')", "Dark", "dark");
-        select("document.querySelector('select#auto-sync')", "Disabled — keep Clips local", "disabled");
+        web.openSettingsSection("Appearance");
+        tap(web.button("Dark"));
+        awaitUi("dark appearance saved", "(" + web.button("Dark") + ")?.getAttribute('aria-pressed') === 'true'");
+        web.openSettingsSection("General");
+        String autoSync = "document.querySelector('#auto-sync')";
+        awaitUi("Auto Sync ready", "!!(" + autoSync + ") && !(" + autoSync + ").disabled");
+        if ("true".equals(web.evaluate("(" + autoSync + ").getAttribute('aria-checked')"))) tap(autoSync);
+        awaitUi("Auto Sync disabled", "(" + autoSync + ").getAttribute('aria-checked') === 'false' && !(" + autoSync + ").hasAttribute('aria-busy')");
         select("document.querySelector('select[aria-label=\"Keep unpinned history\"]')", "7 days", String.valueOf(WEEK_MS));
-        openSettingsCategory("advanced");
+        web.openSettingsSection("Advanced");
         select("document.querySelector('select[aria-label=\"Clip Sharing Lifetime\"]')", "1 hour", String.valueOf(HOUR_MS));
         openDestination("Devices");
         tap(web.button("Rename this device"));
@@ -379,16 +384,12 @@ public final class ResetOverlapEntryInputTest {
 
     private void assertSavedSettingsUi() throws Exception {
         openDestination("Settings");
-        openSettingsCategory("general");
-        awaitUi("General settings survived reset", "document.querySelector('select[aria-label=\"Appearance\"]')?.value === 'dark' && document.querySelector('select#auto-sync')?.value === 'disabled' && document.querySelector('select[aria-label=\"Keep unpinned history\"]')?.value === '604800000'");
-        openSettingsCategory("advanced");
+        web.openSettingsSection("Appearance");
+        awaitUi("appearance survived reset", "(" + web.button("Dark") + ")?.getAttribute('aria-pressed') === 'true'");
+        web.openSettingsSection("General");
+        awaitUi("General settings survived reset", "document.querySelector('#auto-sync')?.getAttribute('aria-checked') === 'false' && document.querySelector('select[aria-label=\"Keep unpinned history\"]')?.value === '604800000'");
+        web.openSettingsSection("Advanced");
         awaitUi("Advanced sharing lifetime survived reset", "document.querySelector('select[aria-label=\"Clip Sharing Lifetime\"]')?.value === '3600000'");
-    }
-
-    private void openSettingsCategory(String category) throws Exception {
-        assertTrue("Only fixed Settings categories", Arrays.asList("general", "advanced").contains(category));
-        tap("document.querySelector('[data-session-focus=\"settings-category:" + category + "\"]')");
-        awaitUi("selected Settings category", "document.querySelector('[data-session-focus=\"settings-category:" + category + "\"]')?.getAttribute('aria-current') === 'page'");
     }
 
     private JSONObject awaitFirstProgress(long deadline) throws Exception {

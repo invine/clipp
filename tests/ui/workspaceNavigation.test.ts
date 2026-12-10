@@ -566,14 +566,18 @@ it("organizes routine settings, connections, and advanced tasks by session categ
       })
     );
   const general = render();
-  expect(general).toContain('aria-label="Settings categories"');
-  expect(general).toMatch(/aria-current="location"[^>]*>General/);
+  expect(general).not.toContain('aria-label="Settings categories"');
+  expect(general).toMatch(
+    /<button[^>]*aria-expanded="true"[^>]*data-session-focus="settings:general"/
+  );
   expect(general).toContain('data-settings-panel="general"');
   expect(general).toContain('data-settings-panel="connections"');
   expect(general).toContain('data-settings-panel="advanced"');
   session.update({ settingsCategory: "advanced" });
   const advanced = render();
-  expect(advanced).toMatch(/aria-current="location"[^>]*>Advanced/);
+  expect(advanced).toMatch(
+    /<button[^>]*aria-expanded="true"[^>]*data-session-focus="settings:advanced"/
+  );
   expect(advanced).toContain('data-settings-panel="advanced"');
   expect(advanced).toContain('data-session-focus="settings-clear"');
   expect(advanced).not.toContain("Generate new identity");
@@ -614,7 +618,6 @@ it("explains real settings groups and keeps history and sharing policies distinc
     })
   );
 
-  expect(output).toContain("Choose how this device works with Clipp.");
   expect(output).toContain("Send and receive Clips with Trusted Devices.");
   expect(output).toContain("Clipboard History");
   expect(output).toContain("Clip Sharing Lifetime");

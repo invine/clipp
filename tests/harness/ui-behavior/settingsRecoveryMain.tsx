@@ -31,6 +31,7 @@ session.update({ destination: "settings" });
 function createScenario() {
   let authoritative = initial;
   let failNextRead = false;
+  let pendingPatch: Partial<RuntimeSettings> = {};
   let pendingWrite: ((result: unknown) => void) | undefined;
   let pendingAutoSync:
     | ((result: {
@@ -53,6 +54,7 @@ function createScenario() {
         }
         return { ok: true, snapshot: authoritative };
       }
+      pendingPatch = message.settings ?? {};
       effects.push(JSON.stringify(message.settings));
       effectListener();
       return await new Promise((resolve) => {
@@ -137,6 +139,12 @@ function createScenario() {
         snapshot: authoritative,
       });
     },
+    resolveApplied() {
+      this.updateAuthoritative(pendingPatch);
+      const finish = pendingWrite;
+      pendingWrite = undefined;
+      finish?.({ status: "applied", snapshot: authoritative });
+    },
     resolveRejected() {
       const finish = pendingWrite;
       pendingWrite = undefined;
@@ -212,6 +220,9 @@ function ScenarioControls({
       </button>
       <button type="button" onClick={scenario.resolveUnconfirmed}>
         Resolve settings save as unconfirmed
+      </button>
+      <button type="button" onClick={() => scenario.resolveApplied()}>
+        Apply pending settings save
       </button>
       <button type="button" onClick={scenario.resolveRejected}>
         Resolve settings save as rejected

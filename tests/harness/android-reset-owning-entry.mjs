@@ -1,3 +1,4 @@
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import { NodeGlobalsPolyfillPlugin } from "@esbuild-plugins/node-globals-polyfill";
@@ -484,9 +485,8 @@ try {
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: "Settings", exact: true })
         .click();
-      await page
-        .getByRole("combobox", { name: "Appearance", exact: true })
-        .selectOption("dark");
+      await openSettingsSection(page, "Appearance");
+      await themeChoice(page, "dark").click();
       await page.waitForFunction(
         () =>
           JSON.parse(
@@ -507,9 +507,7 @@ try {
             document.querySelector("#clipp-reset-owning-progress").textContent
           ).clipCount === 1
       );
-      await page
-        .getByRole("button", { name: "View Clip details" })
-        .click();
+      await page.getByRole("button", { name: "View Clip details" }).click();
       await page
         .getByRole("dialog", { name: "Clip details" })
         .getByRole("button", { name: "Pin Clip", exact: true })

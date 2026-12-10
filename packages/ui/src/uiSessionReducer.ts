@@ -25,7 +25,13 @@ export type NotificationReturn = {
   focusKey: string | null;
   showNav: boolean;
   settingsCategory?:
-    "general" | "connections" | "advanced" | "appearance" | "clips" | "relays";
+    | "general"
+    | "connections"
+    | "advanced"
+    | "appearance"
+    | "clips"
+    | "relays"
+    | null;
   taskNotice: string | null;
   tasks: (SessionTask & { relayEdit?: RelayTaskResume | null })[];
   previous: NotificationReturn | null;

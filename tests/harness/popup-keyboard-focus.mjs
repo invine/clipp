@@ -1,5 +1,6 @@
 // Owning production popup composition at a controlled available height.
 // This is rendered regression evidence, never native toolbar qualification.
+import { openSettingsSection } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import {
@@ -771,10 +772,7 @@ try {
       if (!(await settings.isVisible()))
         await page.getByRole("button", { name: "Open navigation" }).click();
       await settings.click();
-      await page
-        .getByRole("navigation", { name: "Settings categories" })
-        .getByRole("button", { name: "General", exact: true })
-        .click();
+      await (await openSettingsSection(page, "General")).focus();
       const log = page.getByLabel("Log level", { exact: true });
       await log.waitFor();
       await page.waitForFunction(

@@ -1,3 +1,4 @@
+import { openSettingsSection } from "./settingsSections.mjs";
 import assert from "node:assert/strict";
 
 // Controlled UI state only; no real device connections or Clip sends.
@@ -63,11 +64,9 @@ export async function checkConnectionSummary({ page, nav, report }) {
     "retained query"
   );
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Connections", exact: true })
-    .click();
-  const relayRow = page.locator("details.managed-relay-card").first();
+  await openSettingsSection(page, "Connections");
+  await page.getByRole("button", { name: "Open Relays", exact: true }).click();
+  const relayRow = page.locator(".managed-relay-item").first();
   await relayRow
     .getByText("Degraded: Rendezvous unavailable", { exact: true })
     .waitFor();
@@ -78,13 +77,13 @@ export async function checkConnectionSummary({ page, nav, report }) {
     true
   );
   assert.equal(
-    await relayRow.getAttribute("open"),
+    await relayRow.locator("details").getAttribute("open"),
     null,
     "relay health is visible without expanding the row"
   );
   report.cases.push({
     label:
-      "Connection icon opens Devices; relay health remains visible in Connections settings",
+      "Connection icon opens Devices; Connections settings opens Relays with visible relay health",
     passed: true,
   });
 }

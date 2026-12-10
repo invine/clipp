@@ -2,7 +2,10 @@ import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/identity-reset.html");
-  await page.getByRole("button", { name: "Advanced" }).click();
+  await expect(page.getByRole("button", { name: "Advanced" })).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
 });
 
 test("an unavailable reset capability stays disabled even when the scenario supplies actions", async ({
