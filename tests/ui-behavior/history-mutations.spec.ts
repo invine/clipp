@@ -29,37 +29,44 @@ test("History keeps Delete visible on desktop and touch", async ({
   await touch.close();
 });
 
-test("the Clipp mark opens compact navigation on History and remains available on every destination", async ({
+test("portrait navigation stays below the content and every destination is one keypress away", async ({
   page,
 }) => {
-  for (const width of [390, 768]) {
-    await page.setViewportSize({ width, height: 844 });
-    await page.goto("/history-mutations.html?history");
-
-    const openNavigation = page.getByRole("button", {
-      name: "Open navigation",
-    });
-    await expect(openNavigation.locator("img")).toBeVisible();
-    await openNavigation.click();
-    const navigation = page.getByRole("navigation", {
-      name: "Clipp destinations",
-    });
-    await expect(navigation).toBeVisible();
-    await expect(
-      page.getByRole("banner").getByRole("button", { name: "Close navigation" })
-    ).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(
-      page.getByRole("button", { name: "Open navigation" })
-    ).toBeFocused();
-
-    for (const destination of ["Settings", "Devices", "Relays"] as const) {
-      await page.getByRole("button", { name: "Open navigation" }).click();
-      await navigation.getByRole("button", { name: destination }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/history-mutations.html?history&reference");
+  const nav = page.getByRole("navigation", { name: "Clipp destinations" });
+  const header = page.getByRole("banner");
+  await expect(nav.getByRole("button")).toHaveCount(4);
+  await expect(header.getByRole("img", { name: "Clipp" })).toBeVisible();
+  await expect(header.getByRole("button", { name: /navigation/ })).toHaveCount(
+    0
+  );
+  const lastClip = page.getByRole("button", { name: "Delete Clip" }).last();
+  await lastClip.scrollIntoViewIfNeeded();
+  await expect(lastClip).toBeInViewport({ ratio: 1 });
+  const last = await lastClip.boundingBox();
+  const bar = await nav.boundingBox();
+  expect(last!.y + last!.height).toBeLessThanOrEqual(bar!.y);
+  for (const name of ["Settings", "Devices", "Relays", "History"]) {
+    const button = nav.getByRole("button", { name: new RegExp(name) });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    if (name === "History") {
+      await expect(header.getByLabel("Search history")).toBeVisible();
       await expect(
-        page.getByRole("button", { name: "Open navigation" }).locator("img")
+        header.getByRole("button", { name: /connection status/i })
+      ).toBeVisible();
+    } else {
+      await expect(
+        header.getByRole("heading", { name, exact: true })
       ).toBeVisible();
     }
+    const box = await nav.boundingBox();
+    expect(box!.y).toBeGreaterThan(750);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(844);
   }
 });
 

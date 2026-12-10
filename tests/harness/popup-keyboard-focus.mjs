@@ -768,8 +768,7 @@ try {
         name: "Settings",
         exact: true,
       });
-      if (!(await settings.isVisible()))
-        await page.getByRole("button", { name: "Open navigation" }).click();
+
       await settings.click();
       await page
         .getByRole("navigation", { name: "Settings categories" })

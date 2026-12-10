@@ -119,7 +119,7 @@ test("the scenario catalog publishes connection observations and opens each work
 }) => {
   await page.setViewportSize({ width: 768, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Open navigation" }).click();
+
   await page
     .getByRole("navigation", { name: "Clipp destinations" })
     .getByRole("button", { name: "History" })
@@ -281,7 +281,7 @@ test("the scenario catalog publishes connection observations and opens each work
     await expect(
       page.getByRole("heading", { name: "Devices", exact: true })
     ).toBeVisible();
-    await page.getByRole("button", { name: "Open navigation" }).click();
+
     await page
       .getByRole("navigation", { name: "Clipp destinations" })
       .getByRole("button", { name: "History", exact: true })

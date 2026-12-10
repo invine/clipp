@@ -23,7 +23,6 @@ export type RelayTaskResume = { resume(): string | null };
 export type NotificationReturn = {
   destination: "history" | "devices" | "settings" | "relays";
   focusKey: string | null;
-  showNav: boolean;
   settingsCategory?:
     "general" | "connections" | "advanced" | "appearance" | "clips" | "relays";
   taskNotice: string | null;
@@ -36,7 +35,6 @@ export type UiSessionNavigationState = {
   search: string;
   sourceFilter: string;
   filterMode: "all" | "pinned" | "links";
-  showNav: boolean;
   destination: "history" | "devices" | "settings" | "relays";
   tasks: SessionTask[];
   focusKey: string | null;
@@ -76,7 +74,6 @@ export function createInitialUiSessionNavigationState(): UiSessionNavigationStat
     search: "",
     sourceFilter: "all",
     filterMode: "all",
-    showNav: false,
     destination: "history",
     tasks: [],
     focusKey: null,
@@ -155,7 +152,6 @@ export function reduceUiSessionNavigation<T extends UiSessionNavigationState>(
           hasRequest && !event.requestAvailable
             ? "This Request is no longer available."
             : null,
-        showNav: false,
         focusKey:
           event.destination.entity && event.requestAvailable
             ? `request:${event.destination.entity}`

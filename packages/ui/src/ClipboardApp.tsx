@@ -23,7 +23,7 @@ import { useBackgroundContinuityBehavior } from "./backgroundContinuityBehavior"
 import type { BackgroundContinuityState } from "./types";
 import { ClipSettings } from "./ClipSettings";
 import { findSessionFocus } from "./sessionFocus";
-import { NARROW_CONTENT_WIDTH } from "./workspaceLayout";
+import { BOTTOM_NAV_MAX_WIDTH } from "./workspaceLayout";
 import { Appearance, type AppearanceSettings } from "./Appearance";
 import { PairingStatus } from "./PairingStatus";
 import type { PairingOutcome, PairingOutcomeSnapshot } from "./types";
@@ -472,7 +472,6 @@ export function ClipboardApp({
   runtimeOwner,
 }: ClipboardAppProps) {
   const [isNarrow, setIsNarrow] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(false);
   const [isCramped, setIsCramped] = useState(false);
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const [session] = useState(() => providedSession ?? createUiSession());
@@ -508,20 +507,12 @@ export function ClipboardApp({
     [runtimeOwner, session]
   );
   const activeTask = sessionState.tasks[sessionState.tasks.length - 1];
-  const { search, sourceFilter, filterMode, showNav } = sessionState;
-  const compactNavOpen = showNav && !isDesktop;
+  const { search, sourceFilter, filterMode } = sessionState;
   const setSearch = (search: string) => session.update({ search });
   const setSourceFilter = (sourceFilter: string) =>
     session.update({ sourceFilter });
   const setFilterMode = (filterMode: "all" | "pinned" | "links") =>
     session.update({ filterMode });
-  const setShowNav = (value: boolean | ((current: boolean) => boolean)) =>
-    session.update({
-      showNav:
-        typeof value === "function"
-          ? value(session.getSnapshot().showNav)
-          : value,
-    });
   const pairingTask = session.pairing;
   const pair = useSyncExternalStore(
     pairingTask.subscribe,
@@ -666,31 +657,26 @@ export function ClipboardApp({
   const clearRefreshError = clearRefreshAction?.feedback?.message ?? null;
   useEffect(() => {
     const menu = Boolean(sourceMenuOpen || deviceMenuOpen);
-    const drawer = showNav && sessionState.tasks.length === 0;
     const guardedClear =
       (clearPending || clearRefreshPending) && clearReviewOpen;
-    if (!taskInput || (!menu && !drawer && !guardedClear)) return;
+    if (!taskInput || (!menu && !guardedClear)) return;
     if (guardedClear) return taskInput.registerOverlay({});
     return taskInput.registerOverlay({
       dismiss: () => {
-        if (menu) {
-          setSourceMenuOpen(false);
-          const deviceMenu = rootRef.current?.querySelector<HTMLDetailsElement>(
-            ".device-action-menu[open]"
-          );
-          if (deviceMenu) {
-            deviceMenu.open = false;
-            deviceMenu.querySelector("summary")?.focus();
-          }
-        } else dismissNav();
+        setSourceMenuOpen(false);
+        const deviceMenu = rootRef.current?.querySelector<HTMLDetailsElement>(
+          ".device-action-menu[open]"
+        );
+        if (deviceMenu) {
+          deviceMenu.open = false;
+          deviceMenu.querySelector("summary")?.focus();
+        }
       },
     });
   }, [
     taskInput,
     sourceMenuOpen,
     deviceMenuOpen,
-    showNav,
-    sessionState.tasks.length,
     clearPending,
     clearRefreshPending,
     clearReviewOpen,
@@ -745,15 +731,14 @@ export function ClipboardApp({
     const context = session.getSnapshot();
     const root = rootRef.current;
     if (!root) return;
-    for (const element of [
-      root,
-      ...root.querySelectorAll<HTMLElement>("[data-session-scroll]"),
-    ]) {
+    for (const element of root.querySelectorAll<HTMLElement>(
+      "[data-session-scroll]"
+    )) {
       const key = element.dataset.sessionScroll;
       if (key && element.getClientRects().length)
         element.scrollTop =
           context.scroll[
-            element === root ? `${key}:${context.destination}` : key
+            key === "workspace" ? `${key}:${context.destination}` : key
           ] ??
           context.scroll[key] ??
           0;
@@ -765,7 +750,7 @@ export function ClipboardApp({
         (element) => element.dataset.clipId === context.historyAnchor?.clipId
       );
       const scroller = isCramped
-        ? root
+        ? root.querySelector<HTMLElement>('[data-session-scroll="workspace"]')
         : root.querySelector<HTMLElement>('[data-session-scroll="history"]');
       if (clip && scroller)
         scroller.scrollTop +=
@@ -773,7 +758,29 @@ export function ClipboardApp({
           scroller.getBoundingClientRect().top -
           context.historyAnchor.offset;
     }
-    if (context.tasks.length) return;
+    // Reflow can change the scroll owner. Reveal the currently edited control
+    // without moving keyboard focus to an older session target.
+    const active = document.activeElement;
+    if (
+      !context.tasks.length &&
+      active instanceof HTMLElement &&
+      root.contains(active) &&
+      active.matches("input, select, textarea, [data-clip-id] button")
+    ) {
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [
+    session,
+    isNarrow,
+    isCramped,
+    sessionState.destination,
+    sessionState.navigationVersion,
+    sessionState.tasks.length,
+  ]);
+  useEffect(() => {
+    const context = session.getSnapshot();
+    const root = rootRef.current;
+    if (!root || context.tasks.length) return;
     const focus = findSessionFocus(root, context.focusKey, {
       visible: true,
       enabled: true,
@@ -785,9 +792,6 @@ export function ClipboardApp({
       focus.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [
     session,
-    isNarrow,
-    isCramped,
-    showNav,
     sessionState.destination,
     sessionState.navigationVersion,
     sessionState.tasks.length,
@@ -987,11 +991,7 @@ export function ClipboardApp({
   useEffect(() => {
     function handleResize() {
       const size = hostContentSize(window, document);
-      setIsDesktop(size.width > NARROW_CONTENT_WIDTH);
-      setIsNarrow(
-        size.width <=
-          (sessionState.destination === "devices" ? 640 : NARROW_CONTENT_WIDTH)
-      );
+      setIsNarrow(size.width <= BOTTOM_NAV_MAX_WIDTH && size.portrait);
       const controls =
         rootRef.current?.querySelectorAll<HTMLElement>(".workspace-topbar");
       const controlsHeight = [...(controls ?? [])].reduce(
@@ -1013,14 +1013,6 @@ export function ClipboardApp({
       window.removeEventListener(HOST_GEOMETRY_EVENT, handleResize);
     };
   }, [sessionState.destination]);
-
-  useEffect(() => {
-    if (isDesktop && showNav)
-      session.update({
-        showNav: false,
-        focusKey: `destination:${sessionState.destination}`,
-      });
-  }, [isDesktop, showNav, session, sessionState.destination]);
 
   const deviceNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -1285,13 +1277,7 @@ export function ClipboardApp({
     if (!identityReady || session.getSnapshot().tasks.at(-1)?.kind === "qr")
       return;
     session.open({ kind: "qr", origin: "pairing-qr" });
-    setShowNav(false);
     void qrTask.generate(onRequestPairingCode);
-  }
-
-  function dismissNav() {
-    session.close();
-    setShowNav(false);
   }
 
   function returnFromPairing() {
@@ -1299,7 +1285,6 @@ export function ClipboardApp({
     if (sessionState.destination !== "devices")
       session.update({
         destination: "devices",
-        showNav: false,
         focusKey: "pairing-start",
       });
   }
@@ -2496,28 +2481,17 @@ export function ClipboardApp({
 
   function renderNavigation() {
     const openDestination = (
-      destination: "history" | "devices" | "settings" | "relays",
-      filterMode: "all" | "pinned" | "links" = "all"
+      destination: "history" | "devices" | "settings" | "relays"
     ) => {
       session.close();
       session.update({
         destination,
-        filterMode,
-        showNav: false,
-        focusKey:
-          (isNarrow || showNav) && !isDesktop
-            ? "nav-toggle"
-            : filterMode === "all"
-              ? `destination:${destination}`
-              : `destination:${destination}:${filterMode}`,
+        filterMode: "all",
+        focusKey: `destination:${destination}`,
       });
     };
     return (
-      <nav
-        className="workspace-navigation"
-        id="workspace-navigation"
-        aria-label="Clipp destinations"
-      >
+      <nav className="workspace-navigation" aria-label="Clipp destinations">
         {(
           [
             { key: "history", label: "History", icon: "clipboard" },
@@ -2526,11 +2500,7 @@ export function ClipboardApp({
             { key: "settings", label: "Settings", icon: "settings" },
           ] as const
         ).map(({ key, label, icon }) => {
-          const active =
-            (key === "history" && sessionState.destination === "history") ||
-            (key === "devices" && sessionState.destination === "devices") ||
-            (key === "relays" && sessionState.destination === "relays") ||
-            (key === "settings" && sessionState.destination === "settings");
+          const active = sessionState.destination === key;
           return (
             <button
               type="button"
@@ -2573,7 +2543,6 @@ export function ClipboardApp({
             destination: "history",
             filterMode:
               current.destination === "history" ? current.filterMode : "all",
-            showNav: false,
             focusKey: "history-query",
           });
           requestAnimationFrame(() =>
@@ -2601,9 +2570,6 @@ export function ClipboardApp({
         ) {
           event.preventDefault();
           session.back();
-        } else if (showNav) {
-          event.preventDefault();
-          dismissNav();
         }
       }}
       onFocusCapture={(event) => {
@@ -2636,22 +2602,16 @@ export function ClipboardApp({
           session.update({
             scroll: {
               ...context.scroll,
-              [target === rootRef.current
-                ? `${key}:${context.destination}`
-                : key]: target.scrollTop,
+              [key === "workspace" ? `${key}:${context.destination}` : key]:
+                target.scrollTop,
             },
             historyAnchor,
           });
         }
       }}
-      data-session-scroll="workspace"
-      className={`app-shell ${isDesktop ? "workspace-desktop" : ""} ${isNarrow ? "workspace-narrow" : "workspace-wide"} ${isCramped ? "workspace-cramped" : ""} ${compactNavOpen ? "nav-open" : ""} ${initializationError ? "app-shell-with-initialization-error" : ""}`}
+      className={`app-shell ${isNarrow ? "workspace-narrow" : "workspace-wide"} ${isCramped ? "workspace-cramped" : ""} ${initializationError ? "app-shell-with-initialization-error" : ""}`}
     >
-      <aside
-        className="workspace-sidebar"
-        inert={!compactNavOpen && !isDesktop}
-        aria-hidden={!compactNavOpen && !isDesktop}
-      >
+      <aside className="workspace-sidebar">
         <div className="workspace-brand">
           <span className="app-logo">
             <img src={clippPurpleIcon} alt="" draggable={false} />
@@ -2668,7 +2628,6 @@ export function ClipboardApp({
               session.update({
                 destination: "settings",
                 settingsCategory: "general",
-                showNav: false,
               });
             }}
           >
@@ -2679,40 +2638,55 @@ export function ClipboardApp({
           </button>
         </div>
       </aside>
-      {compactNavOpen && (
-        <button
-          type="button"
-          className="workspace-navigation-scrim"
-          aria-label="Close navigation"
-          onClick={() =>
-            session.update({ showNav: false, focusKey: "nav-toggle" })
-          }
-        />
+      {showIssueNotice && issues.length > 0 && !activeTask && (
+        <div
+          className="issue-notice"
+          role="status"
+          onMouseEnter={() => setIssueNoticePaused(true)}
+          onMouseLeave={() => setIssueNoticePaused(false)}
+          onFocusCapture={() => setIssueNoticePaused(true)}
+          onBlurCapture={(event) => {
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            )
+              setIssueNoticePaused(false);
+          }}
+        >
+          <span>
+            {issues.length === 1
+              ? "Clipp needs attention"
+              : `${issues.length} issues need attention`}
+          </span>
+          <button
+            type="button"
+            className="text-button"
+            data-session-focus="issues-summary"
+            onClick={() =>
+              session.open({ kind: "issues", origin: "issues-summary" })
+            }
+          >
+            Review
+          </button>
+          <IconButton
+            icon="close"
+            label="Dismiss notification"
+            onClick={() => {
+              setShowIssueNotice(false);
+              setIssueNoticePaused(false);
+            }}
+          />
+        </div>
       )}
-      <div className="workspace-content">
+      <div className="workspace-content" data-session-scroll="workspace">
         <header
           className={`workspace-topbar ${sessionState.destination === "devices" || sessionState.destination === "relays" ? "devices-topbar" : ""} ${sessionState.destination === "history" ? "history-topbar" : ""}`}
         >
-          <button
-            type="button"
-            className="icon-button navigation-toggle"
-            aria-label={compactNavOpen ? "Close navigation" : "Open navigation"}
-            aria-controls="workspace-navigation"
-            aria-expanded={compactNavOpen}
-            data-session-focus="nav-toggle"
-            onClick={() =>
-              session.update({
-                showNav: !showNav,
-                focusKey: "nav-toggle",
-              })
-            }
-          >
-            {compactNavOpen ? (
-              <Icon name="close" />
-            ) : (
-              <img src={clippPurpleIcon} alt="" draggable={false} />
-            )}
-          </button>
+          <img
+            className="workspace-header-mark"
+            src={clippPurpleIcon}
+            alt="Clipp"
+            draggable={false}
+          />
           {sessionState.destination !== "history" && (
             <h1 className="workspace-current-title">
               {sessionState.destination[0].toUpperCase() +
@@ -2817,47 +2791,6 @@ export function ClipboardApp({
           {headerActions}
         </header>
 
-        {showIssueNotice && issues.length > 0 && !activeTask && (
-          <div
-            className="issue-notice"
-            role="status"
-            onMouseEnter={() => setIssueNoticePaused(true)}
-            onMouseLeave={() => setIssueNoticePaused(false)}
-            onFocusCapture={() => setIssueNoticePaused(true)}
-            onBlurCapture={(event) => {
-              if (
-                !event.currentTarget.contains(
-                  event.relatedTarget as Node | null
-                )
-              )
-                setIssueNoticePaused(false);
-            }}
-          >
-            <span>
-              {issues.length === 1
-                ? "Clipp needs attention"
-                : `${issues.length} issues need attention`}
-            </span>
-            <button
-              type="button"
-              className="text-button"
-              data-session-focus="issues-summary"
-              onClick={() =>
-                session.open({ kind: "issues", origin: "issues-summary" })
-              }
-            >
-              Review
-            </button>
-            <IconButton
-              icon="close"
-              label="Dismiss notification"
-              onClick={() => {
-                setShowIssueNotice(false);
-                setIssueNoticePaused(false);
-              }}
-            />
-          </div>
-        )}
         {activeTask?.kind === "issues" && (
           <RecoveryIssues
             issues={issues}
@@ -2965,7 +2898,6 @@ export function ClipboardApp({
                             : ("general" as const),
                       }
                     : {}),
-                showNav: issue.scope !== "history",
               });
             }}
           />
