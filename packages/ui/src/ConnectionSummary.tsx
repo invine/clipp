@@ -116,7 +116,10 @@ export function ConnectionStatusButton({
   };
 
   return (
-    <div className={`connection-control connection-${summary.kind}`} ref={rootRef}>
+    <div
+      className={`connection-control connection-${summary.kind}`}
+      ref={rootRef}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -185,7 +188,6 @@ export function ConnectionStatusButton({
               session.close();
               session.update({
                 destination: "devices",
-                showNav: false,
                 focusKey: "destination:devices",
               });
             }}

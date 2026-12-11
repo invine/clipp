@@ -196,9 +196,16 @@ public final class ResetOwningEntryInputTest {
         assertTrue(initial.getBoolean("backgroundStateKnown"));
         assertTrue("This partial journey does not enable background mode", !initial.getBoolean("backgroundEnabled"));
         openDestination("Settings");
-        select("document.querySelector('select[aria-label=\"Appearance\"]')", "Dark", "dark");
-        select("document.querySelector('select#auto-sync')", "Disabled — keep Clips local", "disabled");
+        web.openSettingsSection("Appearance");
+        tap(web.button("Dark"));
+        awaitUi("dark appearance saved", "(" + web.button("Dark") + ")?.getAttribute('aria-pressed') === 'true'");
+        web.openSettingsSection("General");
+        String autoSync = "document.querySelector('#auto-sync')";
+        awaitUi("Auto Sync ready", "!!(" + autoSync + ") && !(" + autoSync + ").disabled");
+        if ("true".equals(web.evaluate("(" + autoSync + ").getAttribute('aria-checked')"))) tap(autoSync);
+        awaitUi("Auto Sync disabled", "(" + autoSync + ").getAttribute('aria-checked') === 'false' && !(" + autoSync + ").hasAttribute('aria-busy')");
         select("document.querySelector('select[aria-label=\"Keep unpinned history\"]')", "7 days", String.valueOf(WEEK_MS));
+        web.openSettingsSection("Advanced");
         select("document.querySelector('select[aria-label=\"Clip Sharing Lifetime\"]')", "1 hour", String.valueOf(HOUR_MS));
         openDestination("Devices");
         tap(web.button("Rename this device"));
@@ -317,7 +324,12 @@ public final class ResetOwningEntryInputTest {
         openHistory();
         awaitUi("actual loaded empty History is visible", "document.querySelectorAll('.history-card[data-clip-id]').length === 0 && [...document.querySelectorAll('.history-card.history-empty .history-text')].some(e=>e.getClientRects().length && e.textContent.trim()==='No history yet.')");
         openDestination("Settings");
-        awaitUi("actual saved ordinary settings survive reset", "document.querySelector('select[aria-label=\"Appearance\"]')?.value === 'dark' && document.querySelector('select#auto-sync')?.value === 'disabled' && document.querySelector('select[aria-label=\"Keep unpinned history\"]')?.value === '604800000' && document.querySelector('select[aria-label=\"Clip Sharing Lifetime\"]')?.value === '3600000'");
+        web.openSettingsSection("Appearance");
+        awaitUi("appearance survived reset", "(" + web.button("Dark") + ")?.getAttribute('aria-pressed') === 'true'");
+        web.openSettingsSection("General");
+        awaitUi("General settings survived reset", "document.querySelector('#auto-sync')?.getAttribute('aria-checked') === 'false' && document.querySelector('select[aria-label=\"Keep unpinned history\"]')?.value === '604800000'");
+        web.openSettingsSection("Advanced");
+        awaitUi("Advanced sharing lifetime survived reset", "document.querySelector('select[aria-label=\"Clip Sharing Lifetime\"]')?.value === '3600000'");
     }
 
     private JSONObject awaitFirstProgress(long deadline) throws Exception {

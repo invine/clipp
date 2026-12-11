@@ -81,8 +81,6 @@ async function quit(instance) {
 async function openDiagnostics(instance, expectEmpty = true) {
   const page = await instance.firstWindow();
   page.setDefaultTimeout(8_000);
-  const navigation = page.getByRole("button", { name: "Open navigation" });
-  await navigation.click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const diagnostics = page.getByRole("region", { name: "Diagnostics" });
   const button = diagnostics.getByRole("button", {
@@ -198,10 +196,6 @@ try {
   await quit(instance);
   instance = await launch(true);
   const third = await openDiagnostics(instance, false);
-  const navigation = third.page.getByRole("button", {
-    name: "Open navigation",
-  });
-  await navigation.click();
   await third.page.getByRole("button", { name: "Relays", exact: true }).click();
   await third.page
     .getByRole("button", { name: "Log in", exact: true })

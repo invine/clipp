@@ -21,9 +21,10 @@ import {
 } from "./BackgroundContinuityControls";
 import { useBackgroundContinuityBehavior } from "./backgroundContinuityBehavior";
 import type { BackgroundContinuityState } from "./types";
+import { SettingsAccordion, type SettingsSection } from "./SettingsAccordion";
 import { ClipSettings } from "./ClipSettings";
 import { findSessionFocus } from "./sessionFocus";
-import { NARROW_CONTENT_WIDTH } from "./workspaceLayout";
+import { BOTTOM_NAV_MAX_WIDTH } from "./workspaceLayout";
 import { Appearance, type AppearanceSettings } from "./Appearance";
 import { PairingStatus } from "./PairingStatus";
 import type { PairingOutcome, PairingOutcomeSnapshot } from "./types";
@@ -472,7 +473,6 @@ export function ClipboardApp({
   runtimeOwner,
 }: ClipboardAppProps) {
   const [isNarrow, setIsNarrow] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(false);
   const [isCramped, setIsCramped] = useState(false);
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const [session] = useState(() => providedSession ?? createUiSession());
@@ -508,20 +508,12 @@ export function ClipboardApp({
     [runtimeOwner, session]
   );
   const activeTask = sessionState.tasks[sessionState.tasks.length - 1];
-  const { search, sourceFilter, filterMode, showNav } = sessionState;
-  const compactNavOpen = showNav && !isDesktop;
+  const { search, sourceFilter, filterMode } = sessionState;
   const setSearch = (search: string) => session.update({ search });
   const setSourceFilter = (sourceFilter: string) =>
     session.update({ sourceFilter });
   const setFilterMode = (filterMode: "all" | "pinned" | "links") =>
     session.update({ filterMode });
-  const setShowNav = (value: boolean | ((current: boolean) => boolean)) =>
-    session.update({
-      showNav:
-        typeof value === "function"
-          ? value(session.getSnapshot().showNav)
-          : value,
-    });
   const pairingTask = session.pairing;
   const pair = useSyncExternalStore(
     pairingTask.subscribe,
@@ -666,31 +658,26 @@ export function ClipboardApp({
   const clearRefreshError = clearRefreshAction?.feedback?.message ?? null;
   useEffect(() => {
     const menu = Boolean(sourceMenuOpen || deviceMenuOpen);
-    const drawer = showNav && sessionState.tasks.length === 0;
     const guardedClear =
       (clearPending || clearRefreshPending) && clearReviewOpen;
-    if (!taskInput || (!menu && !drawer && !guardedClear)) return;
+    if (!taskInput || (!menu && !guardedClear)) return;
     if (guardedClear) return taskInput.registerOverlay({});
     return taskInput.registerOverlay({
       dismiss: () => {
-        if (menu) {
-          setSourceMenuOpen(false);
-          const deviceMenu = rootRef.current?.querySelector<HTMLDetailsElement>(
-            ".device-action-menu[open]"
-          );
-          if (deviceMenu) {
-            deviceMenu.open = false;
-            deviceMenu.querySelector("summary")?.focus();
-          }
-        } else dismissNav();
+        setSourceMenuOpen(false);
+        const deviceMenu = rootRef.current?.querySelector<HTMLDetailsElement>(
+          ".device-action-menu[open]"
+        );
+        if (deviceMenu) {
+          deviceMenu.open = false;
+          deviceMenu.querySelector("summary")?.focus();
+        }
       },
     });
   }, [
     taskInput,
     sourceMenuOpen,
     deviceMenuOpen,
-    showNav,
-    sessionState.tasks.length,
     clearPending,
     clearRefreshPending,
     clearReviewOpen,
@@ -717,22 +704,6 @@ export function ClipboardApp({
   const previousIdentity = useRef<string | null>(null);
   useEffect(() => {
     if (
-      sessionState.destination !== "settings" ||
-      !sessionState.settingsCategory
-    )
-      return;
-    const category = sessionState.settingsCategory;
-    const target =
-      rootRef.current?.querySelector<HTMLElement>(
-        `[data-session-focus="settings:${category}"]`
-      ) ??
-      rootRef.current?.querySelector<HTMLElement>(
-        `[data-settings-panel="${category}"]`
-      );
-    target?.scrollIntoView({ block: "start", inline: "nearest" });
-  }, [sessionState.destination, sessionState.settingsCategory]);
-  useEffect(() => {
-    if (
       identity?.deviceId &&
       previousIdentity.current &&
       identity.deviceId !== previousIdentity.current
@@ -745,15 +716,14 @@ export function ClipboardApp({
     const context = session.getSnapshot();
     const root = rootRef.current;
     if (!root) return;
-    for (const element of [
-      root,
-      ...root.querySelectorAll<HTMLElement>("[data-session-scroll]"),
-    ]) {
+    for (const element of root.querySelectorAll<HTMLElement>(
+      "[data-session-scroll]"
+    )) {
       const key = element.dataset.sessionScroll;
       if (key && element.getClientRects().length)
         element.scrollTop =
           context.scroll[
-            element === root ? `${key}:${context.destination}` : key
+            key === "workspace" ? `${key}:${context.destination}` : key
           ] ??
           context.scroll[key] ??
           0;
@@ -765,7 +735,7 @@ export function ClipboardApp({
         (element) => element.dataset.clipId === context.historyAnchor?.clipId
       );
       const scroller = isCramped
-        ? root
+        ? root.querySelector<HTMLElement>('[data-session-scroll="workspace"]')
         : root.querySelector<HTMLElement>('[data-session-scroll="history"]');
       if (clip && scroller)
         scroller.scrollTop +=
@@ -773,21 +743,54 @@ export function ClipboardApp({
           scroller.getBoundingClientRect().top -
           context.historyAnchor.offset;
     }
-    if (context.tasks.length) return;
-    const focus = findSessionFocus(root, context.focusKey, {
-      visible: true,
-      enabled: true,
-    });
-    (
-      focus ?? root.querySelector<HTMLElement>("[data-session-focus=workspace]")
-    )?.focus({ preventScroll: true });
-    if (focus?.dataset.sessionFocus?.match(/^(copy|pin|more|request):/))
-      focus.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Reflow can change the scroll owner. Reveal the currently edited control
+    // without moving keyboard focus to an older session target.
+    const active = document.activeElement;
+    if (
+      !context.tasks.length &&
+      active instanceof HTMLElement &&
+      root.contains(active) &&
+      active.matches(
+        'input, select, textarea, [data-clip-id] button, [data-session-focus^="settings:"]'
+      )
+    ) {
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }, [
     session,
     isNarrow,
     isCramped,
-    showNav,
+    sessionState.destination,
+    sessionState.navigationVersion,
+    sessionState.tasks.length,
+  ]);
+  useEffect(() => {
+    const context = session.getSnapshot();
+    const root = rootRef.current;
+    if (!root || context.tasks.length) return;
+    // A departing dialog may focus its previous origin during cleanup. Restore
+    // the target from the navigation commit after its panel becomes visible.
+    const eligibility = { visible: true, enabled: true };
+    const focus =
+      findSessionFocus(root, sessionState.focusKey, eligibility) ??
+      (sessionState.destination === "settings" &&
+      sessionState.focusKey?.startsWith("settings:") &&
+      sessionState.settingsCategory
+        ? findSessionFocus(
+            root,
+            `settings:${sessionState.settingsCategory}`,
+            eligibility
+          )
+        : null);
+    (
+      focus ?? root.querySelector<HTMLElement>("[data-session-focus=workspace]")
+    )?.focus({ preventScroll: true });
+    if (
+      focus?.dataset.sessionFocus?.match(/^(copy|pin|more|request|settings):/)
+    )
+      focus.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [
+    session,
     sessionState.destination,
     sessionState.navigationVersion,
     sessionState.tasks.length,
@@ -893,6 +896,43 @@ export function ClipboardApp({
         "Settings need attention. Check the applied values before saving again.",
       diagnostics: generalPreferenceError,
     });
+  function openSettingsSection(
+    section: SettingsSection,
+    focusKey = `settings:${section}`
+  ) {
+    session.update({
+      destination: "settings",
+      settingsCategory: section,
+      focusKey,
+      navigationVersion: (session.getSnapshot().navigationVersion ?? 0) + 1,
+    });
+  }
+
+  function issueSettingsSection(
+    issue: RecoveryIssue
+  ): SettingsSection | undefined {
+    if (issue.scope !== "task") return;
+    switch (issue.code) {
+      case "auto-sync":
+        return "general";
+      case "notifications":
+      case "continuity":
+        return "connections";
+      case "settings":
+        return appearanceSettings?.feedback?.fields?.includes("theme")
+          ? "appearance"
+          : "general";
+      case "clip-settings": {
+        const fields = appearanceSettings?.feedback?.fields;
+        return !appearanceSettings?.snapshot?.state.retentionError &&
+          fields?.includes("sharingLifetimeMs") &&
+          !fields.includes("localRetentionMs")
+          ? "advanced"
+          : "clips";
+      }
+    }
+  }
+
   const taskIssues = useTaskRecoveryIssues(
     session,
     autoSyncRefreshError || autoSyncFeedback?.error
@@ -987,11 +1027,7 @@ export function ClipboardApp({
   useEffect(() => {
     function handleResize() {
       const size = hostContentSize(window, document);
-      setIsDesktop(size.width > NARROW_CONTENT_WIDTH);
-      setIsNarrow(
-        size.width <=
-          (sessionState.destination === "devices" ? 640 : NARROW_CONTENT_WIDTH)
-      );
+      setIsNarrow(size.width <= BOTTOM_NAV_MAX_WIDTH && size.portrait);
       const controls =
         rootRef.current?.querySelectorAll<HTMLElement>(".workspace-topbar");
       const controlsHeight = [...(controls ?? [])].reduce(
@@ -1013,14 +1049,6 @@ export function ClipboardApp({
       window.removeEventListener(HOST_GEOMETRY_EVENT, handleResize);
     };
   }, [sessionState.destination]);
-
-  useEffect(() => {
-    if (isDesktop && showNav)
-      session.update({
-        showNav: false,
-        focusKey: `destination:${sessionState.destination}`,
-      });
-  }, [isDesktop, showNav, session, sessionState.destination]);
 
   const deviceNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -1285,13 +1313,7 @@ export function ClipboardApp({
     if (!identityReady || session.getSnapshot().tasks.at(-1)?.kind === "qr")
       return;
     session.open({ kind: "qr", origin: "pairing-qr" });
-    setShowNav(false);
     void qrTask.generate(onRequestPairingCode);
-  }
-
-  function dismissNav() {
-    session.close();
-    setShowNav(false);
   }
 
   function returnFromPairing() {
@@ -1299,7 +1321,6 @@ export function ClipboardApp({
     if (sessionState.destination !== "devices")
       session.update({
         destination: "devices",
-        showNav: false,
         focusKey: "pairing-start",
       });
   }
@@ -1589,6 +1610,68 @@ export function ClipboardApp({
     );
   }
 
+  const expandedSettings =
+    sessionState.settingsCategory === undefined
+      ? "general"
+      : sessionState.settingsCategory === "relays"
+        ? "connections"
+        : sessionState.settingsCategory;
+
+  function renderRetention() {
+    return (
+      <>
+        {appearanceSettings && (
+          <section className="settings-group" aria-label="Clipboard History">
+            <ClipSettings
+              section="retention"
+              settings={appearanceSettings}
+              owner={runtimeOwner ?? session}
+              onSave={onSaveAppearanceSettings}
+              onRefresh={onRefreshAppearanceSettings}
+              onRetryRetention={
+                onRetryHistoryCleanup
+                  ? async () => {
+                      await onRetryHistoryCleanup();
+                    }
+                  : undefined
+              }
+            />
+          </section>
+        )}
+        {!appearanceSettings && onSetLocalRetention && (
+          <section
+            className="settings-group relay-settings"
+            aria-label="Clipboard History"
+          >
+            <label className="peer-sub" htmlFor="history-retention">
+              Keep unpinned history
+            </label>
+            <select
+              id="history-retention"
+              value={localRetentionMs}
+              onChange={(event) =>
+                void updateLocalRetention(Number(event.target.value))
+              }
+            >
+              {![0, 7, 30, 90, 365]
+                .map((days) => days * 86400000)
+                .includes(localRetentionMs) && (
+                <option value={localRetentionMs}>
+                  Custom ({localRetentionMs} ms)
+                </option>
+              )}
+              <option value={0}>Remove unpinned history immediately</option>
+              <option value={7 * 24 * 60 * 60 * 1000}>7 days</option>
+              <option value={30 * 24 * 60 * 60 * 1000}>30 days</option>
+              <option value={90 * 24 * 60 * 60 * 1000}>90 days</option>
+              <option value={365 * 24 * 60 * 60 * 1000}>1 year</option>
+            </select>
+          </section>
+        )}
+      </>
+    );
+  }
+
   function renderDestination() {
     return (
       <>
@@ -1744,8 +1827,6 @@ export function ClipboardApp({
             )}
           </>
         )}
-        <div className="section-divider"></div>
-
         {sessionState.destination === "devices" && (
           <>
             <section
@@ -1980,96 +2061,33 @@ export function ClipboardApp({
             </section>
           </div>
         )}
-        {sessionState.destination === "settings" &&
-          (() => {
-            const category =
-              sessionState.settingsCategory === "relays"
-                ? "connections"
-                : (sessionState.settingsCategory ?? "general");
-            return (
-              <>
-                <nav
-                  className="settings-categories"
-                  aria-label="Settings categories"
-                >
-                  {(
-                    [
-                      ["general", "General"],
-                      ["appearance", "Appearance"],
-                      ["clips", "Clipboard History"],
-                      ["connections", "Connections"],
-                      ["advanced", "Advanced"],
-                    ] as const
-                  ).map(([item, label]) => (
-                    <button
-                      key={item}
-                      type="button"
-                      aria-current={category === item ? "location" : undefined}
-                      data-session-focus={`settings-category:${item}`}
-                      onClick={() => {
-                        session.update({ settingsCategory: item });
-                        const target =
-                          rootRef.current?.querySelector<HTMLElement>(
-                            `[data-session-focus="settings:${item}"]`
-                          ) ??
-                          rootRef.current?.querySelector<HTMLElement>(
-                            `[data-settings-panel="${item}"]`
-                          ) ??
-                          rootRef.current?.querySelector<HTMLElement>(
-                            '[data-settings-panel="general"]'
-                          );
-                        target?.scrollIntoView({
-                          block: "start",
-                          inline: "nearest",
-                        });
-                      }}
+        {sessionState.destination === "settings" && (
+          <SettingsAccordion
+            expanded={expandedSettings}
+            onToggle={(settingsCategory) =>
+              session.update({ settingsCategory })
+            }
+            panels={{
+              general: (
+                <>
+                  {onSetAutoSync && (
+                    <section
+                      className="settings-group relay-settings"
+                      aria-labelledby="settings-sync-heading"
                     >
-                      {label}
-                    </button>
-                  ))}
-                </nav>
-                <div className="settings-sections">
-                  <section
-                    data-settings-panel="general"
-                    aria-label="General settings"
-                  >
-                    <h3 tabIndex={-1} data-session-focus="settings:general">
-                      General
-                    </h3>
-                    <p className="settings-intro">
-                      Choose how this device works with Clipp.
-                    </p>
-                    {appearanceSettings && (
-                      <section
-                        className="settings-group"
-                        aria-labelledby="settings-appearance-heading"
-                        tabIndex={-1}
-                        data-session-focus="settings:appearance"
-                      >
-                        <h4 id="settings-appearance-heading">Appearance</h4>
-                        <p>Choose a theme for this device.</p>
-                        <Appearance
-                          settings={appearanceSettings}
-                          onSave={onSaveAppearanceSettings}
-                          onRefresh={onRefreshAppearanceSettings}
-                        />
-                      </section>
-                    )}
-                    {onSetAutoSync && (
-                      <section
-                        className="settings-group relay-settings"
-                        aria-labelledby="settings-sync-heading"
-                      >
-                        <h4 id="settings-sync-heading">Sync</h4>
-                        <p>
-                          Send and receive Clips with Trusted Devices. Disabling
-                          Auto Sync keeps local capture and Clipboard History.
-                        </p>
-                        <label className="peer-sub" htmlFor="auto-sync">
-                          Auto Sync
-                        </label>
+                      <div className="sync-row">
+                        <div>
+                          <h4 id="settings-sync-heading">Auto Sync</h4>
+                          <p>
+                            Send and receive Clips with Trusted Devices.
+                            Disabling Auto Sync keeps local capture and
+                            Clipboard History.
+                          </p>
+                        </div>
                         <button
                           id="auto-sync"
+                          data-session-focus="settings:auto-sync"
+                          aria-labelledby="settings-sync-heading"
                           type="button"
                           className="setting-switch"
                           role="switch"
@@ -2103,421 +2121,356 @@ export function ClipboardApp({
                         >
                           <span aria-hidden="true" />
                         </button>
-                        {!autoSyncKnown && (
-                          <p role="status">Auto Sync: Unknown</p>
-                        )}
-                        {autoSyncLoading && (
-                          <p role="status">Loading Auto Sync…</p>
-                        )}
-                        {(autoSyncPending || sessionState.autoSync.pending) && (
-                          <p role="status">Saving Auto Sync…</p>
-                        )}
-                        <PreferenceRefreshNotice
-                          subject="Auto Sync"
-                          error={autoSyncRefreshError}
-                          onRetry={
-                            onRetryAutoSync
-                              ? async () => {
-                                  await onRetryAutoSync();
-                                }
-                              : undefined
-                          }
-                        />
-                        {sessionState.autoSync.feedback && (
-                          <p
-                            role={
-                              sessionState.autoSync.feedback.status ===
-                              "applied"
-                                ? "status"
-                                : "alert"
-                            }
-                          >
-                            {sessionState.autoSync.feedback.status === "applied"
-                              ? "Auto Sync saved."
-                              : sessionState.autoSync.feedback.status ===
-                                  "rejected"
-                                ? "Auto Sync was not saved."
-                                : sessionState.autoSync.feedback.status ===
-                                    "partial"
-                                  ? "Auto Sync was applied, but current state refresh was not confirmed."
-                                  : "Auto Sync Save could not be confirmed."}
-                            {sessionState.autoSync.feedback.error &&
-                              ` ${sessionState.autoSync.feedback.error}`}
-                            {sessionState.autoSync.refreshed
-                              ? " Current setting refreshed."
-                              : sessionState.autoSync.recoveryRequired
-                                ? " Refresh the current setting before trying again."
-                                : ""}
-                          </p>
-                        )}
-                        {sessionState.autoSync.recoveryRequired &&
-                          onRetryAutoSync && (
-                            <button
-                              type="button"
-                              disabled={sessionState.autoSync.pending}
-                              onClick={() =>
-                                void session.refreshAutoSync(onRetryAutoSync)
+                      </div>
+                      {!autoSyncKnown && (
+                        <p role="status">Auto Sync: Unknown</p>
+                      )}
+                      {autoSyncLoading && (
+                        <p role="status">Loading Auto Sync…</p>
+                      )}
+                      {(autoSyncPending || sessionState.autoSync.pending) && (
+                        <p role="status">Saving Auto Sync…</p>
+                      )}
+                      <PreferenceRefreshNotice
+                        subject="Auto Sync"
+                        error={autoSyncRefreshError}
+                        onRetry={
+                          onRetryAutoSync
+                            ? async () => {
+                                await onRetryAutoSync();
                               }
-                            >
-                              Refresh Auto Sync
-                            </button>
-                          )}
-                        <PreferenceSaveFeedback
-                          feedback={autoSyncFeedback}
-                          subject="Auto Sync"
-                          refreshError={autoSyncRefreshError}
-                          refreshing={autoSyncRefreshing}
-                        />
-                      </section>
-                    )}
-
-                    {appearanceSettings && (
-                      <section
-                        className="settings-group"
-                        aria-labelledby="settings-history-heading"
-                        tabIndex={-1}
-                        data-session-focus="settings:clips"
-                      >
-                        <h4 id="settings-history-heading">Clipboard History</h4>
-                        <p>
-                          Manage how long unpinned Clips stay on this device.
-                        </p>
-                        <ClipSettings
-                          section="retention"
-                          settings={appearanceSettings}
-                          owner={runtimeOwner ?? session}
-                          onSave={onSaveAppearanceSettings}
-                          onRefresh={onRefreshAppearanceSettings}
-                          onRetryRetention={
-                            onRetryHistoryCleanup
-                              ? async () => {
-                                  await onRetryHistoryCleanup();
-                                }
-                              : undefined
-                          }
-                        />
-                      </section>
-                    )}
-                    {!appearanceSettings && onSetLocalRetention && (
-                      <section
-                        className="settings-group relay-settings"
-                        aria-labelledby="settings-history-heading"
-                        tabIndex={-1}
-                        data-session-focus="settings:clips"
-                      >
-                        <h4 id="settings-history-heading">Clipboard History</h4>
-                        <p>
-                          Manage how long unpinned Clips stay on this device.
-                        </p>
-                        <label className="peer-sub" htmlFor="history-retention">
-                          Keep unpinned history
-                        </label>
-                        <select
-                          id="history-retention"
-                          value={localRetentionMs}
-                          onChange={(event) =>
-                            void updateLocalRetention(
-                              Number(event.target.value)
-                            )
+                            : undefined
+                        }
+                      />
+                      {sessionState.autoSync.feedback && (
+                        <p
+                          role={
+                            sessionState.autoSync.feedback.status === "applied"
+                              ? "status"
+                              : "alert"
                           }
                         >
-                          {![0, 7, 30, 90, 365]
-                            .map((days) => days * 86400000)
-                            .includes(localRetentionMs) && (
-                            <option value={localRetentionMs}>
-                              Custom ({localRetentionMs} ms)
-                            </option>
-                          )}
-                          <option value={0}>
-                            Remove unpinned history immediately
-                          </option>
-                          <option value={7 * 24 * 60 * 60 * 1000}>
-                            7 days
-                          </option>
-                          <option value={30 * 24 * 60 * 60 * 1000}>
-                            30 days
-                          </option>
-                          <option value={90 * 24 * 60 * 60 * 1000}>
-                            90 days
-                          </option>
-                          <option value={365 * 24 * 60 * 60 * 1000}>
-                            1 year
-                          </option>
-                        </select>
-                      </section>
-                    )}
-                    {(appearanceSettings || onExportTroubleshootingLogs) && (
-                      <section
-                        className="settings-group relay-settings"
-                        aria-labelledby="settings-diagnostics-heading"
-                      >
-                        <h4 id="settings-diagnostics-heading">Diagnostics</h4>
-                        {appearanceSettings && (
-                          <>
-                            <label>
-                              Log level
-                              <select
-                                aria-label="Log level"
-                                value={
-                                  appearanceSettings.snapshot?.state.logLevel ??
-                                  ""
-                                }
-                                disabled={
-                                  !appearanceSettings.snapshot ||
-                                  appearanceSettings.recoveryRequired ||
-                                  !onSaveAppearanceSettings
-                                }
-                                aria-disabled={
-                                  appearanceSettings.pending || undefined
-                                }
-                                aria-busy={
-                                  appearanceSettings.pending || undefined
-                                }
-                                onChange={(event) => {
-                                  if (appearanceSettings.pending) {
-                                    event.currentTarget.value =
-                                      appearanceSettings.snapshot?.state
-                                        .logLevel ?? "";
-                                    return;
-                                  }
-                                  void onSaveAppearanceSettings?.({
-                                    logLevel: event.target.value as
-                                      "debug" | "info" | "warn" | "error",
-                                  });
-                                }}
-                              >
-                                {!appearanceSettings.snapshot && (
-                                  <option value="">Unknown</option>
-                                )}
-                                {(
-                                  ["debug", "info", "warn", "error"] as const
-                                ).map((level) => (
-                                  <option key={level} value={level}>
-                                    {level}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <PreferenceRefreshNotice
-                              subject="General settings"
-                              error={appearanceSettings.refreshError}
-                              onRetry={onRefreshAppearanceSettings}
-                            />
-                            <PreferenceSaveFeedback
-                              subject="Log level"
-                              feedback={
-                                appearanceSettings.feedback?.fields?.includes(
-                                  "logLevel"
-                                )
-                                  ? appearanceSettings.feedback
-                                  : null
-                              }
-                              refreshError={appearanceSettings.refreshError}
-                              refreshing={appearanceSettings.refreshing}
-                            />
-                            {appearanceSettings.recoveryRequired && (
-                              <button
-                                type="button"
-                                disabled={!onRefreshAppearanceSettings}
-                                onClick={() =>
-                                  void onRefreshAppearanceSettings?.()
-                                }
-                              >
-                                Refresh General settings
-                              </button>
-                            )}
-                          </>
-                        )}
-                        {onExportTroubleshootingLogs && (
-                          <TroubleshootingExport
-                            onExport={onExportTroubleshootingLogs}
-                          />
-                        )}
-                      </section>
-                    )}
-                  </section>
-                  <section
-                    data-settings-panel="connections"
-                    aria-label="Connections settings"
-                  >
-                    <h3 tabIndex={-1} data-session-focus="settings:connections">
-                      Connections
-                    </h3>
-                    <p className="settings-intro">
-                      Configure how Clipp reaches your Trusted Devices.
-                    </p>
-                    {backgroundContinuity && onSetBackgroundContinuity && (
-                      <section
-                        className="settings-group"
-                        aria-labelledby="settings-background-heading"
-                      >
-                        <h4 id="settings-background-heading">
-                          Background continuity
-                        </h4>
-                        <BackgroundContinuityControls
-                          state={backgroundContinuity}
-                          behavior={backgroundContinuityBehavior}
-                          scenarioControls={backgroundContinuityDiagnostics}
-                          setEnabled={onSetBackgroundContinuity}
-                          setAutoSync={(enabled) =>
-                            session.saveAutoSync(() => onSetAutoSync?.(enabled))
-                          }
-                          autoSyncPending={
-                            autoSyncPending || sessionState.autoSync.pending
-                          }
-                          autoSyncRecoveryRequired={
-                            sessionState.autoSync.recoveryRequired
-                          }
-                          refresh={onRefreshBackgroundContinuity}
-                          refreshAutoSync={
-                            onRetryAutoSync
-                              ? () => session.refreshAutoSync(onRetryAutoSync)
-                              : undefined
-                          }
-                          openNotificationSettings={
-                            onOpenBackgroundNotificationSettings
-                          }
-                          help={() =>
-                            session.open({
-                              kind: "issues",
-                              entity: "continuity",
-                              origin: "continuity-help",
-                            })
-                          }
-                        />
-                      </section>
-                    )}{" "}
-                    {notificationControls && (
-                      <NotificationSettings controls={notificationControls} />
-                    )}
-                  </section>
-                  <section
-                    data-settings-panel="advanced"
-                    aria-label="Advanced settings"
-                  >
-                    <section
-                      className="settings-group"
-                      aria-label="Issues and recovery"
-                    >
-                      <h4>Issues and recovery</h4>
-                      <p>Review current problems and recovery actions.</p>
-                      <button
-                        type="button"
-                        className="text-button"
-                        data-session-focus="settings:issues"
-                        onClick={() =>
-                          session.open({
-                            kind: "issues",
-                            origin: "settings:issues",
-                          })
-                        }
-                      >
-                        Review issues
-                      </button>
-                    </section>
-                    <h3 tabIndex={-1} data-session-focus="settings:advanced">
-                      Advanced
-                    </h3>
-                    <p className="settings-intro">
-                      Review sharing, local data and device recovery controls.
-                    </p>
-                    {appearanceSettings && (
-                      <section
-                        className="settings-group"
-                        aria-labelledby="settings-sharing-heading"
-                      >
-                        <h4 id="settings-sharing-heading">Clip Sharing</h4>
-                        <p>
-                          Set how long new Clips remain eligible for sharing.
+                          {sessionState.autoSync.feedback.status === "applied"
+                            ? "Auto Sync saved."
+                            : sessionState.autoSync.feedback.status ===
+                                "rejected"
+                              ? "Auto Sync was not saved."
+                              : sessionState.autoSync.feedback.status ===
+                                  "partial"
+                                ? "Auto Sync was applied, but current state refresh was not confirmed."
+                                : "Auto Sync Save could not be confirmed."}
+                          {sessionState.autoSync.feedback.error &&
+                            ` ${sessionState.autoSync.feedback.error}`}
+                          {sessionState.autoSync.refreshed
+                            ? " Current setting refreshed."
+                            : sessionState.autoSync.recoveryRequired
+                              ? " Refresh the current setting before trying again."
+                              : ""}
                         </p>
-                        <ClipSettings
-                          section="lifetime"
-                          settings={appearanceSettings}
-                          owner={runtimeOwner ?? session}
-                          onSave={onSaveAppearanceSettings}
-                          onRefresh={onRefreshAppearanceSettings}
-                        />
-                      </section>
-                    )}
-                    <section
-                      className="settings-group relay-settings"
-                      aria-labelledby="settings-local-history-heading"
-                    >
-                      <h4 id="settings-local-history-heading">Local history</h4>
-                      <p>Remove saved Clips from this device.</p>
-                      <button
-                        type="button"
-                        className="text-button labelled-control"
-                        data-session-focus="settings-clear"
-                        onClick={() => {
-                          setClearReviewOpen(true);
-                          session.open({
-                            kind: "clear",
-                            origin: "settings-clear",
-                          });
-                        }}
-                        disabled={
-                          historyLoading ||
-                          historyUnavailable ||
-                          Boolean(historyRefreshError)
-                        }
-                      >
-                        Clear all local history
-                      </button>
-                    </section>
-                    <section
-                      className="settings-group"
-                      aria-labelledby="settings-identity-heading"
-                    >
-                      <h4 id="settings-identity-heading">
-                        Identity and recovery
-                      </h4>
-                      <ManualIdentityResetSettings
-                        peerId={identity?.deviceId}
-                        owner={runtimeOwner ?? session}
-                        state={identityResetState}
-                        available={manualIdentityResetAvailable}
-                        actions={identityResetActions}
-                        onPair={
-                          identityReady ? onPairAfterIdentityReset : undefined
-                        }
-                        onCopyFormerPeerId={onCopyFormerIdentity}
-                        onAccepted={() => session.rotateIdentity()}
+                      )}
+                      {sessionState.autoSync.recoveryRequired &&
+                        onRetryAutoSync && (
+                          <button
+                            type="button"
+                            disabled={sessionState.autoSync.pending}
+                            onClick={() =>
+                              void session.refreshAutoSync(onRetryAutoSync)
+                            }
+                          >
+                            Refresh Auto Sync
+                          </button>
+                        )}
+                      <PreferenceSaveFeedback
+                        feedback={autoSyncFeedback}
+                        subject="Auto Sync"
+                        refreshError={autoSyncRefreshError}
+                        refreshing={autoSyncRefreshing}
                       />
                     </section>
-                  </section>
+                  )}
+
+                  {expandedSettings === "general" && renderRetention()}
+                  {(appearanceSettings || onExportTroubleshootingLogs) && (
+                    <section
+                      className="settings-group relay-settings"
+                      aria-labelledby="settings-diagnostics-heading"
+                    >
+                      {!appearanceSettings && (
+                        <h4 id="settings-diagnostics-heading">Diagnostics</h4>
+                      )}
+                      {appearanceSettings && (
+                        <>
+                          <label className="setting-field">
+                            <span>
+                              <strong id="settings-diagnostics-heading">
+                                Log level
+                              </strong>
+                              <small>
+                                Choose how much detail Clipp records for
+                                diagnostics.
+                              </small>
+                            </span>
+                            <select
+                              aria-label="Log level"
+                              value={
+                                appearanceSettings.snapshot?.state.logLevel ??
+                                ""
+                              }
+                              disabled={
+                                !appearanceSettings.snapshot ||
+                                appearanceSettings.recoveryRequired ||
+                                !onSaveAppearanceSettings
+                              }
+                              aria-disabled={
+                                appearanceSettings.pending || undefined
+                              }
+                              aria-busy={
+                                appearanceSettings.pending || undefined
+                              }
+                              onChange={(event) => {
+                                if (appearanceSettings.pending) {
+                                  event.currentTarget.value =
+                                    appearanceSettings.snapshot?.state
+                                      .logLevel ?? "";
+                                  return;
+                                }
+                                void onSaveAppearanceSettings?.({
+                                  logLevel: event.target.value as
+                                    "debug" | "info" | "warn" | "error",
+                                });
+                              }}
+                            >
+                              {!appearanceSettings.snapshot && (
+                                <option value="">Unknown</option>
+                              )}
+                              {(
+                                ["debug", "info", "warn", "error"] as const
+                              ).map((level) => (
+                                <option key={level} value={level}>
+                                  {level}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <PreferenceRefreshNotice
+                            subject="General settings"
+                            error={appearanceSettings.refreshError}
+                            onRetry={onRefreshAppearanceSettings}
+                          />
+                          <PreferenceSaveFeedback
+                            subject="Log level"
+                            feedback={
+                              appearanceSettings.feedback?.fields?.includes(
+                                "logLevel"
+                              )
+                                ? appearanceSettings.feedback
+                                : null
+                            }
+                            refreshError={appearanceSettings.refreshError}
+                            refreshing={appearanceSettings.refreshing}
+                          />
+                          {appearanceSettings.recoveryRequired && (
+                            <button
+                              type="button"
+                              disabled={!onRefreshAppearanceSettings}
+                              onClick={() =>
+                                void onRefreshAppearanceSettings?.()
+                              }
+                            >
+                              Refresh General settings
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {onExportTroubleshootingLogs && (
+                        <TroubleshootingExport
+                          onExport={onExportTroubleshootingLogs}
+                        />
+                      )}
+                    </section>
+                  )}
+                </>
+              ),
+              appearance: appearanceSettings && (
+                <div className="settings-group">
+                  <p>Choose a theme for this device.</p>
+                  <Appearance
+                    settings={appearanceSettings}
+                    onSave={onSaveAppearanceSettings}
+                    onRefresh={onRefreshAppearanceSettings}
+                  />
                 </div>
-              </>
-            );
-          })()}
+              ),
+              clips: expandedSettings === "clips" && renderRetention(),
+              connections: (
+                <>
+                  {backgroundContinuity && onSetBackgroundContinuity && (
+                    <section
+                      className="settings-group"
+                      aria-labelledby="settings-background-heading"
+                    >
+                      <h4 id="settings-background-heading">
+                        Background continuity
+                      </h4>
+                      <BackgroundContinuityControls
+                        state={backgroundContinuity}
+                        behavior={backgroundContinuityBehavior}
+                        scenarioControls={backgroundContinuityDiagnostics}
+                        setEnabled={onSetBackgroundContinuity}
+                        setAutoSync={(enabled) =>
+                          session.saveAutoSync(() => onSetAutoSync?.(enabled))
+                        }
+                        autoSyncPending={
+                          autoSyncPending || sessionState.autoSync.pending
+                        }
+                        autoSyncRecoveryRequired={
+                          sessionState.autoSync.recoveryRequired
+                        }
+                        refresh={onRefreshBackgroundContinuity}
+                        refreshAutoSync={
+                          onRetryAutoSync
+                            ? () => session.refreshAutoSync(onRetryAutoSync)
+                            : undefined
+                        }
+                        openNotificationSettings={
+                          onOpenBackgroundNotificationSettings
+                        }
+                        help={() =>
+                          session.open({
+                            kind: "issues",
+                            entity: "continuity",
+                            origin: "continuity-help",
+                          })
+                        }
+                      />
+                    </section>
+                  )}{" "}
+                  {notificationControls && (
+                    <NotificationSettings controls={notificationControls} />
+                  )}
+                  <div className="settings-group">
+                    <h4>Relays</h4>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() =>
+                        session.update({
+                          destination: "relays",
+                          focusKey: "destination:relays",
+                        })
+                      }
+                    >
+                      Open Relays
+                    </button>
+                  </div>
+                </>
+              ),
+              advanced: (
+                <>
+                  <section
+                    className="settings-group"
+                    aria-label="Issues and recovery"
+                  >
+                    <h4>Issues and recovery</h4>
+                    <p>Review current problems and recovery actions.</p>
+                    <button
+                      type="button"
+                      className="text-button"
+                      data-session-focus="settings:issues"
+                      onClick={() =>
+                        session.open({
+                          kind: "issues",
+                          origin: "settings:issues",
+                        })
+                      }
+                    >
+                      Review issues
+                    </button>
+                  </section>
+                  {appearanceSettings && (
+                    <section
+                      className="settings-group"
+                      aria-labelledby="settings-sharing-heading"
+                    >
+                      <h4 id="settings-sharing-heading">Clip Sharing</h4>
+                      <p>Set how long new Clips remain eligible for sharing.</p>
+                      <ClipSettings
+                        section="lifetime"
+                        settings={appearanceSettings}
+                        owner={runtimeOwner ?? session}
+                        onSave={onSaveAppearanceSettings}
+                        onRefresh={onRefreshAppearanceSettings}
+                      />
+                    </section>
+                  )}
+                  <section
+                    className="settings-group relay-settings"
+                    aria-labelledby="settings-local-history-heading"
+                  >
+                    <h4 id="settings-local-history-heading">Local history</h4>
+                    <p>Remove saved Clips from this device.</p>
+                    <button
+                      type="button"
+                      className="text-button labelled-control"
+                      data-session-focus="settings-clear"
+                      onClick={() => {
+                        setClearReviewOpen(true);
+                        session.open({
+                          kind: "clear",
+                          origin: "settings-clear",
+                        });
+                      }}
+                      disabled={
+                        historyLoading ||
+                        historyUnavailable ||
+                        Boolean(historyRefreshError)
+                      }
+                    >
+                      Clear all local history
+                    </button>
+                  </section>
+                  <section
+                    className="settings-group"
+                    aria-labelledby="settings-identity-heading"
+                  >
+                    <h4 id="settings-identity-heading">
+                      Identity and recovery
+                    </h4>
+                    <ManualIdentityResetSettings
+                      peerId={identity?.deviceId}
+                      owner={runtimeOwner ?? session}
+                      state={identityResetState}
+                      available={manualIdentityResetAvailable}
+                      actions={identityResetActions}
+                      onPair={
+                        identityReady ? onPairAfterIdentityReset : undefined
+                      }
+                      onCopyFormerPeerId={onCopyFormerIdentity}
+                      onAccepted={() => session.rotateIdentity()}
+                    />
+                  </section>
+                </>
+              ),
+            }}
+          />
+        )}
       </>
     );
   }
 
   function renderNavigation() {
     const openDestination = (
-      destination: "history" | "devices" | "settings" | "relays",
-      filterMode: "all" | "pinned" | "links" = "all"
+      destination: "history" | "devices" | "settings" | "relays"
     ) => {
       session.close();
       session.update({
         destination,
-        filterMode,
-        showNav: false,
-        focusKey:
-          (isNarrow || showNav) && !isDesktop
-            ? "nav-toggle"
-            : filterMode === "all"
-              ? `destination:${destination}`
-              : `destination:${destination}:${filterMode}`,
+        filterMode: "all",
+        focusKey: `destination:${destination}`,
       });
     };
     return (
-      <nav
-        className="workspace-navigation"
-        id="workspace-navigation"
-        aria-label="Clipp destinations"
-      >
+      <nav className="workspace-navigation" aria-label="Clipp destinations">
         {(
           [
             { key: "history", label: "History", icon: "clipboard" },
@@ -2526,11 +2479,7 @@ export function ClipboardApp({
             { key: "settings", label: "Settings", icon: "settings" },
           ] as const
         ).map(({ key, label, icon }) => {
-          const active =
-            (key === "history" && sessionState.destination === "history") ||
-            (key === "devices" && sessionState.destination === "devices") ||
-            (key === "relays" && sessionState.destination === "relays") ||
-            (key === "settings" && sessionState.destination === "settings");
+          const active = sessionState.destination === key;
           return (
             <button
               type="button"
@@ -2573,7 +2522,6 @@ export function ClipboardApp({
             destination: "history",
             filterMode:
               current.destination === "history" ? current.filterMode : "all",
-            showNav: false,
             focusKey: "history-query",
           });
           requestAnimationFrame(() =>
@@ -2601,9 +2549,6 @@ export function ClipboardApp({
         ) {
           event.preventDefault();
           session.back();
-        } else if (showNav) {
-          event.preventDefault();
-          dismissNav();
         }
       }}
       onFocusCapture={(event) => {
@@ -2636,22 +2581,16 @@ export function ClipboardApp({
           session.update({
             scroll: {
               ...context.scroll,
-              [target === rootRef.current
-                ? `${key}:${context.destination}`
-                : key]: target.scrollTop,
+              [key === "workspace" ? `${key}:${context.destination}` : key]:
+                target.scrollTop,
             },
             historyAnchor,
           });
         }
       }}
-      data-session-scroll="workspace"
-      className={`app-shell ${isDesktop ? "workspace-desktop" : ""} ${isNarrow ? "workspace-narrow" : "workspace-wide"} ${isCramped ? "workspace-cramped" : ""} ${compactNavOpen ? "nav-open" : ""} ${initializationError ? "app-shell-with-initialization-error" : ""}`}
+      className={`app-shell ${isNarrow ? "workspace-narrow" : "workspace-wide"} ${isCramped ? "workspace-cramped" : ""} ${initializationError ? "app-shell-with-initialization-error" : ""}`}
     >
-      <aside
-        className="workspace-sidebar"
-        inert={!compactNavOpen && !isDesktop}
-        aria-hidden={!compactNavOpen && !isDesktop}
-      >
+      <aside className="workspace-sidebar">
         <div className="workspace-brand">
           <span className="app-logo">
             <img src={clippPurpleIcon} alt="" draggable={false} />
@@ -2665,11 +2604,7 @@ export function ClipboardApp({
             type="button"
             onClick={() => {
               session.close();
-              session.update({
-                destination: "settings",
-                settingsCategory: "general",
-                showNav: false,
-              });
+              openSettingsSection("general", "settings:auto-sync");
             }}
           >
             <span>Auto Sync</span>
@@ -2679,40 +2614,55 @@ export function ClipboardApp({
           </button>
         </div>
       </aside>
-      {compactNavOpen && (
-        <button
-          type="button"
-          className="workspace-navigation-scrim"
-          aria-label="Close navigation"
-          onClick={() =>
-            session.update({ showNav: false, focusKey: "nav-toggle" })
-          }
-        />
+      {showIssueNotice && issues.length > 0 && !activeTask && (
+        <div
+          className="issue-notice"
+          role="status"
+          onMouseEnter={() => setIssueNoticePaused(true)}
+          onMouseLeave={() => setIssueNoticePaused(false)}
+          onFocusCapture={() => setIssueNoticePaused(true)}
+          onBlurCapture={(event) => {
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            )
+              setIssueNoticePaused(false);
+          }}
+        >
+          <span>
+            {issues.length === 1
+              ? "Clipp needs attention"
+              : `${issues.length} issues need attention`}
+          </span>
+          <button
+            type="button"
+            className="text-button"
+            data-session-focus="issues-summary"
+            onClick={() =>
+              session.open({ kind: "issues", origin: "issues-summary" })
+            }
+          >
+            Review
+          </button>
+          <IconButton
+            icon="close"
+            label="Dismiss notification"
+            onClick={() => {
+              setShowIssueNotice(false);
+              setIssueNoticePaused(false);
+            }}
+          />
+        </div>
       )}
-      <div className="workspace-content">
+      <div className="workspace-content" data-session-scroll="workspace">
         <header
           className={`workspace-topbar ${sessionState.destination === "devices" || sessionState.destination === "relays" ? "devices-topbar" : ""} ${sessionState.destination === "history" ? "history-topbar" : ""}`}
         >
-          <button
-            type="button"
-            className="icon-button navigation-toggle"
-            aria-label={compactNavOpen ? "Close navigation" : "Open navigation"}
-            aria-controls="workspace-navigation"
-            aria-expanded={compactNavOpen}
-            data-session-focus="nav-toggle"
-            onClick={() =>
-              session.update({
-                showNav: !showNav,
-                focusKey: "nav-toggle",
-              })
-            }
-          >
-            {compactNavOpen ? (
-              <Icon name="close" />
-            ) : (
-              <img src={clippPurpleIcon} alt="" draggable={false} />
-            )}
-          </button>
+          <img
+            className="workspace-header-mark"
+            src={clippPurpleIcon}
+            alt="Clipp"
+            draggable={false}
+          />
           {sessionState.destination !== "history" && (
             <h1 className="workspace-current-title">
               {sessionState.destination[0].toUpperCase() +
@@ -2817,47 +2767,6 @@ export function ClipboardApp({
           {headerActions}
         </header>
 
-        {showIssueNotice && issues.length > 0 && !activeTask && (
-          <div
-            className="issue-notice"
-            role="status"
-            onMouseEnter={() => setIssueNoticePaused(true)}
-            onMouseLeave={() => setIssueNoticePaused(false)}
-            onFocusCapture={() => setIssueNoticePaused(true)}
-            onBlurCapture={(event) => {
-              if (
-                !event.currentTarget.contains(
-                  event.relatedTarget as Node | null
-                )
-              )
-                setIssueNoticePaused(false);
-            }}
-          >
-            <span>
-              {issues.length === 1
-                ? "Clipp needs attention"
-                : `${issues.length} issues need attention`}
-            </span>
-            <button
-              type="button"
-              className="text-button"
-              data-session-focus="issues-summary"
-              onClick={() =>
-                session.open({ kind: "issues", origin: "issues-summary" })
-              }
-            >
-              Review
-            </button>
-            <IconButton
-              icon="close"
-              label="Dismiss notification"
-              onClick={() => {
-                setShowIssueNotice(false);
-                setIssueNoticePaused(false);
-              }}
-            />
-          </div>
-        )}
         {activeTask?.kind === "issues" && (
           <RecoveryIssues
             issues={issues}
@@ -2879,8 +2788,28 @@ export function ClipboardApp({
             }
             retry={issueRetry}
             dismiss={issueDismiss}
+            routeLabel={(issue) => {
+              const section = issueSettingsSection(issue);
+              if (section === "clips") return "Open Clipboard History";
+              if (section === "advanced") return "Open sharing settings";
+              if (section === "appearance") return "Open Appearance";
+              if (issue.code === "notifications")
+                return "Open notification settings";
+            }}
             route={(issue) => {
               session.close();
+              const section = issueSettingsSection(issue);
+              if (section) {
+                openSettingsSection(
+                  section,
+                  issue.code === "notifications"
+                    ? "settings:notifications"
+                    : issue.code === "auto-sync"
+                      ? "settings:auto-sync"
+                      : undefined
+                );
+                return;
+              }
               if (issue.scope === "task") {
                 if (issue.code === "device-name")
                   deviceBehavior.beginEditLocalName();
@@ -2920,52 +2849,11 @@ export function ClipboardApp({
                           ))
                       ? "relays"
                       : issue.scope === "task" &&
-                          [
-                            "relay-edit",
-                            "relay-action",
-                            "relay",
-                            "auto-sync",
-                            "clip-settings",
-                            "settings",
-                            "continuity",
-                            "notifications",
-                          ].includes(issue.code)
-                        ? "settings"
-                        : issue.scope === "task" &&
-                            ["alias", "device-name", "pairing"].includes(
-                              issue.code
-                            )
-                          ? "devices"
-                          : "history",
-                ...(issue.scope === "relay" ||
-                (issue.scope === "task" &&
-                  [
-                    "relay-edit",
-                    "relay-action",
-                    "relay",
-                    "continuity",
-                    "notifications",
-                  ].includes(issue.code))
-                  ? { settingsCategory: "connections" as const }
-                  : issue.scope === "task" &&
-                      ["auto-sync", "clip-settings", "settings"].includes(
-                        issue.code
-                      )
-                    ? {
-                        settingsCategory:
-                          issue.code === "clip-settings" &&
-                          !appearanceSettings?.snapshot?.state.retentionError &&
-                          appearanceSettings?.feedback?.fields?.includes(
-                            "sharingLifetimeMs"
-                          ) &&
-                          !appearanceSettings.feedback.fields.includes(
-                            "localRetentionMs"
+                          ["alias", "device-name", "pairing"].includes(
+                            issue.code
                           )
-                            ? ("advanced" as const)
-                            : ("general" as const),
-                      }
-                    : {}),
-                showNav: issue.scope !== "history",
+                        ? "devices"
+                        : "history",
               });
             }}
           />

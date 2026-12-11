@@ -486,11 +486,6 @@
   gap: 4px;
 }
 
-.section-divider {
-  border-top: 1px solid var(--clipp-border);
-  margin: var(--md-spacing-md) -4px;
-}
-
 .nav-section-label {
   font-size: 0.6875rem;
   color: var(--clipp-text-muted);
@@ -2051,7 +2046,7 @@
 }
 /* Chromium can mark programmatic focus as focus-visible on launch. */
 [data-keyboard-navigation="false"]
-  :is(.app-main, .navigation-toggle, .send-control > button):focus-visible {
+  :is(.app-main, .send-control > button):focus-visible {
   outline: none;
 }
 .search-field:focus-within {
@@ -2387,12 +2382,6 @@ html[data-host-geometry="android"] .android-host {
 .appearance-settings {
   max-width: 100%;
   min-width: 0;
-}
-.appearance-settings label {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  flex-wrap: wrap;
 }
 .appearance-settings p {
   margin: 0.25rem 0;
@@ -2866,33 +2855,6 @@ html[data-host-geometry="android"] .android-host {
   }
 }
 
-.settings-categories {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-block: 0.75rem 1rem;
-}
-.settings-categories button {
-  min-height: max(40px, var(--clipp-target-min, 40px));
-  padding: 0.5rem 0.85rem;
-}
-@media (max-width: 400px) {
-  .settings-categories {
-    gap: 0.125rem;
-  }
-  .settings-categories button {
-    padding-inline: 0.125rem;
-  }
-}
-.settings-categories button[aria-current] {
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
-}
-[data-settings-panel][hidden] {
-  display: none;
-}
-
 .settings-intro {
   margin: -0.35rem 0 0.9rem;
   max-width: 46rem;
@@ -2941,13 +2903,9 @@ html[data-host-geometry="android"] .android-host {
   cursor: pointer;
 }
 
-.settings-pane {
-  box-shadow: none;
-}
-
 /* Approved Clipp workspace: history stays primary, navigation stays close. */
 .app-shell.workspace-wide,
-.app-shell.workspace-narrow:not(.workspace-cramped) {
+.app-shell.workspace-narrow {
   display: grid;
   grid-template-columns: minmax(13.5rem, 15rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -3074,12 +3032,6 @@ html[data-host-geometry="android"] .android-host {
 
 .workspace-topbar .connection-status {
   margin-inline-start: auto;
-}
-
-.navigation-toggle {
-  display: none;
-  min-width: 2.75rem;
-  min-height: 2.75rem;
 }
 
 .workspace-controls {
@@ -3278,48 +3230,6 @@ html[data-host-geometry="android"] .android-host {
 
 .history-empty .history-text {
   color: var(--clipp-text-muted);
-}
-
-.workspace-navigation-scrim {
-  display: none;
-}
-
-.app-shell.workspace-narrow:not(.workspace-cramped) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.app-shell.workspace-narrow .workspace-content {
-  grid-column: 1;
-}
-
-.app-shell.workspace-narrow .workspace-sidebar {
-  position: fixed;
-  z-index: 31;
-  inset: 0 auto 0 0;
-  width: min(18rem, calc(100vw - 2.5rem));
-  overflow-y: auto;
-  border-right: 1px solid var(--clipp-border);
-  box-shadow: none;
-  transform: translateX(-105%);
-  transition: transform 160ms ease;
-}
-
-.app-shell.workspace-narrow.nav-open .workspace-sidebar {
-  box-shadow: var(--md-elevation-2);
-  transform: translateX(0);
-}
-
-.app-shell.workspace-narrow.nav-open .workspace-navigation-scrim {
-  position: fixed;
-  z-index: 30;
-  inset: 0;
-  display: block;
-  border: 0;
-  background: rgba(0, 0, 0, 0.52);
-}
-
-.app-shell.workspace-narrow .navigation-toggle {
-  display: inline-flex;
 }
 
 .app-shell.workspace-narrow .workspace-topbar {
@@ -3629,10 +3539,6 @@ html[data-host-geometry="android"] .android-host {
   row-gap: 0.5rem;
 }
 
-.devices-pane > .section-divider {
-  display: none;
-}
-
 .devices-pane > .device-section:first-of-type {
   grid-column: 1;
   grid-row: 1;
@@ -3677,29 +3583,9 @@ html[data-host-geometry="android"] .android-host {
   border-radius: 0;
 }
 
-.settings-pane {
-  display: block;
-}
-
-.settings-pane [data-settings-panel] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 0 1.5rem;
-}
-
-.settings-pane [data-settings-panel][hidden] {
-  display: none;
-}
-
-.settings-pane [data-settings-panel] > h3,
 .settings-pane .settings-intro,
 .settings-pane .settings-group:has(.managed-relay-card) {
   grid-column: 1 / -1;
-}
-
-.settings-pane [data-settings-panel] > h3 {
-  margin: 0.1rem 0 0.35rem;
 }
 
 .settings-intro {
@@ -3719,15 +3605,6 @@ html[data-host-geometry="android"] .android-host {
 .settings-group > .clip-settings,
 .settings-group > .relay-settings {
   max-width: 100%;
-}
-
-.settings-categories {
-  gap: 0.25rem;
-  margin-block: 0.25rem 0.75rem;
-}
-
-.settings-categories button {
-  min-height: var(--clipp-target-min, 44px);
 }
 
 .clip-details-primary {
@@ -3843,12 +3720,6 @@ html[data-host-geometry="android"] .android-host {
     margin-top: 1rem;
   }
 
-  .settings-pane [data-settings-panel] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .settings-pane [data-settings-panel] > *,
-  .settings-pane [data-settings-panel] > h3,
   .settings-pane .settings-intro,
   .settings-pane .settings-group:has(.managed-relay-card) {
     grid-column: 1;
@@ -4043,7 +3914,8 @@ html[data-host-geometry="android"] .android-host {
 }
 
 .app-shell:not(.workspace-cramped) .content-pane {
-  align-self: start;
+  align-self: stretch;
+  overflow-y: auto;
 }
 .workspace-controls .search-field:focus-within input:focus-visible {
   outline: none;
@@ -4174,40 +4046,6 @@ html[data-host-geometry="android"] .android-host {
 .content-pane .history-toolbar .send-control .control-hint {
   display: none;
 }
-.settings-pane {
-  display: grid;
-  grid-template-columns: 10rem minmax(0, 1fr);
-  align-content: start;
-  column-gap: 2.25rem;
-}
-.settings-pane .settings-categories {
-  grid-column: 1;
-  grid-row: 1;
-  flex-direction: column;
-  align-items: stretch;
-  margin: 0;
-}
-.settings-categories button {
-  border: 0;
-  background: transparent;
-  text-align: left;
-  color: var(--clipp-text-muted);
-  font: inherit;
-}
-.settings-categories button[aria-current] {
-  color: var(--clipp-text);
-  text-decoration: none;
-}
-.settings-pane [data-settings-panel] {
-  grid-column: 2;
-  grid-row: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-}
-.settings-pane [data-settings-panel] > * {
-  grid-column: 1;
-}
 .settings-pane .settings-group {
   margin-block: 0 1rem;
   padding: 1.25rem;
@@ -4234,20 +4072,6 @@ html[data-host-geometry="android"] .android-host {
   .connection-indicator {
     display: none;
   }
-  .settings-pane {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .settings-pane .settings-categories {
-    grid-column: 1;
-    grid-row: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    margin-bottom: 1rem;
-  }
-  .settings-pane [data-settings-panel] {
-    grid-column: 1;
-    grid-row: auto;
-  }
 }
 @media (max-width: 520px) {
   .content-pane .history-toolbar .content-filters,
@@ -4261,35 +4085,8 @@ html[data-host-geometry="android"] .android-host {
     flex: 1 1 10rem;
   }
 }
-
-/* Settings sections share one scroll surface; the index stays alongside them. */
-.settings-pane .settings-sections {
-  grid-column: 2;
-  grid-row: 1;
-  min-width: 0;
-}
-.settings-pane .settings-sections [data-settings-panel] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  scroll-margin-top: 1rem;
-  margin-bottom: 1.5rem;
-}
 .settings-pane .settings-group {
   scroll-margin-top: 1rem;
-}
-@media (max-width: 800px) {
-  .settings-pane .settings-sections {
-    grid-column: 1;
-    grid-row: auto;
-  }
-}
-
-@media (min-width: 801px) {
-  .settings-pane .settings-categories {
-    position: sticky;
-    top: 0;
-    align-self: start;
-  }
 }
 
 /* The compact header already names the view; keep the work surface close. */
@@ -4310,17 +4107,6 @@ html[data-host-geometry="android"] .android-host {
 }
 
 /* Settings uses the reference's compact reading scale while retaining control targets. */
-.settings-pane {
-  font-size: 0.8125rem;
-  line-height: 1.4;
-}
-.settings-pane .settings-categories button {
-  font-size: 0.8125rem;
-}
-.settings-pane [data-settings-panel] > h3 {
-  font-size: 1rem;
-  line-height: 1.3;
-}
 .settings-pane .settings-intro {
   font-size: 0.8125rem;
   line-height: 1.45;
@@ -4500,24 +4286,16 @@ html[data-host-geometry="android"] .android-host {
   color: var(--clipp-text);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ) {
+  :is(.workspace-controls button, .connection-status, .issue-summary) {
   border-radius: 6px;
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ):hover:not(:disabled) {
+  :is(.workspace-controls button, .connection-status, .issue-summary):hover:not(
+    :disabled
+  ) {
   background: var(--workspace-raised);
 }
-.workspace-topbar :is(.navigation-toggle, .workspace-controls button) .icon {
+.workspace-topbar .workspace-controls button .icon {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -4534,7 +4312,6 @@ html[data-host-geometry="android"] .android-host {
 /* Header actions use the workspace foreground; issue meaning remains in its label. */
 .workspace-topbar
   :is(
-    .navigation-toggle .icon,
     .search-field > .icon,
     .workspace-controls .icon,
     .connection-status svg
@@ -4545,32 +4322,27 @@ html[data-host-geometry="android"] .android-host {
   color: var(--clipp-text-muted);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ):hover:not(:disabled) {
+  :is(.workspace-controls button, .connection-status, .issue-summary):hover:not(
+    :disabled
+  ) {
   color: var(--clipp-text);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status
-  ):hover:not(:disabled)
+  :is(.workspace-controls button, .connection-status):hover:not(:disabled)
   :is(.icon, svg) {
   color: var(--clipp-text);
 }
 
 .issue-notice {
-  position: fixed;
+  grid-column: 2;
+  grid-row: 1;
+  place-self: end;
   z-index: 20;
-  inset: auto 1rem 1rem auto;
+  margin: 1rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  max-width: min(26rem, calc(100vw - 2rem));
+  max-width: min(26rem, calc(100% - 2rem));
   padding: 0.5rem 0.5rem 0.5rem 1rem;
   border: 1px solid var(--clipp-border);
   border-radius: 7px;
@@ -4610,11 +4382,6 @@ html[data-host-geometry="android"] .android-host {
 .workspace-topbar > button,
 .workspace-topbar .connection-status {
   min-height: max(2.75rem, var(--clipp-target-min));
-}
-
-.devices-topbar .navigation-toggle {
-  align-self: stretch;
-  height: auto;
 }
 
 .devices-topbar .device-header-actions,
@@ -4870,7 +4637,7 @@ html[data-host-geometry="android"] .android-host {
   .workspace-topbar {
     position: relative;
     flex-wrap: wrap;
-    min-height: 64px;
+    min-height: max(64px, calc(var(--clipp-target-min, 40px) + 0.75rem + 1px));
     padding-inline-end: 3.5rem;
   }
   .workspace-topbar .search-field {
@@ -4892,69 +4659,95 @@ html[data-host-geometry="android"] .android-host {
     padding-inline: 0.75rem 0.5rem;
   }
 }
-@media (min-width: 601px) and (max-width: 1100px) {
-  .app-shell.workspace-wide .devices-topbar {
-    padding-inline-start: 0.75rem;
-  }
-}
-
-/* The Clipp mark opens compact navigation below the desktop breakpoint. */
-.app-shell.workspace-wide {
+/* Navigation occupies its own track inside the host's usable rectangle. */
+.app-shell.workspace-narrow {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  height: var(--clipp-content-height, 100dvh);
+  overflow: hidden;
 }
-.app-shell.workspace-wide .workspace-content {
+.app-shell.workspace-narrow .workspace-content {
   grid-column: 1;
 }
-.app-shell.workspace-wide .workspace-sidebar {
-  position: fixed;
-  z-index: 31;
-  inset: 0 auto 0 0;
-  width: min(18rem, calc(100vw - 2.5rem));
-  overflow-y: auto;
-  transform: translateX(-105%);
-  transition: transform 160ms ease;
+.workspace-narrow .issue-notice {
+  grid-column: 1;
+  grid-row: 2;
+  margin-block: 0.5rem;
 }
-.app-shell.workspace-wide.nav-open .workspace-sidebar {
-  transform: translateX(0);
-}
-.app-shell.workspace-wide.nav-open .workspace-navigation-scrim {
-  position: fixed;
-  z-index: 30;
-  inset: 0;
-  display: block;
+.app-shell.workspace-narrow .workspace-sidebar {
+  grid-row: 3;
+  padding: 3px 4px max(4px, env(safe-area-inset-bottom));
   border: 0;
-  background: rgba(0, 0, 0, 0.52);
+  border-top: 1px solid var(--clipp-border);
 }
-.app-shell.workspace-wide .workspace-navigation-scrim {
+html[data-host-geometry="android"] .workspace-narrow .workspace-sidebar {
+  /* Native host bounds already exclude Android system bars. */
+  padding-bottom: 4px;
+}
+.workspace-narrow
+  .workspace-sidebar
+  :is(.workspace-brand, .workspace-sidebar-footer) {
   display: none;
 }
-.navigation-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 44px;
-  width: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0;
+.workspace-narrow .workspace-navigation {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
 }
-.navigation-toggle img {
+.workspace-narrow .workspace-navigation button {
+  position: relative;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  min-height: max(48px, var(--clipp-target-min));
+  font-size: 0.75rem;
+  text-align: center;
+}
+.workspace-narrow .workspace-navigation button[aria-current="page"] {
+  background: transparent;
+  color: var(--clipp-focus);
+}
+.workspace-narrow .workspace-navigation button span + span {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-start: calc(50% + 0.65rem);
+}
+.workspace-header-mark {
+  display: none;
+}
+.workspace-narrow .workspace-header-mark {
   display: block;
-  width: 34px;
-  height: 34px;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-inline: 4px;
   object-fit: contain;
 }
-@media (max-width: 600px) {
-  .navigation-toggle {
-    flex-basis: 40px;
-    width: 40px;
-    min-width: 40px;
-    min-height: 44px;
-  }
-  .navigation-toggle img {
-    width: 32px;
-    height: 32px;
-  }
+.app-shell.workspace-wide {
+  grid-template-columns: clamp(7.5rem, 21%, 15rem) minmax(0, 1fr);
+}
+.workspace-wide .workspace-sidebar {
+  overflow-y: auto;
+}
+.workspace-cramped .workspace-content {
+  display: block;
+  overflow: auto;
+}
+.workspace-wide.workspace-cramped {
+  grid-template-columns: clamp(126px, 20%, 180px) minmax(0, 1fr);
+}
+.workspace-wide.workspace-cramped .workspace-sidebar {
+  padding: 0.375rem 0.5rem;
+}
+.workspace-wide.workspace-cramped .workspace-navigation button {
+  gap: 0.375rem;
+  padding-inline: 0.375rem;
+  min-height: max(2.75rem, var(--clipp-target-min));
+}
+.workspace-wide.workspace-cramped .workspace-brand {
+  padding-bottom: 0.375rem;
 }
 
 /* History keeps its filters separate from the compact clip list. */
@@ -5176,21 +4969,6 @@ html[data-host-geometry="android"] .android-host {
 }
 .relay-configurations .relay-settings {
   min-width: 0;
-}
-.app-shell.workspace-desktop {
-  grid-template-columns: minmax(13.5rem, 15rem) minmax(0, 1fr);
-}
-.app-shell.workspace-desktop .workspace-sidebar {
-  position: static;
-  width: auto;
-  transform: none;
-}
-.app-shell.workspace-desktop .workspace-content {
-  grid-column: 2;
-}
-.app-shell.workspace-desktop .navigation-toggle,
-.app-shell.workspace-desktop .workspace-navigation-scrim {
-  display: none;
 }
 .workspace-topbar .relay-header-add {
   margin-inline-start: auto;
@@ -5826,4 +5604,175 @@ html[data-host-geometry="android"] .android-host {
 }
 .task-dialog-full .relay-add-dialog h2 {
   font-size: 1.5rem;
+}
+
+.settings-pane {
+  display: block;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.settings-sections {
+  max-width: 54rem;
+  margin-inline: auto;
+}
+.settings-fold {
+  border-bottom: 1px solid var(--clipp-border);
+}
+.settings-fold > h3 {
+  margin: 0;
+}
+.settings-fold > h3 button {
+  display: flex;
+  width: 100%;
+  gap: 0.75rem;
+  align-items: center;
+  min-height: 48px;
+  padding: 0.875rem 0.75rem;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: start;
+  color: var(--clipp-text);
+  background: transparent;
+}
+.settings-fold > h3 button:hover {
+  background: var(--clipp-surface-raised);
+}
+.fold-chevron {
+  margin-inline-start: auto;
+}
+[aria-expanded="true"] > .fold-chevron {
+  transform: rotate(180deg);
+}
+.settings-fold > section {
+  padding: 0 0.75rem 0.75rem clamp(0.75rem, 4vw, 2.75rem);
+}
+.settings-fold .settings-group {
+  margin: 0;
+  padding: 1rem 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--clipp-border);
+  border-radius: 0;
+}
+.settings-fold .sync-row,
+.settings-fold .setting-field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.settings-fold .setting-field {
+  flex-wrap: wrap;
+}
+.settings-fold .setting-field > span {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.settings-fold :is(.setting-field strong, .sync-row h4) {
+  display: block;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.settings-fold :is(.setting-field small, .sync-row p) {
+  display: block;
+  margin: 0.25rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--clipp-text-muted);
+  line-height: 1.45;
+}
+.settings-fold .setting-field select {
+  width: auto;
+  max-width: 100%;
+  min-height: 44px;
+}
+.settings-fold .setting-switch {
+  flex: none;
+}
+@media (max-width: 600px) {
+  .settings-fold > section {
+    padding-inline: 0.35rem;
+  }
+}
+
+.settings-fold .settings-group:last-child {
+  border-bottom: 0;
+}
+.settings-fold button:focus-visible {
+  outline: 3px solid var(--clipp-focus);
+  outline-offset: -3px;
+}
+.theme-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.25rem, 1vw, 0.75rem);
+}
+.theme-choice {
+  min-width: 0;
+  border: 1px solid var(--clipp-border);
+  border-radius: 8px;
+  padding: 5px;
+  background: var(--clipp-surface);
+  color: var(--clipp-text);
+  font: inherit;
+}
+.theme-choice[aria-pressed="true"] {
+  border-color: var(--clipp-focus);
+  box-shadow: inset 0 0 0 1px var(--clipp-focus);
+}
+.theme-preview {
+  display: grid;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.theme-preview svg {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: clamp(3.25rem, 8vw, 7rem);
+}
+.preview-light {
+  --preview-surface: #fff;
+  --preview-line: #dedbe4;
+  --preview-side: #f0eef4;
+  --preview-accent: #9d95ab;
+  background: #e8e5ee;
+}
+.preview-dark {
+  --preview-surface: #29282f;
+  --preview-line: #48454f;
+  --preview-side: #201f25;
+  --preview-accent: #88828f;
+  background: #37343e;
+}
+.theme-preview-system .preview-dark {
+  clip-path: polygon(77% 0, 100% 0, 100% 100%, 25% 100%);
+}
+.theme-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.4rem 0.2rem 0.1rem;
+}
+.theme-check {
+  display: grid;
+  place-items: center;
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 1px solid var(--clipp-border);
+  border-radius: 50%;
+}
+[aria-pressed="true"] .theme-check {
+  background: var(--clipp-focus);
+  border-color: transparent;
+  color: var(--clipp-surface);
+}
+.theme-check .icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }

@@ -97,8 +97,8 @@ android {
         manifestPlaceholders = [relayCallbackScheme: "clipp-relay", servicePeerEngineEnabled: "false"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 13
-        versionName "1.0.11"
+        versionCode 14
+        versionName "1.0.12"
         buildConfigField "boolean", "PEER_HOST_PROBE", "false"
         buildConfigField "boolean", "SERVICE_PEER_ENGINE", "false"
         buildConfigField "String", "SERVICE_PEER_RELAY_TRANSPORT", '""'
