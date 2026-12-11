@@ -6,11 +6,6 @@ export async function checkCompactHistory({ page, nav, report, out }) {
   await nav.getByRole("button", { name: "History", exact: true }).click();
   if (process.argv.includes("--details-dialog-only")) {
     await page.setViewportSize({ width: 375, height: 700 });
-    const closeNavigation = page.getByRole("button", {
-      name: "Close navigation",
-      exact: true,
-    });
-    if (await closeNavigation.count()) await closeNavigation.click();
     const clip = {
       id: "dialog-fixture",
       content: "A long unbroken value: " + "x".repeat(500),

@@ -19,7 +19,6 @@ import java.util.Objects;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
@@ -64,7 +63,6 @@ public final class BackgroundContinuityService extends Service {
     static final int RECONNECT_NOTIFICATION_ID = 4102;
     private static final long DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000L;
     private static final long DEFAULT_HEARTBEAT_CHECK_MS = 5_000L;
-    private static final String WAKE_LOCK_TAG = "com.clipp.app:BackgroundContinuity";
 
     private static volatile boolean running;
     private static volatile boolean enabledPersistenceKnown = true;
@@ -85,7 +83,7 @@ public final class BackgroundContinuityService extends Service {
     static boolean isRunning() { return running; }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private long lastHeartbeatElapsedMs;
+    private long lastHeartbeatUptimeMs;
     private long lastHeartbeatTickAtMs;
     private long heartbeatTimeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS;
     private long heartbeatCheckMs = DEFAULT_HEARTBEAT_CHECK_MS;
@@ -97,20 +95,21 @@ public final class BackgroundContinuityService extends Service {
     private BackgroundContinuityConnectionState connectionState = BackgroundContinuityConnectionState.WAITING;
     private int connectedTrustedDeviceCount = 0;
     private BackgroundContinuityDiagnostics diagnostics;
-    private PowerManager.WakeLock wakeLock;
     private BackgroundPeerHostProbe peerHostProbe;
     private ServicePeerEngine servicePeerEngine;
+    private ServicePeerNetworkActivity servicePeerNetworkActivity;
     private boolean destroying;
 
     private final Runnable heartbeatWatchdog = new Runnable() {
         @Override
         public void run() {
-            long heartbeatAgeMs = SystemClock.elapsedRealtime() - lastHeartbeatElapsedMs;
+            // The legacy Activity watchdog should measure only time when the CPU can run.
+            long heartbeatAgeMs = SystemClock.uptimeMillis() - lastHeartbeatUptimeMs;
             if (heartbeatAgeMs >= heartbeatTimeoutMs) {
                 if (BuildConfig.CONTINUITY_TRACE) {
                     ContinuityHeartbeatTrace.record(BackgroundContinuityService.this,
                         ContinuityHeartbeatTrace.Stage.WATCHDOG_EXPIRED, lastHeartbeatTickAtMs,
-                        heartbeatAgeMs, wakeLock != null && wakeLock.isHeld());
+                        heartbeatAgeMs);
                 }
                 connectionState = BackgroundContinuityConnectionState.DISCONNECTED;
                 diagnostics.recordHeartbeatTransition(BackgroundContinuityDiagnostics.HeartbeatTransition.EXPIRED);
@@ -121,7 +120,6 @@ public final class BackgroundContinuityService extends Service {
                 preferences(BackgroundContinuityService.this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
                 notifyRuntimeLost();
                 postReconnectNotification(BackgroundContinuityService.this);
-                releaseWakeLock();
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
@@ -135,11 +133,6 @@ public final class BackgroundContinuityService extends Service {
         super.onCreate();
         actionToken = UUID.randomUUID().toString();
         diagnostics = new BackgroundContinuityDiagnostics(this);
-        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        if (powerManager != null) {
-            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG);
-            wakeLock.setReferenceCounted(false);
-        }
     }
 
     @Override
@@ -157,7 +150,6 @@ public final class BackgroundContinuityService extends Service {
             if (NativeIdentityResetFence.forContext(this).isBlocked()) {
                 running = false;
                 handler.removeCallbacks(heartbeatWatchdog);
-                releaseWakeLock();
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf(startId);
                 return START_NOT_STICKY;
@@ -177,7 +169,6 @@ public final class BackgroundContinuityService extends Service {
                 running = false;
                 stopPeerWorker(() -> {
                     notifyAction("stop");
-                    releaseWakeLock();
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
                 });
@@ -200,7 +191,6 @@ public final class BackgroundContinuityService extends Service {
                 return START_NOT_STICKY;
             }
             if (!starting && (!running || !preferences(this).getBoolean(ENABLED, false))) {
-                releaseWakeLock();
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
@@ -248,7 +238,7 @@ public final class BackgroundContinuityService extends Service {
                 connectedTrustedDeviceCount = Math.max(0, intent.getIntExtra(EXTRA_CONNECTED_DEVICE_COUNT, 0));
             }
             if (starting || heartbeat) {
-                lastHeartbeatElapsedMs = SystemClock.elapsedRealtime();
+                lastHeartbeatUptimeMs = SystemClock.uptimeMillis();
                 lastHeartbeatTickAtMs = tickAtMs;
                 if (heartbeat && !heartbeatHealthy) {
                     heartbeatHealthy = true;
@@ -258,10 +248,9 @@ public final class BackgroundContinuityService extends Service {
             diagnostics.recordConnectionTransition(connectionState, connectedTrustedDeviceCount);
             createNotificationChannel(this);
             startForegroundSafely();
-            acquireWakeLock();
             if (BuildConfig.CONTINUITY_TRACE && !serviceOwnerRequested && (starting || heartbeat)) {
                 ContinuityHeartbeatTrace.record(this, starting ? ContinuityHeartbeatTrace.Stage.WATCHDOG_ARMED
-                    : ContinuityHeartbeatTrace.Stage.HEARTBEAT_APPLIED, tickAtMs, -1, wakeLock != null && wakeLock.isHeld());
+                    : ContinuityHeartbeatTrace.Stage.HEARTBEAT_APPLIED, tickAtMs);
             }
             running = true;
             if (serviceOwnerRequested) {
@@ -271,6 +260,9 @@ public final class BackgroundContinuityService extends Service {
                         notifyServiceStarted();
                         ServicePeerEngine.signalActive("activityState", MainActivity.peerActivityState());
                     }, this::peerWorkerEnded);
+                servicePeerNetworkActivity = new ServicePeerNetworkActivity(
+                    this, handler, servicePeerEngine::setNetworkActivity);
+                servicePeerNetworkActivity.start();
                 servicePeerEngine.start();
                 return START_NOT_STICKY;
             }
@@ -299,7 +291,6 @@ public final class BackgroundContinuityService extends Service {
         handler.removeCallbacks(heartbeatWatchdog);
         sendBroadcast(new Intent(ACTION_TASK_REMOVED).setPackage(getPackageName()));
         stopPeerWorker(() -> {
-            releaseWakeLock();
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         });
@@ -313,7 +304,6 @@ public final class BackgroundContinuityService extends Service {
         running = false;
         preferences(this).edit().putBoolean(SERVICE_ACTIVE, false).apply();
         handler.removeCallbacks(heartbeatWatchdog);
-        releaseWakeLock();
         if (diagnostics != null) {
             diagnostics.recordServiceTransition(BackgroundContinuityDiagnostics.ServiceTransition.DESTROYED);
         }
@@ -322,11 +312,19 @@ public final class BackgroundContinuityService extends Service {
     }
 
     private void stopPeerWorker(Runnable complete) {
+        stopPeerNetworkActivity();
         if (servicePeerEngine == null) complete.run();
         else servicePeerEngine.stop(complete);
     }
 
+    private void stopPeerNetworkActivity() {
+        if (servicePeerNetworkActivity == null) return;
+        servicePeerNetworkActivity.close();
+        servicePeerNetworkActivity = null;
+    }
+
     private void peerWorkerEnded(boolean failure) {
+        stopPeerNetworkActivity();
         servicePeerEngine = null;
         if (!failure || destroying) return;
         running = false;
@@ -335,7 +333,6 @@ public final class BackgroundContinuityService extends Service {
         diagnostics.recordServiceTransition(BackgroundContinuityDiagnostics.ServiceTransition.STOPPED_RUNTIME_LOST);
         notifyRuntimeLost();
         postReconnectNotification(this);
-        releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
@@ -367,14 +364,6 @@ public final class BackgroundContinuityService extends Service {
         } else {
             startForeground(ONGOING_NOTIFICATION_ID, notification);
         }
-    }
-
-    private void acquireWakeLock() {
-        if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
-    }
-
-    private void releaseWakeLock() {
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
     }
 
     static SharedPreferences preferences(Context context) {

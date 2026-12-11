@@ -1,3 +1,4 @@
+import { canAttemptNetwork, type NetworkActivity } from "./networkActivity.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { closeMessageStream, writeMessageStream } from "./messageStream.js";
 import { decodeSignedPeerRecordBytes } from "./peerRecords.js";
@@ -149,6 +150,36 @@ async function exchange(
 }
 
 type Owned = ManagedRelayConnection & { raw: any; address: string };
+type Registration = {
+  version: 1 | 2;
+  dueAt: number;
+  expiresAt?: number;
+  valid: boolean;
+  failures: number;
+  retryAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+  running: boolean;
+  routeChanged: boolean;
+};
+const REGISTRATION_RETRY = [5_000, 15_000, 30_000, 60_000, 300_000, 900_000];
+
+function registrationExpiry(
+  version: 1 | 2,
+  leaseExpiresAt: unknown
+): number | undefined {
+  if (version !== 2 || typeof leaseExpiresAt !== "string") return undefined;
+  const parsed = Date.parse(leaseExpiresAt);
+  // The authenticated v2 lease is bounded to five minutes, with limited clock skew.
+  return Number.isFinite(parsed) && parsed - Date.now() <= 305_000
+    ? parsed
+    : undefined;
+}
+
+function registrationDelay(expiresAt?: number): number {
+  if (expiresAt === undefined) return 30_000;
+  // Refresh known leases with at least half of the lease remaining.
+  return Math.max(1_000, Math.min(120_000, (expiresAt - Date.now()) / 2));
+}
 
 /** Host operations used by each runtime adapter on the already-running Device Identity host. */
 export function createManagedRelayHost(
@@ -173,66 +204,140 @@ export function createManagedRelayHost(
   };
   const rendezvousVersions = new Map<Owned, 2 | 1>();
   const reservationCleanup = new Map<Owned, () => void>();
-  const registrationTimers = new Map<Owned, ReturnType<typeof setTimeout>>();
-  const cancelRegistration = (connection: Owned) => {
-    const timer = registrationTimers.get(connection);
-    if (timer) clearTimeout(timer);
-    registrationTimers.delete(connection);
+  const registrations = new Map<Owned, Registration>();
+  const registrationObservers = new Map<Owned, () => void>();
+  const missingReservations = new Set<Owned>();
+  const authExpiries = new Map<Owned, number>();
+  let advertisedAddresses = "";
+  let activity: NetworkActivity = "active";
+  const sessionValid = (connection: Owned) =>
+    (authExpiries.get(connection) ?? Infinity) > Date.now();
+  const registerRecord = (
+    connection: Owned,
+    record: Uint8Array,
+    version: 1 | 2,
+    signal: AbortSignal
+  ) =>
+    exchange(
+      connection.raw,
+      version === 2 ? RV2 : RV1,
+      {
+        action: "register",
+        topic: "clipp",
+        signedPeerRecord:
+          version === 2 ? base64url(record) : Array.from(record),
+      },
+      signal,
+      version === 2
+    );
+  const cancelRegistration = (registration: Registration) => {
+    if (registration.timer) clearTimeout(registration.timer);
+    registration.timer = undefined;
   };
   const cleanup = (connection: Owned) => {
-    cancelRegistration(connection);
+    const registration = registrations.get(connection);
+    if (registration) cancelRegistration(registration);
+    registrations.delete(connection);
+    registrationObservers.delete(connection);
+    authExpiries.delete(connection);
+    missingReservations.delete(connection);
     reservationCleanup.get(connection)?.();
     reservationCleanup.delete(connection);
   };
-  const scheduleRegistration = (
+  const canRegister = (connection: Owned, registration: Registration) =>
+    owned.has(connection) &&
+    listeners.has(connection) &&
+    !missingReservations.has(connection) &&
+    registrations.get(connection) === registration &&
+    sessionValid(connection) &&
+    canAttemptNetwork(activity);
+  const updateRegistrationValidity = (
     connection: Owned,
-    version: 1 | 2,
-    leaseExpiresAt?: unknown,
-    retryMs?: number
+    registration: Registration
   ) => {
-    cancelRegistration(connection);
-    if (!owned.has(connection) || !listeners.has(connection)) return;
-    const remaining =
-      typeof leaseExpiresAt === "string"
-        ? Date.parse(leaseExpiresAt) - Date.now()
-        : NaN;
-    const delay =
-      retryMs ??
-      (Number.isFinite(remaining)
-        ? Math.max(1_000, Math.min(30_000, remaining / 2))
-        : 30_000);
-    const timer = setTimeout(() => {
-      registrationTimers.delete(connection);
-      if (
-        !owned.has(connection) ||
-        !listeners.has(connection) ||
-        !rendezvousVersions.has(connection)
-      )
-        return;
-      void (async () => {
-        try {
-          const record = await signedPeerRecord();
-          if (!owned.has(connection) || !listeners.has(connection)) return;
-          const result = await exchange(
-            connection.raw,
-            version === 2 ? RV2 : RV1,
-            {
-              action: "register",
-              topic: "clipp",
-              signedPeerRecord:
-                version === 2 ? base64url(record) : Array.from(record),
-            },
-            AbortSignal.timeout(8_000),
-            version === 2
-          );
-          scheduleRegistration(connection, version, result.leaseExpiresAt);
-        } catch {
-          scheduleRegistration(connection, version, undefined, 5_000);
+    const valid =
+      registration.expiresAt === undefined ||
+      registration.expiresAt > Date.now();
+    if (valid === registration.valid) return;
+    registration.valid = valid;
+    registrationObservers.get(connection)?.();
+  };
+  const armRegistration = (connection: Owned, registration: Registration) => {
+    cancelRegistration(registration);
+    if (registrations.get(connection) !== registration) return;
+    updateRegistrationValidity(connection, registration);
+    if (!canRegister(connection, registration)) return;
+    const dueAt = Math.max(registration.dueAt, registration.retryAt);
+    const expiresAt = registration.valid ? registration.expiresAt : undefined;
+    const nextAt = Math.min(
+      registration.running ? Infinity : dueAt,
+      expiresAt ?? Infinity
+    );
+    if (!Number.isFinite(nextAt)) return;
+    const timer = setTimeout(
+      () => {
+        if (registration.timer !== timer) return;
+        registration.timer = undefined;
+        updateRegistrationValidity(connection, registration);
+        if (!canRegister(connection, registration)) return;
+        if (registration.running || Date.now() < dueAt) {
+          armRegistration(connection, registration);
+          return;
         }
-      })();
-    }, delay);
+        registration.running = true;
+        registration.routeChanged = false;
+        void (async () => {
+          try {
+            const record = await signedPeerRecord();
+            if (!canRegister(connection, registration)) return;
+            const result = await registerRecord(
+              connection,
+              record,
+              registration.version,
+              AbortSignal.timeout(8_000)
+            );
+            registration.expiresAt = registrationExpiry(
+              registration.version,
+              result.leaseExpiresAt
+            );
+            registration.failures = 0;
+            registration.retryAt = 0;
+            registration.dueAt =
+              Date.now() +
+              (registration.routeChanged
+                ? 0
+                : registrationDelay(registration.expiresAt));
+          } catch (error) {
+            const hint =
+              error instanceof RelayOperationError
+                ? (error.retryAfterMillis ?? 0)
+                : 0;
+            registration.retryAt = Date.now() + hint;
+            registration.dueAt =
+              Date.now() +
+              REGISTRATION_RETRY[
+                Math.min(registration.failures++, REGISTRATION_RETRY.length - 1)
+              ];
+          } finally {
+            registration.running = false;
+            armRegistration(connection, registration);
+          }
+        })();
+        // Observe expiry even if a refresh attempt is still in flight.
+        armRegistration(connection, registration);
+      },
+      Math.ceil(Math.max(0, nextAt - Date.now()))
+    );
     timer.unref?.();
-    registrationTimers.set(connection, timer);
+    registration.timer = timer;
+  };
+  const refreshChangedRoute = (
+    connection: Owned,
+    registration: Registration
+  ) => {
+    registration.dueAt = Date.now();
+    registration.routeChanged = true;
+    armRegistration(connection, registration);
   };
   node.addEventListener?.("connection:close", (event: any) => {
     const connection = [...owned].find(
@@ -251,6 +356,19 @@ export function createManagedRelayHost(
     return connection as Owned;
   };
   return {
+    setActivity(next: NetworkActivity): void {
+      if (activity === next) return;
+      activity = next;
+      for (const [connection, registration] of registrations)
+        armRegistration(connection, registration);
+    },
+    reachabilityUpdated(addresses: string[]): void {
+      const key = [...new Set(addresses)].sort().join("\n");
+      if (key === advertisedAddresses) return;
+      advertisedAddresses = key;
+      for (const [connection, registration] of registrations)
+        refreshChangedRoute(connection, registration);
+    },
     supportsAddress(address: string): boolean {
       return (
         /\/tcp\/\d+(?:\/ws|\/wss|\/tls\/(?:sni\/[^/]+\/)?ws)?\/p2p\//.test(
@@ -290,13 +408,23 @@ export function createManagedRelayHost(
         address,
         verifiedPeerId: raw.remotePeer.toString(),
         initialAuthDeadlineMs: Date.now() + 9_000,
+        get registrationExpiresAt() {
+          return registrations.get(connection)?.expiresAt;
+        },
+        observeRegistration(listener) {
+          registrationObservers.set(connection, listener);
+          return () => {
+            if (registrationObservers.get(connection) === listener)
+              registrationObservers.delete(connection);
+          };
+        },
         async close() {
           if (closed) return;
           cleanup(connection);
+          rendezvousVersions.delete(connection);
           await raw.close();
           closed = true;
           owned.delete(connection);
-          rendezvousVersions.delete(connection);
         },
       };
       owned.add(connection);
@@ -307,13 +435,20 @@ export function createManagedRelayHost(
       token: string,
       signal: AbortSignal
     ) {
+      const current = asOwned(connection);
       const value = await exchange(
-        asOwned(connection).raw,
+        current.raw,
         AUTH,
         { accessToken: token },
         signal
       );
-      return normalizeRelayAuthResponse(value);
+      const result = normalizeRelayAuthResponse(value);
+      if (owned.has(current)) {
+        authExpiries.set(current, result.sessionExpiresAt);
+        const registration = registrations.get(current);
+        if (registration) armRegistration(current, registration);
+      }
+      return result;
     },
     async reserve(
       connection: ManagedRelayConnection,
@@ -389,6 +524,8 @@ export function createManagedRelayHost(
         event?.detail?.relay?.toString?.() === current.verifiedPeerId &&
         event.detail.details?.type === "configured" &&
         event.detail.details?.connection === current.raw.id;
+      const listenerAddresses = () =>
+        (created.getAddrs?.() ?? []).map(String).sort().join("\n");
       const renewed = (event: any) => {
         if (!owned.has(current) || !matchesReservation(event)) return;
         if (removalTimer) clearTimeout(removalTimer);
@@ -396,13 +533,18 @@ export function createManagedRelayHost(
         // The installed configured listener ignores creation events after its
         // first listen(), so renewal otherwise leaves its advertised addresses
         // empty. Restore only a reservation on this authenticated connection.
+        const previous = listenerAddresses();
         created.addedRelay?.(event.detail);
-        const version = rendezvousVersions.get(current);
-        if (version) scheduleRegistration(current, version, undefined, 0);
+        const restored = missingReservations.delete(current);
+        const registration = registrations.get(current);
+        if (registration && (restored || previous !== listenerAddresses()))
+          refreshChangedRoute(current, registration);
       };
       const removed = (event: any) => {
         if (!matchesReservation(event)) return;
-        cancelRegistration(current);
+        missingReservations.add(current);
+        const registration = registrations.get(current);
+        if (registration) cancelRegistration(registration);
         if (removalTimer) clearTimeout(removalTimer);
         // addRelay removes the old reservation before refreshing it. Give the
         // five-second libp2p reservation attempt time to finish; a real loss
@@ -443,22 +585,25 @@ export function createManagedRelayHost(
       signal: AbortSignal
     ): Promise<void> {
       const current = asOwned(connection);
-      const payload = {
-        action: "register",
-        topic: "clipp",
-        signedPeerRecord:
-          version === 2 ? base64url(record) : Array.from(record),
-      };
       try {
-        const result = await exchange(
-          current.raw,
-          version === 2 ? RV2 : RV1,
-          payload,
-          signal,
-          version === 2
-        );
+        const result = await registerRecord(current, record, version, signal);
+        if (!owned.has(current)) return;
         rendezvousVersions.set(current, version);
-        scheduleRegistration(current, version, result.leaseExpiresAt);
+        const previous = registrations.get(current);
+        if (previous) cancelRegistration(previous);
+        const expiresAt = registrationExpiry(version, result.leaseExpiresAt);
+        const registration: Registration = {
+          version,
+          expiresAt,
+          valid: previous?.valid ?? true,
+          dueAt: Date.now() + registrationDelay(expiresAt),
+          failures: 0,
+          retryAt: 0,
+          running: false,
+          routeChanged: false,
+        };
+        registrations.set(current, registration);
+        armRegistration(current, registration);
       } catch (error) {
         if (
           version === 2 &&
@@ -475,7 +620,13 @@ export function createManagedRelayHost(
     ): Promise<Uint8Array | undefined> {
       for (const [connection, version] of rendezvousVersions) {
         signal.throwIfAborted();
-        if (!owned.has(connection) || connection.raw.status !== "open")
+        if (
+          !canAttemptNetwork(activity) ||
+          !owned.has(connection) ||
+          !sessionValid(connection) ||
+          missingReservations.has(connection) ||
+          connection.raw.status !== "open"
+        )
           continue;
         try {
           const result = await exchange(
@@ -485,7 +636,12 @@ export function createManagedRelayHost(
             signal,
             version === 2
           );
-          if (!owned.has(connection) || !rendezvousVersions.has(connection))
+          if (
+            !owned.has(connection) ||
+            !sessionValid(connection) ||
+            missingReservations.has(connection) ||
+            !rendezvousVersions.has(connection)
+          )
             continue;
           const record = result.record as
             { peer?: unknown; signedPeerRecord?: unknown } | undefined;
@@ -520,7 +676,9 @@ export function createManagedRelayHost(
       signal: AbortSignal
     ): Promise<void> {
       const current = asOwned(connection);
-      cancelRegistration(current);
+      const registration = registrations.get(current);
+      if (registration) cancelRegistration(registration);
+      registrations.delete(current);
       const version = rendezvousVersions.get(current) ?? 2;
       await exchange(
         current.raw,

@@ -6,6 +6,11 @@ import {
   unregisterFromRendezvous,
 } from "./rendezvous.js";
 import * as log from "../logger.js";
+import {
+  canAttemptNetwork,
+  networkDialOptions,
+  type NetworkActivity,
+} from "./networkActivity.js";
 
 type RelayLifecycleOptions = {
   enableRelayReservations?: boolean;
@@ -23,12 +28,22 @@ export class RelayLifecycle {
   private relays: string[] = [];
   private generation = 0;
   private ready = false;
+  private activity: NetworkActivity = "active";
+  private reservationStore: any;
+  private reservationWork: Promise<void> | null = null;
+  private readonly reservationRetries = new Map<
+    string,
+    { at: number; failures: number }
+  >();
   private rendezvousTimer: ReturnType<typeof setTimeout> | null = null;
-  private reservationTimer: ReturnType<typeof setInterval> | null = null;
+  private reservationTimer: ReturnType<typeof setTimeout> | null = null;
   private rendezvousRunning = false;
   private rendezvousPending = false;
-  private reservationRunning = false;
-  private reservationWork: Promise<void> = Promise.resolve();
+  private lastReachability: string | undefined;
+  private readonly rendezvousSchedule = new Map<
+    string,
+    { at: number; failures: number }
+  >();
   private readonly registered = new Set<string>();
   private readonly ownedConnections = new Map<string, Set<any>>();
   private readonly relayPeers = new Map<string, any>();
@@ -47,6 +62,15 @@ export class RelayLifecycle {
     this.node = node;
     this.relays = [...relays];
     node.addEventListener?.("connection:close", this.onConnectionClose);
+    this.reservationStore = this.relayReservationStore(node);
+    this.reservationStore?.addEventListener?.(
+      "relay:created-reservation",
+      this.onReservationChanged
+    );
+    this.reservationStore?.addEventListener?.(
+      "relay:removed",
+      this.onReservationChanged
+    );
     this.ready = false;
     const generation = ++this.generation;
     log.info("Relay reservation setup", {
@@ -54,15 +78,11 @@ export class RelayLifecycle {
       circuitRelays: relays,
       enableRelayReservations: this.options.enableRelayReservations !== false,
     });
-    await this.connectRelays(node, relays, generation);
+    if (canAttemptNetwork(this.activity))
+      await this.connectRelays(node, relays, generation);
     if (!this.isCurrent(generation)) return;
     await this.ensureReservations(generation);
     if (!this.isCurrent(generation)) return;
-    if (this.options.enableRelayReservations !== false && relays.length > 0) {
-      this.reservationTimer = setInterval(() => {
-        void this.ensureReservations(generation);
-      }, this.options.relayReservationRetryMs ?? 15_000);
-    }
     this.ready = true;
     this.triggerRendezvous(generation);
   }
@@ -75,22 +95,36 @@ export class RelayLifecycle {
     this.relays = [];
     this.ready = false;
     this.rendezvousPending = false;
+    this.lastReachability = undefined;
+    this.rendezvousSchedule.clear();
     this.rendezvousRunning = false;
-    this.reservationRunning = false;
+    this.reservationWork = null;
+    this.reservationRetries.clear();
+    this.reservationStore?.removeEventListener?.(
+      "relay:created-reservation",
+      this.onReservationChanged
+    );
+    this.reservationStore?.removeEventListener?.(
+      "relay:removed",
+      this.onReservationChanged
+    );
+    this.reservationStore = undefined;
     if (this.rendezvousTimer) clearTimeout(this.rendezvousTimer);
-    if (this.reservationTimer) clearInterval(this.reservationTimer);
+    if (this.reservationTimer) clearTimeout(this.reservationTimer);
     this.rendezvousTimer = null;
     this.reservationTimer = null;
     const registered = [...this.registered];
     this.registered.clear();
     if (!node) return;
     node.removeEventListener?.("connection:close", this.onConnectionClose);
-    const options = this.rendezvousOptions();
-    await Promise.allSettled(
-      registered.map((relay) =>
-        unregisterFromRendezvous(node, relay, this.topic(), options)
-      )
-    );
+    if (canAttemptNetwork(this.activity)) {
+      const options = this.rendezvousOptions();
+      await Promise.allSettled(
+        registered.map((relay) =>
+          unregisterFromRendezvous(node, relay, this.topic(), options)
+        )
+      );
+    }
     await this.closeListeners(this.relayListeners(node));
     this.relayListenersByAddress.clear();
     await this.clearRelayKeepAlive(node, relays);
@@ -98,19 +132,59 @@ export class RelayLifecycle {
     this.relayPeers.clear();
   }
 
+  setActivity(activity: NetworkActivity): void {
+    if (activity === this.activity) return;
+    const wasAvailable = canAttemptNetwork(this.activity);
+    this.activity = activity;
+    const isAvailable = canAttemptNetwork(activity);
+    if (!isAvailable) {
+      if (this.rendezvousTimer) clearTimeout(this.rendezvousTimer);
+      this.rendezvousTimer = null;
+    } else if (!wasAvailable) {
+      for (const retry of this.reservationRetries.values())
+        retry.at = Date.now();
+      this.triggerRendezvous(this.generation);
+    }
+    this.armReservationRepair(this.generation);
+  }
+
   reachabilityUpdated(): void {
+    this.armReservationRepair(this.generation);
     this.triggerRendezvous(this.generation);
   }
 
+  private queueReachabilityUpdate(): void {
+    // The transport updates its announced addresses after the store emits.
+    const generation = this.generation;
+    queueMicrotask(() => {
+      if (this.isCurrent(generation)) this.reachabilityUpdated();
+    });
+  }
+
+  private readonly onReservationChanged = (event: any): void => {
+    const detail = event?.detail;
+    if (
+      detail?.details?.type === "configured" &&
+      this.relays.some((relay) => relay.endsWith(`/p2p/${detail.relay}`))
+    )
+      this.queueReachabilityUpdate();
+  };
+
   async lookupPeer(
     peerId: string,
-    accept: (peer: string, record: Uint8Array) => Promise<boolean>
+    accept: (peer: string, record: Uint8Array) => Promise<boolean>,
+    signal?: AbortSignal
   ): Promise<void> {
     const node = this.node;
     const generation = this.generation;
     if (!node) return;
     for (const relay of this.relays) {
-      if (!this.isCurrent(generation)) return;
+      if (
+        !this.isCurrent(generation) ||
+        !canAttemptNetwork(this.activity) ||
+        signal?.aborted
+      )
+        return;
       let records: Awaited<ReturnType<typeof lookupRendezvousPeer>> = [];
       try {
         records = await lookupRendezvousPeer(
@@ -118,7 +192,7 @@ export class RelayLifecycle {
           relay,
           this.topic(),
           peerId,
-          this.rendezvousOptions()
+          this.rendezvousOptions(signal)
         );
       } catch (error) {
         log.debug("Rendezvous lookup relay unavailable", {
@@ -129,7 +203,12 @@ export class RelayLifecycle {
         continue;
       }
       for (const record of records) {
-        if (!this.isCurrent(generation)) return;
+        if (
+          !this.isCurrent(generation) ||
+          !canAttemptNetwork(this.activity) ||
+          signal?.aborted
+        )
+          return;
         if (await accept(record.peer, record.signedPeerRecord)) return;
       }
     }
@@ -143,29 +222,21 @@ export class RelayLifecycle {
     return this.options.rendezvousTopic ?? "clipp";
   }
 
-  private dialOptions(): {
+  private dialOptions(signal?: AbortSignal): {
     runOnLimitedConnection: true;
     signal?: AbortSignal;
   } {
-    const timeout = this.options.dialTimeoutMs ?? 12_000;
-    const supportsTimeout =
-      typeof AbortSignal !== "undefined" &&
-      typeof (AbortSignal as any).timeout === "function";
-    return {
-      runOnLimitedConnection: true,
-      ...(supportsTimeout
-        ? { signal: (AbortSignal as any).timeout(timeout) }
-        : {}),
-    };
+    return networkDialOptions(signal, this.options.dialTimeoutMs);
   }
 
-  private rendezvousOptions() {
+  private rendezvousOptions(signal?: AbortSignal) {
     return {
       timeoutMs:
         this.options.rendezvousTimeoutMs ??
         this.options.dialTimeoutMs ??
         12_000,
-      dialOptions: this.dialOptions(),
+      dialOptions: this.dialOptions(signal),
+      signal,
       log: () => log.debug("Rendezvous client diagnostic"),
     };
   }
@@ -176,7 +247,8 @@ export class RelayLifecycle {
     generation: number
   ): Promise<void> {
     for (const addr of relays) {
-      if (!this.isCurrent(generation)) return;
+      if (!this.isCurrent(generation) || !canAttemptNetwork(this.activity))
+        return;
       try {
         const existingConnections = this.connectionSnapshot(node);
         const connection = await node.dial(
@@ -229,6 +301,7 @@ export class RelayLifecycle {
 
   private readonly onConnectionClose = (event: any): void => {
     const closed = event?.detail;
+    let relayLost = false;
     for (const [relay, connections] of this.ownedConnections) {
       for (const connection of connections) {
         if (
@@ -238,8 +311,12 @@ export class RelayLifecycle {
           connections.delete(connection);
         }
       }
-      if (connections.size === 0) this.ownedConnections.delete(relay);
+      if (connections.size === 0) {
+        this.ownedConnections.delete(relay);
+        relayLost = true;
+      }
     }
+    if (relayLost) this.queueReachabilityUpdate();
   };
 
   private async clearRelayKeepAlive(
@@ -273,43 +350,97 @@ export class RelayLifecycle {
 
   private hasReservation(relay: string): boolean {
     const prefix = `${relay.replace(/\/+$/, "")}/p2p-circuit`;
-    return this.selfMultiaddrs().some((addr) => addr.startsWith(prefix));
+    // An advertised circuit can contain the resolved IP rather than the
+    // configured DNS address. Both represent the same reservation owner.
+    const peer = relay.replace(/\/+$/, "").split("/p2p/").pop();
+    const circuit = `/p2p/${peer}/p2p-circuit`;
+    return this.selfMultiaddrs().some(
+      (address) =>
+        address.startsWith(prefix) ||
+        address.endsWith(circuit) ||
+        address.includes(`${circuit}/`)
+    );
+  }
+
+  private armReservationRepair(generation: number): void {
+    if (this.reservationTimer) clearTimeout(this.reservationTimer);
+    this.reservationTimer = null;
+    if (
+      !this.isCurrent(generation) ||
+      !canAttemptNetwork(this.activity) ||
+      this.options.enableRelayReservations === false ||
+      this.reservationWork
+    )
+      return;
+    let next = Infinity;
+    for (const relay of this.relays) {
+      if (this.hasReservation(relay)) this.reservationRetries.delete(relay);
+      else
+        next = Math.min(
+          next,
+          this.reservationRetries.get(relay)?.at ?? Date.now()
+        );
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(
+      () => {
+        if (this.reservationTimer !== timer) return;
+        this.reservationTimer = null;
+        if (Date.now() < next) this.armReservationRepair(generation);
+        else void this.ensureReservations(generation);
+      },
+      Math.ceil(Math.max(0, next - Date.now()))
+    );
+    this.reservationTimer = timer;
   }
 
   private ensureReservations(generation: number): Promise<void> {
-    const work = this.reservationWork.then(() =>
-      this.runEnsureReservations(generation)
+    if (this.reservationWork) return this.reservationWork;
+    if (
+      !this.isCurrent(generation) ||
+      !canAttemptNetwork(this.activity) ||
+      this.options.enableRelayReservations === false
+    )
+      return Promise.resolve();
+    const missing = this.relays.filter(
+      (relay) =>
+        !this.hasReservation(relay) &&
+        (this.reservationRetries.get(relay)?.at ?? 0) <= Date.now()
     );
-    this.reservationWork = work.catch(() => undefined);
+    if (!missing.length) return Promise.resolve();
+
+    const work = this.runEnsureReservations(generation, missing);
+    this.reservationWork = work;
+    void work.finally(() => {
+      if (!this.isCurrent(generation) || this.reservationWork !== work) return;
+      this.reservationWork = null;
+      for (const relay of missing) {
+        if (this.hasReservation(relay)) {
+          this.reservationRetries.delete(relay);
+          continue;
+        }
+        const failures = this.reservationRetries.get(relay)?.failures ?? 0;
+        const base = this.options.relayReservationRetryMs ?? 15_000;
+        const quietFactor = this.activity === "quiet" ? 2 : 1;
+        const delay = Math.min(
+          900_000,
+          base * quietFactor * 2 ** Math.min(failures, 8)
+        );
+        this.reservationRetries.set(relay, {
+          failures: failures + 1,
+          at: Date.now() + delay,
+        });
+      }
+      this.armReservationRepair(generation);
+    });
     return work;
   }
 
-  private async runEnsureReservations(generation: number): Promise<void> {
-    if (!this.isCurrent(generation)) return;
+  private async runEnsureReservations(
+    generation: number,
+    missing: string[]
+  ): Promise<void> {
     const node = this.node;
-    const relays = this.relays;
-    const selfAddrs = this.selfMultiaddrs();
-    const missing = relays.filter((relay) => !this.hasReservation(relay));
-    const skipReason = !node
-      ? "node_missing"
-      : this.options.enableRelayReservations === false
-        ? "reservations_disabled"
-        : !relays.length
-          ? "no_circuit_relays"
-          : this.reservationRunning
-            ? "reservation_already_running"
-            : missing.length === 0
-              ? "all_reservations_available"
-              : null;
-    if (skipReason) {
-      log.info("Relay reservation skipped", {
-        reason: skipReason,
-        relays,
-        selfAddrs,
-        configuredRelays: relays,
-      });
-      return;
-    }
     const manager = node.components?.transportManager;
     if (typeof manager?.listen !== "function") {
       log.debug(
@@ -320,7 +451,6 @@ export class RelayLifecycle {
     const circuitAddrs = missing.map(
       (relay) => `${relay.replace(/\/+$/, "")}/p2p-circuit`
     );
-    this.reservationRunning = true;
     try {
       log.info("Ensuring relay reservations", { relays: circuitAddrs });
       const activeListeners = new Set(this.relayListeners(node));
@@ -331,9 +461,10 @@ export class RelayLifecycle {
       const newRelays = missing.filter(
         (relay) => !this.relayListenersByAddress.has(relay)
       );
-      const retryRelays = missing.filter((relay) =>
-        this.relayListenersByAddress.has(relay)
-      );
+      const retryListeners = missing.flatMap((relay) => {
+        const listener = this.relayListenersByAddress.get(relay);
+        return listener ? [{ relay, listener }] : [];
+      });
       const beforeListeners = new Set(this.relayListeners(node));
       const beforeConnections = new Map(
         missing.map((relay) => [relay, this.connectionSnapshot(node)])
@@ -376,15 +507,15 @@ export class RelayLifecycle {
           );
         }
         await Promise.all(
-          retryRelays.map((relay) =>
-            this.relayListenersByAddress
-              .get(relay)
-              ?.listen(
-                ensureLegacyMultiaddrApi(
-                  multiaddr(`${relay.replace(/\/+$/, "")}/p2p-circuit`)
+          canAttemptNetwork(this.activity) && this.isCurrent(generation)
+            ? retryListeners.map(({ relay, listener }) =>
+                listener.listen(
+                  ensureLegacyMultiaddrApi(
+                    multiaddr(`${relay.replace(/\/+$/, "")}/p2p-circuit`)
+                  )
                 )
               )
-          )
+            : []
         );
       } catch (error) {
         listenError = error;
@@ -397,21 +528,11 @@ export class RelayLifecycle {
       const created = this.relayListeners(node).filter(
         (listener) => !beforeListeners.has(listener)
       );
-      newRelays.forEach((relay, index) => {
-        if (created[index])
-          this.relayListenersByAddress.set(relay, created[index]);
-      });
       if (!this.isCurrent(generation)) {
-        await this.closeListeners(
-          [
-            ...this.relayListeners(node).filter(
-              (listener) => !beforeListeners.has(listener)
-            ),
-            ...retryRelays.map((relay) =>
-              this.relayListenersByAddress.get(relay)
-            ),
-          ].filter(Boolean)
-        );
+        await this.closeListeners([
+          ...created,
+          ...retryListeners.map(({ listener }) => listener),
+        ]);
         for (const peer of peers.values()) {
           await node.peerStore?.merge?.(peer, {
             tags: { "keep-alive-circuit-relay": undefined },
@@ -426,13 +547,17 @@ export class RelayLifecycle {
         }
         return;
       }
+      newRelays.forEach((relay, index) => {
+        if (created[index])
+          this.relayListenersByAddress.set(relay, created[index]);
+      });
       for (const [relay, peer] of peers) this.relayPeers.set(relay, peer);
       for (const [relay, connections] of opened) {
         for (const connection of connections)
           this.rememberConnection(relay, connection);
       }
       if (listenError) throw listenError;
-      const stillMissing = relays.filter(
+      const stillMissing = missing.filter(
         (relay) => !this.hasReservation(relay)
       );
       if (stillMissing.length > 0) {
@@ -450,8 +575,6 @@ export class RelayLifecycle {
         relays: circuitAddrs,
         error: err?.message || err,
       });
-    } finally {
-      if (this.isCurrent(generation)) this.reservationRunning = false;
     }
   }
 
@@ -496,17 +619,53 @@ export class RelayLifecycle {
     }
   }
 
-  private triggerRendezvous(generation: number, targets = this.relays): void {
+  private triggerRendezvous(generation: number): void {
     if (
       !this.isCurrent(generation) ||
       !this.ready ||
+      !this.node?.peerId?.toString?.() ||
+      !canAttemptNetwork(this.activity) ||
       this.options.enableRendezvous === false ||
       this.relays.length === 0
     )
       return;
-    this.updateRefreshSchedule(generation);
+    if (this.rendezvousTimer) clearTimeout(this.rendezvousTimer);
+    this.rendezvousTimer = null;
+    const reachability = [...new Set(this.selfMultiaddrs())].sort().join("\n");
+    const changed = reachability !== this.lastReachability;
+    this.lastReachability = reachability;
+    if (changed) {
+      for (const [relay, schedule] of this.rendezvousSchedule) {
+        if (schedule.failures === 0 || !this.hasReservation(relay))
+          this.rendezvousSchedule.delete(relay);
+      }
+    }
     if (this.rendezvousRunning) {
-      this.rendezvousPending = true;
+      this.rendezvousPending ||= changed;
+      return;
+    }
+    const now = Date.now();
+    const targets = this.relays.filter((relay) =>
+      this.hasReservation(relay)
+        ? (this.rendezvousSchedule.get(relay)?.at ?? 0) <= now
+        : this.registered.has(relay)
+    );
+    if (!targets.length) {
+      const next = Math.min(
+        ...this.relays
+          .filter((relay) => this.hasReservation(relay))
+          .map((relay) => this.rendezvousSchedule.get(relay)?.at ?? now)
+      );
+      if (!Number.isFinite(next)) return;
+      const timer = setTimeout(
+        () => {
+          if (this.rendezvousTimer !== timer) return;
+          this.rendezvousTimer = null;
+          this.triggerRendezvous(generation);
+        },
+        Math.ceil(Math.max(0, next - now))
+      );
+      this.rendezvousTimer = timer;
       return;
     }
     this.rendezvousRunning = true;
@@ -515,32 +674,12 @@ export class RelayLifecycle {
       this.rendezvousRunning = false;
       if (this.rendezvousPending) {
         this.rendezvousPending = false;
-        this.triggerRendezvous(generation);
-      } else {
-        this.updateRefreshSchedule(generation);
+        // Re-evaluate an address change that occurred while signing or writing
+        // the previous record, with failed relays retaining their deadlines.
+        this.lastReachability = undefined;
       }
-    });
-  }
-
-  private updateRefreshSchedule(generation: number): void {
-    const shouldRefresh =
-      this.isCurrent(generation) &&
-      this.relays.some((relay) => this.hasReservation(relay));
-    if (!shouldRefresh) {
-      if (this.rendezvousTimer) clearTimeout(this.rendezvousTimer);
-      this.rendezvousTimer = null;
-      return;
-    }
-    if (this.rendezvousTimer) return;
-    const interval = this.options.rendezvousIntervalMs ?? 30_000;
-    const jitteredInterval = Math.max(
-      1_000,
-      Math.round(interval * (0.8 + Math.random() * 0.4))
-    );
-    this.rendezvousTimer = setTimeout(() => {
-      this.rendezvousTimer = null;
       this.triggerRendezvous(generation);
-    }, jitteredInterval);
+    });
   }
 
   private async runRendezvous(
@@ -549,45 +688,74 @@ export class RelayLifecycle {
   ): Promise<void> {
     const node = this.node;
     if (!node?.peerId?.toString?.()) return;
-    const options = this.rendezvousOptions();
-    try {
-      for (const relay of targets) {
-        if (!this.isCurrent(generation)) return;
-        if (this.hasReservation(relay)) {
-          const signedRecord = await this.signedPeerRecord();
-          if (!this.isCurrent(generation)) return;
-          await registerOnRendezvous(
-            node,
-            relay,
-            this.topic(),
-            signedRecord,
-            options
-          );
-          if (!this.isCurrent(generation)) {
-            if (!this.relays.includes(relay)) {
+    let signedRecord: Promise<Uint8Array> | undefined;
+    await Promise.all(
+      targets.map(async (relay) => {
+        try {
+          if (!this.isCurrent(generation) || !canAttemptNetwork(this.activity))
+            return;
+          if (!this.hasReservation(relay)) {
+            this.rendezvousSchedule.delete(relay);
+            if (this.registered.delete(relay))
               await unregisterFromRendezvous(
                 node,
                 relay,
                 this.topic(),
-                options
+                this.rendezvousOptions()
               );
-            }
             return;
           }
-          this.registered.add(relay);
-        } else {
-          if (this.registered.delete(relay))
-            await unregisterFromRendezvous(node, relay, this.topic(), options);
-          log.debug(
-            "Rendezvous registration skipped: relay reservation unavailable",
-            { relay, topic: this.topic() }
+
+          const record = await (signedRecord ??= this.signedPeerRecord());
+          if (!this.isCurrent(generation) || !canAttemptNetwork(this.activity))
+            return;
+          const registered = await registerOnRendezvous(
+            node,
+            relay,
+            this.topic(),
+            record,
+            this.rendezvousOptions()
           );
+          if (!this.isCurrent(generation)) {
+            if (
+              registered &&
+              !this.relays.includes(relay) &&
+              canAttemptNetwork(this.activity)
+            )
+              await unregisterFromRendezvous(
+                node,
+                relay,
+                this.topic(),
+                this.rendezvousOptions()
+              );
+            return;
+          }
+          if (!registered) throw new Error("rendezvous_registration_failed");
+
+          this.registered.add(relay);
+          const interval = this.options.rendezvousIntervalMs ?? 30_000;
+          const delay = Math.max(
+            1_000,
+            Math.round(interval * (0.8 + Math.random() * 0.4))
+          );
+          this.rendezvousSchedule.set(relay, {
+            at: Date.now() + delay,
+            failures: 0,
+          });
+        } catch (error) {
+          if (!this.isCurrent(generation)) return;
+          const failures = this.rendezvousSchedule.get(relay)?.failures ?? 0;
+          const delay = Math.min(900_000, 5_000 * 2 ** Math.min(failures, 8));
+          this.rendezvousSchedule.set(relay, {
+            at: Date.now() + delay,
+            failures: failures + 1,
+          });
+          log.debug("Rendezvous registration failed", {
+            relay,
+            error: (error as Error)?.message,
+          });
         }
-      }
-    } catch (err: any) {
-      log.debug("Rendezvous discovery pass failed", {
-        error: err?.message || err,
-      });
-    }
+      })
+    );
   }
 }

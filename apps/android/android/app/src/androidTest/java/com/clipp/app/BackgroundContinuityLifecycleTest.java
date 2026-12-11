@@ -35,11 +35,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 31)
 public final class BackgroundContinuityLifecycleTest {
-    private static final String WAKE_LOCK_TAG = "com.clipp.app:BackgroundContinuity";
     private Context context;
     private SharedPreferences servicePreferences;
     private NotificationManager notifications;
@@ -132,24 +132,22 @@ public final class BackgroundContinuityLifecycleTest {
     }
 
     @Test
-    public void serviceHoldsPartialWakeLockUntilUserStops() throws Exception {
-        CountDownLatch started = registerOneShot(BackgroundContinuityService.ACTION_SERVICE_STARTED);
-        servicePreferences.edit().putBoolean(BackgroundContinuityService.ENABLED, true).commit();
+    public void serviceWaitsAndPausesWithoutPartialWakeLock() throws Exception {
+        startWithAutoSync(true);
+        Notification waiting = waitForNotification(BackgroundContinuityService.ONGOING_NOTIFICATION_ID).getNotification();
+        assertEquals("Waiting for trusted devices", waiting.extras.getString(Notification.EXTRA_TEXT));
+        assertNoPartialWakeLock();
 
-        ContextCompat.startForegroundService(
-            context,
-            new Intent(context, BackgroundContinuityService.class)
-                .setAction(BackgroundContinuityService.ACTION_START)
-        );
-
-        assertTrue(started.await(2, TimeUnit.SECONDS));
-        assertTrue(waitForWakeLockState(true));
+        updateAutoSync(false, "paused");
+        Notification paused = waitForAction("Resume Auto Sync");
+        assertEquals("Auto Sync is paused", paused.extras.getString(Notification.EXTRA_TEXT));
+        assertNoPartialWakeLock();
 
         CountDownLatch stopped = registerAction("stop");
-        context.startService(new Intent(context, BackgroundContinuityService.class).setAction(BackgroundContinuityService.ACTION_STOP));
-
+        paused.actions[1].actionIntent.send();
         assertTrue(stopped.await(2, TimeUnit.SECONDS));
-        assertTrue(waitForWakeLockState(false));
+        assertTrue(waitForNotificationRemoval(BackgroundContinuityService.ONGOING_NOTIFICATION_ID));
+        assertNoPartialWakeLock();
     }
 
     @Test
@@ -168,7 +166,7 @@ public final class BackgroundContinuityLifecycleTest {
         assertTrue(runtimeLost.await(2, TimeUnit.SECONDS));
         assertFalse(servicePreferences.getBoolean(BackgroundContinuityService.SERVICE_ACTIVE, true));
         assertEquals(1, diagnostics.statusJson().getInt("observedBackgroundFailureCount"));
-        assertTrue(waitForWakeLockState(false));
+        assertNoPartialWakeLock();
     }
 
     @Test
@@ -191,7 +189,7 @@ public final class BackgroundContinuityLifecycleTest {
             assertTrue(taskRemoved.await(5, TimeUnit.SECONDS));
             assertFalse(servicePreferences.getBoolean(BackgroundContinuityService.SERVICE_ACTIVE, true));
             assertTrue(waitForNotificationRemoval(BackgroundContinuityService.ONGOING_NOTIFICATION_ID));
-            assertTrue(waitForWakeLockState(false));
+            assertNoPartialWakeLock();
             assertTrue(diagnosticValuePresent("task_removed"));
         } finally {
             activity.close();
@@ -346,21 +344,15 @@ public final class BackgroundContinuityLifecycleTest {
         return posted;
     }
 
-    private boolean waitForWakeLockState(boolean expectedHeld) throws Exception {
-        long deadline = System.currentTimeMillis() + 2_000L;
-        boolean held = activeWakeLocks(powerDump()).contains(WAKE_LOCK_TAG);
-        while (held != expectedHeld && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25L);
-            held = activeWakeLocks(powerDump()).contains(WAKE_LOCK_TAG);
-        }
-        return held == expectedHeld;
-    }
-
-    private String activeWakeLocks(String powerDump) {
-        int start = powerDump.indexOf("Wake Locks: size=");
-        if (start < 0) return "";
-        int end = powerDump.indexOf("\nSuspend Blockers:", start);
-        return end < 0 ? powerDump.substring(start) : powerDump.substring(start, end);
+    private void assertNoPartialWakeLock() throws IOException {
+        String dump = powerDump();
+        int start = dump.indexOf("Wake Locks: size=");
+        assertTrue("Android power dump reports active wake locks", start >= 0);
+        int end = dump.indexOf("\nSuspend Blockers:", start);
+        String wakeLocks = end < 0 ? dump.substring(start) : dump.substring(start, end);
+        Pattern ownPartialLock = Pattern.compile("(?m)^\\s*PARTIAL_WAKE_LOCK\\b[^\\r\\n]*\\buid="
+            + context.getApplicationInfo().uid + "\\b");
+        assertFalse("The Clipp application UID holds a partial wake lock", ownPartialLock.matcher(wakeLocks).find());
     }
 
     private String powerDump() throws IOException {

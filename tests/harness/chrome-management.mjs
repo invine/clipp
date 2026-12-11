@@ -1,4 +1,5 @@
 // Programmatic rendered fixture: real ExtensionApp/shared owners, simulated Chrome API.
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -425,25 +426,22 @@ try {
     "guarded Trust Request owner action and refreshed Devices list"
   );
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel("Appearance", { exact: true }).selectOption("dark");
+  await openSettingsSection(page, "Appearance");
+  await themeChoice(page, "dark").click();
+  await openSettingsSection(page, "General");
   await page
     .getByLabel("Keep unpinned history", { exact: true })
     .selectOption("604800000");
   await page.getByLabel("Log level", { exact: true }).selectOption("debug");
-  await page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Advanced", exact: true })
-    .click();
+  await openSettingsSection(page, "Advanced");
   await page
     .getByLabel("Clip Sharing Lifetime", { exact: true })
     .selectOption("3600000");
   report.cases.push(
     "General/Appearance/Clip settings call ordered settings owner"
   );
-  await page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Connections", exact: true })
-    .click();
+  await openSettingsSection(page, "Connections");
+  await page.getByRole("button", { name: "Open Relays", exact: true }).click();
   await page.getByRole("button", { name: "Add relay", exact: true }).click();
   const relay = page.getByRole("dialog");
   await relay

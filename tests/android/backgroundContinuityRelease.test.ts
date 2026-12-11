@@ -73,13 +73,13 @@ test("Android diagnostics are excluded from automatic backup and device transfer
   );
 });
 
-test("Android background continuity declares partial wake-lock permission", () => {
+test("Android background continuity requests no wake-lock permission", () => {
   const manifest = readRepoFile(
     "apps/android/android/app/src/main/AndroidManifest.xml"
   );
 
   expect(manifest).toContain(
-    '<uses-permission android:name="android.permission.WAKE_LOCK" />'
+    '<uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove" />'
   );
 });
 

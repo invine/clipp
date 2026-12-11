@@ -268,6 +268,13 @@ describe("Libp2pMessagingTransport", () => {
         enableTcp: true,
       })
     );
+    const canUpgrade =
+      createClipboardNode.mock.calls[0][0].canUpgradeRelayConnection;
+    expect(canUpgrade()).toBe(true);
+    transport.setRelayActivity("quiet");
+    expect(canUpgrade()).toBe(false);
+    transport.setRelayActivity("active");
+    expect(canUpgrade()).toBe(true);
     await transport.stop();
   });
 
@@ -842,6 +849,86 @@ describe("Libp2pMessagingTransport", () => {
     }
   });
 
+  it("closes a newly opened scheduled dial that resolves after cancellation", async () => {
+    const target = "/ip4/127.0.0.1/tcp/1234/p2p/peer-1";
+    const transport = createLibp2pMessagingTransport({
+      isPeerKnown: async () => true,
+    });
+    await transport.start();
+    const node = await createClipboardNode.mock.results[0].value;
+    const connection = {
+      status: "open",
+      remotePeer: { toString: () => "peer-1" },
+      remoteAddr: { toString: () => target },
+      close: jest.fn(async () => {
+        node.getConnections.mockReturnValue([]);
+      }),
+    };
+    const controller = new AbortController();
+    node.dial.mockImplementationOnce(async () => {
+      node.getConnections.mockReturnValue([connection]);
+      controller.abort();
+      return connection;
+    });
+
+    try {
+      await expect(
+        transport.connect(target, controller.signal)
+      ).rejects.toThrow();
+      expect(transport.getConnectedPeers()).not.toContain("peer-1");
+      expect(connection.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.stop();
+    }
+  });
+
+  it("preserves a scheduled dial shared by a still-active attempt", async () => {
+    const target = "/ip4/127.0.0.1/tcp/1234/p2p/peer-1";
+    const transport = createLibp2pMessagingTransport({
+      isPeerKnown: async () => true,
+    });
+    await transport.start();
+    const node = await createClipboardNode.mock.results[0].value;
+    const connection = {
+      status: "open",
+      remotePeer: { toString: () => "peer-1" },
+      remoteAddr: { toString: () => target },
+      close: jest.fn(async () => undefined),
+    };
+    let finish!: (connection: unknown) => void;
+    const result = new Promise((resolve) => {
+      finish = resolve;
+    });
+    node.dial
+      .mockImplementationOnce((_target: unknown, options: any) => {
+        options.onProgress({ type: "dial-queue:add-to-dial-queue" });
+        return result;
+      })
+      .mockImplementationOnce((_target: unknown, options: any) => {
+        options.onProgress({ type: "dial-queue:already-in-dial-queue" });
+        return result;
+      });
+    const controller = new AbortController();
+    try {
+      const cancelled = expect(
+        transport.connect(target, controller.signal)
+      ).rejects.toThrow();
+      await new Promise((resolve) => setImmediate(resolve));
+      const ongoing = transport.connect(target);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(node.dial).toHaveBeenCalledTimes(2);
+      controller.abort();
+      node.getConnections.mockReturnValue([connection]);
+      finish(connection);
+      await cancelled;
+      await ongoing;
+      expect(transport.getConnectedPeers()).toContain("peer-1");
+      expect(connection.close).not.toHaveBeenCalled();
+    } finally {
+      await transport.stop();
+    }
+  });
+
   it("retries an aborted direct connection instead of treating its retained node entry as connected", async () => {
     const target = "/ip4/127.0.0.1/tcp/1234/p2p/peer-1";
     const transport = createLibp2pMessagingTransport();
@@ -1092,6 +1179,38 @@ describe("Libp2pMessagingTransport", () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(node.dial).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers authorized discovery routes to the reconnect owner without an eager dial", async () => {
+    const transport = createLibp2pMessagingTransport({
+      isPeerKnown: async (peerId) => peerId === "peer-1",
+      schedulePeerDiscovery: true,
+    });
+    await transport.start();
+    const node = await createClipboardNode.mock.results[0].value;
+    const discovered = eventHandlers.get("peer:discovery")?.[0];
+    const offer = jest.fn();
+    const unsubscribe = transport.subscribePeerDiscovery?.(offer);
+    const address = "/ip4/127.0.0.1/tcp/1/ws/p2p/peer-1";
+
+    discovered?.({
+      detail: {
+        id: { toString: () => "peer-1" },
+        multiaddrs: [address],
+      },
+    });
+    discovered?.({
+      detail: {
+        id: { toString: () => "unknown" },
+        multiaddrs: ["/ip4/127.0.0.1/tcp/1/ws/p2p/unknown"],
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(offer).toHaveBeenCalledWith("peer-1", [address]);
+    expect(offer).toHaveBeenCalledTimes(1);
+    expect(node.dial).not.toHaveBeenCalled();
+    unsubscribe?.();
+    await transport.stop();
   });
 
   it("dials direct discovery targets when an existing peer connection is relay-only", async () => {

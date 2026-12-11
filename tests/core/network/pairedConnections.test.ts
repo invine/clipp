@@ -14,14 +14,14 @@ function createTransport(
   connectedPeers: string[] = [],
   connectionInfo: PeerConnectionInfo[] = []
 ): MessagingTransport & {
-  connect: jest.Mock<Promise<void>, [string]>;
+  connect: jest.Mock<Promise<void>, [string, AbortSignal?]>;
 } {
   return {
     start: jest.fn(async () => {}),
     stop: jest.fn(async () => {}),
     send: jest.fn(async () => {}),
     connect: jest
-      .fn<Promise<void>, [string]>()
+      .fn<Promise<void>, [string, AbortSignal?]>()
       .mockImplementation(async (target) => {
         const peerId = target.split("/p2p/").at(-1)?.split("/")[0] || target;
         if (!connectedPeers.includes(peerId)) connectedPeers.push(peerId);
@@ -33,11 +33,6 @@ function createTransport(
     getConnectedPeers: jest.fn(() => connectedPeers),
     getPeerConnectionInfo: jest.fn(() => connectionInfo),
   };
-}
-
-async function flushPromises(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
 }
 
 describe("paired peer connections", () => {
@@ -124,7 +119,8 @@ describe("paired peer connections", () => {
 
     expect(transport.connect).toHaveBeenCalledTimes(1);
     expect(transport.connect).toHaveBeenCalledWith(
-      `${relay}/p2p-circuit/webrtc/p2p/peer-a`
+      `${relay}/p2p-circuit/webrtc/p2p/peer-a`,
+      expect.any(AbortSignal)
     );
   });
 
@@ -152,7 +148,10 @@ describe("paired peer connections", () => {
       getPairedPeers: async () => [{ deviceId: "peer-a" }],
     });
     await manager.reconnectNow();
-    expect(transport.connect).toHaveBeenCalledWith(target);
+    expect(transport.connect).toHaveBeenCalledWith(
+      target,
+      expect.any(AbortSignal)
+    );
   });
 
   it("continues to another address when a dial resolves without connecting the intended member", async () => {
@@ -179,7 +178,8 @@ describe("paired peer connections", () => {
 
     expect(transport.getConnectedPeers()).toContain("peer-1");
     expect(transport.connect).toHaveBeenCalledWith(
-      "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1"
+      "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1",
+      expect.any(AbortSignal)
     );
   });
 
@@ -200,7 +200,6 @@ describe("paired peer connections", () => {
       getPairedPeers: async () => [
         { deviceId: "peer-1", multiaddrs: [target] },
       ],
-      intervalMs: 30_000,
     });
 
     try {
@@ -221,27 +220,270 @@ describe("paired peer connections", () => {
     }
   });
 
-  it("runs once on start and repeats on the configured interval", async () => {
+  it("reconnects promptly when the transport reports actual reachability loss", async () => {
     jest.useFakeTimers();
     const transport = createTransport();
+    let notifyReachability: ((peerId: string) => void) | undefined;
+    transport.subscribePeerReachability = (listener) => {
+      notifyReachability = listener;
+      return () => {
+        notifyReachability = undefined;
+      };
+    };
     const manager = createPairedPeerConnectionManager({
       transport,
       getPairedPeers: async () => [{ deviceId: "peer-1" }],
-      intervalMs: 1000,
     });
 
     manager.start();
-    await flushPromises();
+    await jest.advanceTimersByTimeAsync(0);
     expect(transport.connect).toHaveBeenCalledTimes(1);
 
     transport.getConnectedPeers().splice(0);
-
-    await jest.advanceTimersByTimeAsync(1000);
+    notifyReachability?.("peer-1");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(transport.getConnectedPeers()).toEqual(["peer-1"]);
     expect(transport.connect).toHaveBeenCalledTimes(2);
 
-    manager.stop();
+    await manager.stop();
+    transport.getConnectedPeers().splice(0);
+    notifyReachability?.("peer-1");
     await jest.advanceTimersByTimeAsync(1000);
     expect(transport.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("backs off exact lookups and dials independently for an unreachable member", async () => {
+    jest.useFakeTimers({ now: 0 });
+    const random = jest.spyOn(Math, "random").mockReturnValue(0.5);
+    const transport = createTransport(["healthy"]);
+    const attemptedAt: number[] = [];
+    transport.connect.mockImplementation(async (peerId) => {
+      expect(peerId).toBe("offline");
+      attemptedAt.push(Date.now());
+      throw new Error("offline");
+    });
+    const lookups: string[] = [];
+    transport.refreshPeerRecord = async (peerId) => {
+      lookups.push(peerId);
+    };
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => [
+        { deviceId: "offline" },
+        { deviceId: "healthy" },
+      ],
+    });
+
+    try {
+      manager.start();
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(attemptedAt).toEqual(
+        [0, 5, 20, 50, 110, 410, 1310, 2210, 3110].map((value) => value * 1000)
+      );
+      expect(lookups).toEqual(Array(9).fill("offline"));
+      expect(transport.getConnectedPeers()).toEqual(["healthy"]);
+    } finally {
+      await manager.stop();
+      random.mockRestore();
+    }
+  });
+
+  it("leaves a working Relayed Connection in place while direct probes back off and later upgrade", async () => {
+    jest.useFakeTimers({ now: 0 });
+    const random = jest.spyOn(Math, "random").mockReturnValue(0.5);
+    const connectionInfo: PeerConnectionInfo[] = [
+      {
+        peerId: "relay-only",
+        path: "relay",
+        hasDirect: false,
+        hasRelay: true,
+        addrs: [],
+      },
+    ];
+    const transport = createTransport(["relay-only", "direct"], connectionInfo);
+    transport.refreshPeerRecord = jest.fn(async () => {});
+    const direct = "/ip4/192.0.2.1/tcp/1234/p2p/relay-only";
+    transport.connect
+      .mockImplementationOnce(async () => {
+        throw new Error("direct_probe_failed");
+      })
+      .mockImplementationOnce(async () => {
+        connectionInfo[0] = {
+          ...connectionInfo[0],
+          path: "direct",
+          hasDirect: true,
+          addrs: [direct],
+        };
+      });
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => [
+        { deviceId: "relay-only", multiaddrs: [direct] },
+        { deviceId: "direct" },
+      ],
+    });
+
+    try {
+      manager.start();
+      await manager.reconnectNow();
+      expect(transport.getConnectedPeers()).toEqual(["relay-only", "direct"]);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(4999);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+      manager.setActivity("quiet");
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+
+      manager.setActivity("active");
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect.mock.calls.map(([target]) => target)).toEqual([
+        direct,
+        direct,
+      ]);
+      expect(transport.getPeerConnectionInfo?.()[0].hasDirect).toBe(true);
+      expect(transport.refreshPeerRecord).not.toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+      random.mockRestore();
+    }
+  });
+
+  it("coalesces return from suspend and a new usable relay route after an outstanding dial", async () => {
+    jest.useFakeTimers({ now: 0 });
+    const transport = createTransport();
+    let completeDial!: () => void;
+    let dialSignal: AbortSignal | undefined;
+    transport.connect.mockImplementationOnce(async (_target, signal) => {
+      dialSignal = signal;
+      await new Promise<void>((resolve) => {
+        completeDial = resolve;
+      });
+      throw new Error("old_route_unavailable");
+    });
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => [{ deviceId: "member" }],
+    });
+
+    try {
+      manager.start();
+      await jest.advanceTimersByTimeAsync(0);
+      manager.setActivity("suspended");
+      expect(dialSignal?.aborted).toBe(true);
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+
+      manager.setActivity("quiet");
+      manager.setUsableRelayRoutes(["relay"]);
+      manager.setUsableRelayRoutes(["relay"]);
+      await jest.advanceTimersByTimeAsync(0);
+      completeDial();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect).toHaveBeenCalledTimes(2);
+      expect(transport.getConnectedPeers()).toEqual(["member"]);
+    } finally {
+      await manager.stop();
+    }
+  });
+
+  it("cancels pending attempts and alternate addresses when a Device Membership ends", async () => {
+    jest.useFakeTimers({ now: 0 });
+    const transport = createTransport();
+    let completeDial!: () => void;
+    let dialSignal: AbortSignal | undefined;
+    transport.connect.mockImplementationOnce(async (_target, signal) => {
+      dialSignal = signal;
+      await new Promise<void>((resolve) => {
+        completeDial = resolve;
+      });
+      throw new Error("late_dial_failure");
+    });
+    let membershipChanged: (() => void) | undefined;
+    let peers = [
+      {
+        deviceId: "revoked",
+        multiaddrs: [
+          "/ip4/192.0.2.1/tcp/1234/p2p/revoked",
+          "/ip4/192.0.2.2/tcp/1234/p2p/revoked",
+        ],
+      },
+    ];
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => peers,
+      onMembershipChanged: (listener) => {
+        membershipChanged = listener;
+        return () => {
+          membershipChanged = undefined;
+        };
+      },
+    });
+
+    try {
+      manager.start();
+      await jest.advanceTimersByTimeAsync(0);
+      peers = [];
+      membershipChanged?.();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(dialSignal?.aborted).toBe(true);
+      completeDial();
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+      expect(transport.getConnectedPeers()).toEqual([]);
+    } finally {
+      await manager.stop();
+    }
+  });
+
+  it("lets a newly discovered route advance a retry without bypassing backoff on repeat broadcasts", async () => {
+    jest.useFakeTimers({ now: 0 });
+    const transport = createTransport();
+    let discover: ((peerId: string, targets: string[]) => void) | undefined;
+    transport.subscribePeerDiscovery = (listener) => {
+      discover = listener;
+      return () => {
+        discover = undefined;
+      };
+    };
+    const target = "/ip4/192.0.2.2/tcp/1234/p2p/member";
+    transport.connect.mockImplementation(async () => {
+      throw new Error("offline");
+    });
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => [{ deviceId: "member" }],
+    });
+
+    try {
+      manager.start();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect).toHaveBeenCalledTimes(1);
+
+      discover?.("member", [target]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect.mock.calls.map(([value]) => value)).toEqual([
+        "member",
+        target,
+        "member",
+      ]);
+
+      const alternate = "/ip4/192.0.2.3/tcp/1234/p2p/member";
+      discover?.("member", [alternate]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(transport.connect).toHaveBeenCalledWith(
+        alternate,
+        expect.any(AbortSignal)
+      );
+      transport.connect.mockClear();
+
+      discover?.("member", [target]);
+      discover?.("member", [alternate]);
+      discover?.("member", [target]);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(transport.connect).not.toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+    }
   });
 
   it("shutdown waits for an active reconnect pass and cancels alternate dials", async () => {

@@ -53,7 +53,7 @@ function execute(code: string, context: vm.Context) {
     context
   );
 }
-function connectedRuntime(compiled = true) {
+function connectedRuntime(compiled = true, networkAvailable = true) {
   const id = "a".repeat(32),
     backgroundUrl = `chrome-extension://${id}/service-worker-loader.js`;
   const backgroundFile = "apps/extension/src/background.ts";
@@ -86,8 +86,9 @@ function connectedRuntime(compiled = true) {
     },
   });
   execute(
-    `let offscreenInitialized = true, offscreenOwned = true, offscreenCreateFlight = null, offscreenInitFlight = null;
-const startupResetChecked = true, startupResetReady = Promise.resolve(), offscreenReady = Promise.resolve();
+    `const offscreenGeneration = "synthetic-offscreen";
+class OffscreenUnavailableError extends Error {}
+const startupResetChecked = true, startupResetReady = Promise.resolve(), offscreenReady = () => Promise.resolve();
 const clipboardSync = { isAutoSync: () => true };
 let managedConfigurations = [], managedStates = [], persistedConfigurations = [], managedConfigurationUpdate = Promise.resolve();
 const managedConfigurationsReady = Promise.resolve();
@@ -126,8 +127,8 @@ const sharedRuntime = { publishState: async () => {} };`,
   }
   execute(
     functions(backgroundFile, [
-      "ensureOffscreenDocument",
-      "initializeOffscreen",
+      "assertCurrentOffscreen",
+      "requestOffscreen",
       "sendOffscreen",
     ]) + listener(backgroundFile, 'msg.type === "getStatus"'),
     worker
@@ -149,6 +150,7 @@ const sharedRuntime = { publishState: async () => {} };`,
   });
   execute(
     `const BACKGROUND_URL = ${JSON.stringify(backgroundUrl)}; let runtimeGeneration;
+const networkAvailable = ${networkAvailable};
 const started = true, acceptanceMemory = ${compiled}, acceptanceTransport = ${compiled ? '"wss"' : "undefined"};
 const transport = {getConnectedPeers: () => ["synthetic-peer"], getPeerConnectionInfo: () => [{privateCanary: "SYNTHETIC_STATUS_PRIVATE_CANARY"}]};`,
     document
@@ -164,6 +166,7 @@ const transport = {getConnectedPeers: () => ["synthetic-peer"], getPeerConnectio
       functions("apps/extension/src/networkBridge.ts", [
         "isExtensionReachabilityRequest",
       ]) +
+      functions(offscreenFile, ["peerSnapshot"]) +
       listener(offscreenFile, 'msg?.target !== "offscreen"'),
     document
   );
@@ -261,6 +264,16 @@ test("options reads actual offscreen acceptance flags through the background-own
       error: "identity_runtime_retired",
     });
   }
+});
+
+test("offline status hides retained peers and preserves genuine offscreen acceptance proof", async () => {
+  expect(await connectedRuntime(true, false).status()).toEqual({
+    peerCount: 0,
+    autoSync: true,
+    started: true,
+    acceptanceMemoryClipboard: true,
+    relayAcceptanceTransport: "wss",
+  });
 });
 
 test("ordinary offscreen builds cannot acquire acceptance proof from the status bridge", async () => {

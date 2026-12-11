@@ -290,6 +290,46 @@ describe("createClipboardNode address config", () => {
     }
   });
 
+  it("declines an incoming direct upgrade while quiet without closing the relay connection", async () => {
+    const { dcutr } = jest.requireMock("@libp2p/dcutr");
+    const performUpgrade = jest.fn(async () => undefined);
+    const upgradeInbound = jest.fn(async () => undefined);
+    const registrar = { handle: jest.fn() };
+    dcutr.mockReturnValueOnce(() => ({
+      handleIncomingUpgrade: performUpgrade,
+      upgradeInbound,
+      async start() {
+        await registrar.handle("/libp2p/dcutr", this.handleIncomingUpgrade);
+      },
+    }));
+
+    let active = false;
+    await createClipboardNode({
+      enableDCUtR: true,
+      canUpgradeRelayConnection: () => active,
+    });
+    const config = (createLibp2p as jest.Mock).mock.calls[0][0];
+    const service = config.services.dcutr({});
+    await service.start();
+    const incoming = registrar.handle.mock.calls[0][1];
+    const stream = { abort: jest.fn() };
+    const connection = { close: jest.fn() };
+
+    await incoming(stream, connection);
+    await service.upgradeInbound(connection);
+    expect(stream.abort).toHaveBeenCalledTimes(1);
+    expect(connection.close).not.toHaveBeenCalled();
+    expect(performUpgrade).not.toHaveBeenCalled();
+    expect(upgradeInbound).not.toHaveBeenCalled();
+
+    active = true;
+    await incoming(stream, connection);
+    await service.upgradeInbound(connection);
+    expect(stream.abort).toHaveBeenCalledTimes(1);
+    expect(performUpgrade).toHaveBeenCalledWith(stream, connection);
+    expect(upgradeInbound).toHaveBeenCalledWith(connection);
+  });
+
   it("can disable browser dial gating for direct LAN websocket pairing", async () => {
     await createClipboardNode({
       peerId: { toString: () => peerId },

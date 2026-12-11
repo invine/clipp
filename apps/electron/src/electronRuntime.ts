@@ -6,6 +6,11 @@ import {
   trayIconCandidates,
 } from "./trayIcon.js";
 import { cleanupNativeWebRtc } from "./nativeWebrtcCleanup.js";
+import { observeElectronNetworkActivity } from "./networkActivity.js";
+import {
+  canAttemptNetwork,
+  type NetworkActivity,
+} from "../../../packages/core/network/networkActivity.js";
 import {
   createRelaySignInIncidents,
   composeRelaySignInReport,
@@ -35,6 +40,7 @@ import {
   nativeTheme,
   net,
   Notification,
+  powerMonitor,
   safeStorage,
   shell,
   systemPreferences,
@@ -515,6 +521,7 @@ async function composeElectronRuntime(
       }
     : undefined;
   let transport = createLibp2pMessagingTransport({
+    schedulePeerDiscovery: true,
     peerId,
     privateKey,
     relayAddresses,
@@ -539,7 +546,12 @@ async function composeElectronRuntime(
         if (!managedHost) throw new Error("messaging_not_started");
         return managedHost;
       },
-      onStateChange: () => {
+      onStateChange: (states) => {
+        pairedConnections.setUsableRelayRoutes(
+          states
+            .filter((state) => state.status === "ready")
+            .map((state) => state.peerId ?? state.key)
+        );
         void emitState();
       },
     })
@@ -553,6 +565,26 @@ async function composeElectronRuntime(
   let pairedConnections = createPairedPeerConnectionManager({
     transport,
     getPairedPeers: activeMemberReconnectPeers(identitySvc),
+    onMembershipChanged: (listener) =>
+      identitySvc.onMembershipChanged(listener),
+  });
+  function applyNetworkActivity(activity: NetworkActivity) {
+    transport.setRelayActivity(activity);
+    managedController.setActivity(activity);
+    pairedConnections.setActivity(activity);
+  }
+  const networkActivity = observeElectronNetworkActivity({
+    power: powerMonitor,
+    net,
+    onActivity: (activity) => {
+      if (quitting || identityWork.isFenced()) return;
+      applyNetworkActivity(activity);
+      void emitState();
+    },
+    onRouteChanged: () => {
+      if (!quitting && !identityWork.isFenced())
+        void pairedConnections.reconnectNow();
+    },
   });
   let messagingStarted = false;
 
@@ -662,6 +694,7 @@ async function composeElectronRuntime(
         return id.deviceId;
       },
       readText: async () => {
+        networkActivity.sample();
         try {
           return clipboard.readText() ?? "";
         } catch {
@@ -770,8 +803,12 @@ async function composeElectronRuntime(
         }
       : await historyState.read();
     const devices = suspended ? [] : await identitySvc.trustedDevices();
-    const peers = suspended ? [] : transport.getConnectedPeers();
-    const peerConnections = transport.getPeerConnectionInfo?.() ?? [];
+    const networkAvailable =
+      !suspended && canAttemptNetwork(networkActivity.activity());
+    const peers = networkAvailable ? transport.getConnectedPeers() : [];
+    const peerConnections = networkAvailable
+      ? (transport.getPeerConnectionInfo?.() ?? [])
+      : [];
     const relayConnections = transport.getRelayConnectionInfo?.() ?? [];
     const identity =
       suspended || identityRotationRecovery
@@ -928,6 +965,7 @@ async function composeElectronRuntime(
     identityWork.assertOpen(generation);
     messagingStarted = false;
     transport = createLibp2pMessagingTransport({
+      schedulePeerDiscovery: true,
       peerId,
       privateKey,
       relayAddresses,
@@ -943,7 +981,10 @@ async function composeElectronRuntime(
     pairedConnections = createPairedPeerConnectionManager({
       transport,
       getPairedPeers: activeMemberReconnectPeers(identitySvc),
+      onMembershipChanged: (listener) =>
+        identitySvc.onMembershipChanged(listener),
     });
+    applyNetworkActivity(networkActivity.activity());
     bindTransportHandlers(transport);
     runtimeNetwork.bindCurrent();
     await ensureMessagingStarted();
@@ -1342,6 +1383,7 @@ async function composeElectronRuntime(
 
   async function shutdownServices() {
     quitting = true;
+    networkActivity.stop();
     approvalEntries.clear();
     electronNotifications.closeAll();
     managedAuth.cancelAll();
@@ -1391,6 +1433,7 @@ async function composeElectronRuntime(
     onChanged: emitState,
   });
   stopIdentityBoundServicesForRotation = async () => {
+    networkActivity.stop();
     managedAuth.cancelAll();
     await managedController.stop().catch((error) => {
       (log as any).warn("Managed relay stop failed during identity rotation", {
@@ -1531,6 +1574,8 @@ async function composeElectronRuntime(
   publishRuntimeState = sharedRuntime.publishState;
 
   const ready = app.whenReady().then(async () => {
+    if (quitting || stopped) return;
+    networkActivity.start();
     createWindow();
     createTray();
     await sharedRuntime.start();
@@ -1743,9 +1788,13 @@ async function composeElectronRuntime(
   });
 
   handleRuntime("clipp:share-now", async () => {
-    await clipboardSvc.processLocalText(clipboard.readText() ?? "", {
-      shareNow: true,
-    });
+    const clip = await clipboardSvc.processLocalText(
+      clipboard.readText() ?? "",
+      {
+        shareNow: true,
+      }
+    );
+    if (clip) void pairedConnections.reconnectNow();
     await emitState();
     return { ok: true };
   });

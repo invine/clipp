@@ -48,6 +48,8 @@ import {
 } from "./clipboardBridge";
 import { createOffscreenClipboardWriter } from "./offscreenClipboard";
 import { extensionRelayTransportAllows } from "./relayAcceptance";
+import { createOffscreenNetworkActivity } from "./offscreenNetworkActivity";
+import { canAttemptNetwork } from "../../../packages/core/network/networkActivity";
 
 startChromeOffscreenLogs(chrome.runtime);
 
@@ -64,6 +66,8 @@ const runtimeRegisteredProtocols = new Set<string>();
 const runtimeRegisteredStreamProtocols = new Set<string>();
 let runtimeGeneration: string | undefined;
 let transportOwner: string | undefined;
+let deviceId: string | undefined;
+let messagingInitFlight: Promise<void> | undefined;
 const storage = new RuntimeMessageStorageBackend(
   undefined,
   undefined,
@@ -83,6 +87,41 @@ const writeClipboardText = acceptanceMemory
   ? writeAcceptanceMemoryClipboard
   : createOffscreenClipboardWriter();
 const runtimeOutboundStreamControllers = new Map<string, AbortController>();
+let networkAvailable = true;
+const networkActivity = createOffscreenNetworkActivity({
+  browser: window,
+  document,
+  isOnline: () => navigator.onLine !== false,
+  onChange(activity) {
+    transport?.setRelayActivity(activity);
+    managedController?.setActivity(activity);
+    pairedConnections?.setActivity(activity);
+    const available = canAttemptNetwork(activity);
+    if (networkAvailable === available) return;
+    networkAvailable = available;
+    if (started) emitPeers();
+  },
+});
+
+function peerSnapshot() {
+  return {
+    peers: networkAvailable ? (transport?.getConnectedPeers() ?? []) : [],
+    peerConnections: networkAvailable
+      ? (transport?.getPeerConnectionInfo?.() ?? [])
+      : [],
+  };
+}
+
+function emitPeers(): void {
+  void chrome.runtime
+    .sendMessage({
+      source: "offscreen",
+      runtimeGeneration,
+      action: "peers",
+      ...peerSnapshot(),
+    })
+    .catch(() => undefined);
+}
 
 function base64ToBytes(b64: string): Uint8Array {
   try {
@@ -106,7 +145,7 @@ async function initMessaging(
 ) {
   if (transport && started) {
     await managedController?.setConfigurations(managedConfigurations);
-    pairedConnections?.start();
+    pairedConnections?.membershipChanged();
     return;
   }
   if (transport && !started) {
@@ -128,6 +167,7 @@ async function initMessaging(
   runtimeRegisteredProtocols.clear();
   runtimeRegisteredStreamProtocols.clear();
   transport = createLibp2pMessagingTransport({
+    schedulePeerDiscovery: true,
     peerId,
     privateKey,
     relayAddresses: relays,
@@ -178,25 +218,14 @@ async function initMessaging(
       })
       .catch(() => {});
   });
-  const emitPeers = () => {
-    const peers = transport?.getConnectedPeers?.() ?? [];
-    const peerConnections = transport?.getPeerConnectionInfo?.() ?? [];
-    chrome.runtime
-      .sendMessage({
-        source: "offscreen",
-        runtimeGeneration,
-        action: "peers",
-        peers,
-        peerConnections,
-      })
-      .catch(() => {});
-  };
   transport.onPeerConnected(emitPeers);
   transport.onPeerDisconnected(emitPeers);
 
   try {
+    networkActivity.start();
     await transport.start();
     started = true;
+    deviceId = identity.deviceId;
     if (
       !managedTransport.managedRelayHost ||
       !managedTransport.setEligibleDialAddresses
@@ -215,6 +244,11 @@ async function initMessaging(
         runtimeGeneration: () => runtimeGeneration,
         acceptanceTransport,
         onStateChange: (states) => {
+          pairedConnections?.setUsableRelayRoutes(
+            states
+              .filter((state) => state.status === "ready")
+              .map((state) => state.peerId ?? state.key)
+          );
           void chrome.runtime
             .sendMessage({
               source: "offscreen",
@@ -225,6 +259,7 @@ async function initMessaging(
             .catch(() => undefined);
         },
       });
+      managedController.setActivity(networkActivity.current());
       void managedController
         .setConfigurations(managedConfigurations)
         .catch((error) => log.warn("Managed relay setup failed", error));
@@ -233,6 +268,7 @@ async function initMessaging(
     emitPeers();
     log.info("Offscreen messaging started");
   } catch (err) {
+    networkActivity.stop();
     pairedConnections?.stop();
     await transport?.stop().catch(() => undefined);
     transport = null;
@@ -245,6 +281,7 @@ async function initMessaging(
 }
 
 async function shutdownMessaging(): Promise<void> {
+  networkActivity.stop();
   runtimeOutboundStreamControllers.forEach((controller) => controller.abort());
   runtimeOutboundStreamControllers.clear();
   const controller = managedController;
@@ -270,6 +307,8 @@ async function shutdownMessaging(): Promise<void> {
     runtimeRegisteredProtocols.clear();
     runtimeRegisteredStreamProtocols.clear();
     transportOwner = undefined;
+    runtimeGeneration = undefined;
+    deviceId = undefined;
   }
 }
 
@@ -281,6 +320,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target !== "offscreen") return;
   if (!authorizedBackgroundControl(sender, chrome.runtime.id, BACKGROUND_URL)) {
     sendResponse({ ok: false, error: "offscreen_control_unauthorized" });
+    return false;
+  }
+  if (msg.action === "inspectRuntime") {
+    sendResponse({ ok: true, deviceId, runtimeGeneration, transportOwner });
     return false;
   }
   if (msg.action !== "shutdown") {
@@ -318,9 +361,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: "transport_owner_missing" });
         return;
       }
+      if (transportOwner && transportOwner !== msg.transportOwner) {
+        sendResponse({ ok: false, error: "transport_retired" });
+        return;
+      }
       transportOwner = msg.transportOwner;
-      await initMessaging([], managedControl.configurations);
-      sendResponse({ ok: true });
+      messagingInitFlight ??= initMessaging(
+        [],
+        managedControl.configurations
+      ).finally(() => {
+        messagingInitFlight = undefined;
+      });
+      await messagingInitFlight;
+      sendResponse({
+        ok: true,
+        ...peerSnapshot(),
+        states: managedController?.states() ?? [],
+      });
       return;
     }
     if (msg.action === "ping") {
@@ -415,6 +472,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     if (msg.action === "runtimeConnect" && msg.peerTarget) {
+      networkActivity.markUse();
+      if (!canAttemptNetwork(networkActivity.current()))
+        throw new Error("network_unavailable");
       await transport.connect(msg.peerTarget);
       sendResponse({ ok: true });
       return;
@@ -487,21 +547,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     if (msg.action === "getPeers") {
-      const peers = transport.getConnectedPeers
-        ? transport.getConnectedPeers()
-        : [];
-      const peerConnections = transport.getPeerConnectionInfo?.() ?? [];
-      sendResponse({ peers, peerConnections });
+      sendResponse(peerSnapshot());
       return;
     }
     if (msg.action === "getStatus") {
-      const peers = transport.getConnectedPeers
-        ? transport.getConnectedPeers()
-        : [];
-      const peerConnections = transport.getPeerConnectionInfo?.() ?? [];
       sendResponse({
-        peers,
-        peerConnections,
+        ...peerSnapshot(),
         started,
         ...(acceptanceMemory
           ? {
@@ -515,8 +566,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       return;
     }
+    if (msg.action === "pairedMembershipChanged") {
+      pairedConnections?.membershipChanged();
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.action === "connectPairedPeers") {
-      await pairedConnections?.reconnectNow();
+      // Entering active mode schedules recovery itself. A second explicit
+      // action in that window may advance retries once without changing mode.
+      if (
+        !networkActivity.markUse() &&
+        canAttemptNetwork(networkActivity.current())
+      )
+        void pairedConnections?.reconnectNow();
       sendResponse({ ok: true });
       return;
     }

@@ -32,6 +32,10 @@ import {
 } from "@core/runtime";
 import { createLibp2pMessagingTransport } from "@core/network/engine";
 import {
+  canAttemptNetwork,
+  type NetworkActivity,
+} from "@core/network/networkActivity";
+import {
   androidCircuitRelayAddresses,
   filterAndroidDialAddresses,
 } from "./networkAddressing";
@@ -261,6 +265,7 @@ function logPairing(
 
 export type AndroidServicePeerPlatform = {
   mode: "foreground" | "service";
+  networkActivity?: NetworkActivity;
   relayTransport?: "wss" | "webrtc-direct";
   onAuthenticatedRelayTransport?(
     transport: AndroidAuthenticatedRelayTransport
@@ -307,6 +312,8 @@ export class AndroidClient {
         }));
       },
       publicState: () => client.getState(),
+      setNetworkActivity: (activity: NetworkActivity, routeChanged?: boolean) =>
+        client.setNetworkActivity(activity, routeChanged),
       suspendForService: () => (stopped ??= client.suspendOwnerForService()),
       identityReset: {
         begin: async (
@@ -553,6 +560,7 @@ export class AndroidClient {
     capabilities: RUNTIME_CAPABILITIES.android,
   });
   private networkReady = false;
+  private networkActivity: NetworkActivity;
   private serviceNetworkStartupFailure = "service_peer_engine_not_ready";
   private readonly forcedRelayPeers = new Set<string>();
   private readonly hostUnsubscribes: Array<() => void> = [];
@@ -571,6 +579,7 @@ export class AndroidClient {
     readonly troubleshootingLogs?: AndroidTroubleshootingLogs,
     private readonly platform?: AndroidServicePeerPlatform
   ) {
+    this.networkActivity = platform?.networkActivity ?? "active";
     this.identityRotation.onStatusChanged((status) => {
       if (status.kind === "manual-reset") {
         this.identityResetState = status.state;
@@ -644,12 +653,7 @@ export class AndroidClient {
   private async ensureMessaging(): Promise<void> {
     this.workFence.assertOpen();
     if (this.transport) {
-      if (!this.pairedConnections) {
-        this.pairedConnections = createPairedPeerConnectionManager({
-          transport: this.transport,
-          getPairedPeers: activeMemberReconnectPeers(this.identitySvc),
-        });
-      }
+      this.pairedConnections ??= this.createPairedConnections(this.transport);
       return;
     }
     const identity = await this.identitySvc.get();
@@ -671,6 +675,7 @@ export class AndroidClient {
     });
     this.workFence.assertOpen();
     this.transport = createLibp2pMessagingTransport({
+      schedulePeerDiscovery: true,
       peerId,
       privateKey,
       relayAddresses,
@@ -693,16 +698,14 @@ export class AndroidClient {
       isPeerRevoked: async (remotePeerId) =>
         (await this.identitySvc.membershipStatus(remotePeerId)) === "revoked",
     });
+    this.transport.setRelayActivity(this.networkActivity);
     this.transport.setEligibleDialAddresses((addresses) =>
       filterAndroidDialAddresses(
         addresses,
         this.managedRelays?.eligibleDialAddresses(addresses)
       )
     );
-    this.pairedConnections = createPairedPeerConnectionManager({
-      transport: this.transport,
-      getPairedPeers: activeMemberReconnectPeers(this.identitySvc),
-    });
+    this.pairedConnections = this.createPairedConnections(this.transport);
     this.membershipReconciler = createMembershipReconciler({
       transport: this.transport,
       identity: this.identitySvc,
@@ -729,6 +732,41 @@ export class AndroidClient {
         });
     });
   }
+  private createPairedConnections(
+    transport: ReturnType<typeof createLibp2pMessagingTransport>
+  ) {
+    const paired = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: activeMemberReconnectPeers(this.identitySvc),
+      onMembershipChanged: (listener) =>
+        this.identitySvc.onMembershipChanged(listener),
+    });
+    paired.setActivity(this.networkActivity);
+    return paired;
+  }
+
+  private setNetworkActivity(activity: NetworkActivity, routeChanged = false) {
+    if (this.hostRetired || this.workFence.isFenced()) return;
+    const previous = this.networkActivity;
+    if (previous !== activity) {
+      this.networkActivity = activity;
+      this.transport?.setRelayActivity(activity);
+      this.managedRelays?.setActivity(activity);
+      this.pairedConnections?.setActivity(activity);
+      if (this.networkReady) void this.emitState();
+    }
+    const activityAlreadyResumes =
+      previous !== activity &&
+      (activity === "active" || !canAttemptNetwork(previous));
+    if (
+      this.networkReady &&
+      routeChanged &&
+      canAttemptNetwork(activity) &&
+      !activityAlreadyResumes
+    )
+      void this.pairedConnections?.reconnectNow();
+  }
+
   private createAndroidClipboardService() {
     return composeAndroidClipboard({
       history: this.history,
@@ -912,11 +950,14 @@ export class AndroidClient {
             ? clip
             : null;
         },
-        captureExplicitText: (action) =>
-          this.clipboard.processLocalText(action.text, {
+        captureExplicitText: async (action) => {
+          const clip = await this.clipboard.processLocalText(action.text, {
             shareNow: true,
             event: action.event,
-          }),
+          });
+          if (clip) void this.pairedConnections?.reconnectNow();
+          return clip;
+        },
         showExplicitTextFeedback: (state) =>
           this.backgroundNative.showExplicitTextFeedback(state),
         readPendingClipboardApplication: () =>
@@ -1162,26 +1203,16 @@ export class AndroidClient {
           void controller?.connectionLost(state.key, connection);
       }
     });
-    let readyRelays = new Set<string>();
     const adapter = createAndroidManagedRelayAdapter(
       host,
       this.relayAuth,
       this.relaySecrets,
       (states) => {
-        const previouslyReady = readyRelays;
-        readyRelays = new Set(
+        this.pairedConnections?.setUsableRelayRoutes(
           states
             .filter((state) => state.status === "ready")
-            .map((state) => state.key)
+            .map((state) => state.peerId ?? state.key)
         );
-        // The startup pass covers relays already ready when networking starts.
-        // A later registration makes new circuit routes usable immediately.
-        if (
-          this.networkReady &&
-          [...readyRelays].some((key) => !previouslyReady.has(key))
-        ) {
-          void this.pairedConnections?.reconnectNow();
-        }
         void this.emitState();
       },
       {
@@ -1209,6 +1240,7 @@ export class AndroidClient {
             (transportFamily === "webrtc-direct")),
     });
     this.managedRelays = controller;
+    controller.setActivity(this.networkActivity);
     await controller.setConfigurations(this.managedRelayConfigurations);
   }
 
@@ -1258,10 +1290,25 @@ export class AndroidClient {
       );
     };
     if (this.platform?.mode !== "service") {
+      const updateNetworkActivity = () =>
+        this.setNetworkActivity(
+          globalThis.navigator?.onLine === false
+            ? "offline"
+            : document.visibilityState === "hidden"
+              ? "quiet"
+              : "active"
+        );
+      updateNetworkActivity();
+      window.addEventListener("online", updateNetworkActivity);
+      window.addEventListener("offline", updateNetworkActivity);
+      document.addEventListener("visibilitychange", updateNetworkActivity);
       window.addEventListener("focus", updateActivity);
       window.addEventListener("blur", updateActivity);
       document.addEventListener("visibilitychange", updateActivity);
       this.hostUnsubscribes.push(() => {
+        window.removeEventListener("online", updateNetworkActivity);
+        window.removeEventListener("offline", updateNetworkActivity);
+        document.removeEventListener("visibilitychange", updateNetworkActivity);
         window.removeEventListener("focus", updateActivity);
         window.removeEventListener("blur", updateActivity);
         document.removeEventListener("visibilitychange", updateActivity);
@@ -1622,7 +1669,8 @@ export class AndroidClient {
     const identity = this.identityRotationRecovery
       ? null
       : toPublicDeviceIdentity(await this.identitySvc.get());
-    const peers = this.transport?.getConnectedPeers?.() ?? [];
+    const offline = this.networkActivity === "offline";
+    const peers = offline ? [] : (this.transport?.getConnectedPeers?.() ?? []);
     const connectedTrustedDeviceCount = (
       await Promise.all(
         peers.map(
@@ -1632,7 +1680,9 @@ export class AndroidClient {
       )
     ).filter(Boolean).length;
     await this.backgroundContinuity.setConnection(connectedTrustedDeviceCount);
-    const peerConnections = this.transport?.getPeerConnectionInfo?.() ?? [];
+    const peerConnections = offline
+      ? []
+      : (this.transport?.getPeerConnectionInfo?.() ?? []);
     const relayConnections = this.transport?.getRelayConnectionInfo?.() ?? [];
     const relayAddresses = await this.getRelayAddresses();
     const managedRelayStates = (this.managedRelays?.states() ?? []).map(
@@ -2092,7 +2142,10 @@ export class AndroidClient {
   async shareCurrentClipboard() {
     this.assertIdentityWorkReady();
     const text = await this.workFence.run(() => this.readHostClipboard());
-    await this.clipboard.processLocalText(text, { shareNow: true });
+    const clip = await this.clipboard.processLocalText(text, {
+      shareNow: true,
+    });
+    if (clip) void this.pairedConnections?.reconnectNow();
     await this.emitState();
   }
 }

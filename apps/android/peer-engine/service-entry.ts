@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { randomUUID } from "node:crypto";
 import type { KVStorageBackend } from "../../../packages/core/trust/storage.js";
 import type { DeviceIdentity } from "../../../packages/core/trust/identity.js";
+import type { NetworkActivity } from "../../../packages/core/network/networkActivity.js";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens.js";
 import { peerIdFromPrivateKeyBase64 } from "../../../packages/core/network/peerId.js";
 import { IDENTITY_KEY } from "../../../packages/core/trust/storage.js";
@@ -140,6 +141,14 @@ let activity: Record<string, unknown> = {
   windowFocused: false,
 };
 let changed: Promise<unknown> | undefined;
+let networkActivity: NetworkActivity = "active";
+
+function updateNetworkActivity(next: unknown, routeChanged = false) {
+  if (next !== "active" && next !== "quiet" && next !== "offline")
+    throw new Error("invalid_service_network_activity");
+  networkActivity = next;
+  owner?.setNetworkActivity(next, routeChanged);
+}
 
 const snapshots = new Map<
   string,
@@ -219,6 +228,7 @@ async function start(relayTransport: unknown) {
     undefined,
     {
       mode: "service",
+      networkActivity,
       relayTransport,
       onAuthenticatedRelayTransport(transport) {
         void publish("relayTransport", { transport }).catch(() => undefined);
@@ -303,6 +313,8 @@ async function dispatch(method: string, params: unknown) {
       ? (params as Record<string, unknown>)
       : {};
   if (method === "start") {
+    if (!starting && data.networkActivity !== undefined)
+      updateNetworkActivity(data.networkActivity);
     starting ??= start(data.relayTransport);
     return starting;
   }
@@ -313,6 +325,11 @@ async function dispatch(method: string, params: unknown) {
     await owner?.suspendForService();
     // Let the RPC reply enter the socket write queue before closing the worker.
     setImmediate(() => socket.end());
+    return null;
+  }
+  if (method === "networkActivity") {
+    if (!starting || stopped) throw new Error("service_peer_owner_unavailable");
+    updateNetworkActivity(data.activity, data.routeChanged === true);
     return null;
   }
   if (method === "activityState") {

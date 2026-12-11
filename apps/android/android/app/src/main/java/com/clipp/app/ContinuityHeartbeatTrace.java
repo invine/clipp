@@ -25,10 +25,10 @@ final class ContinuityHeartbeatTrace {
     }
 
     static void record(Context context, Stage stage, long tickAtMs) {
-        record(context, stage, tickAtMs, -1, null);
+        record(context, stage, tickAtMs, -1);
     }
 
-    static void record(Context context, Stage stage, long tickAtMs, long heartbeatAgeMs, Boolean wakeLockHeld) {
+    static void record(Context context, Stage stage, long tickAtMs, long heartbeatAgeMs) {
         if (!BuildConfig.CONTINUITY_TRACE) return;
         JSONObject entry = new JSONObject();
         try {
@@ -38,9 +38,10 @@ final class ContinuityHeartbeatTrace {
             entry.put("uptimeMs", SystemClock.uptimeMillis());
             if (tickAtMs > 0) entry.put(TICK_AT_MS, tickAtMs);
             if (heartbeatAgeMs >= 0) entry.put("heartbeatAgeMs", heartbeatAgeMs);
-            if (wakeLockHeld != null) entry.put("wakeLockHeld", wakeLockHeld);
             PowerManager power = context.getSystemService(PowerManager.class);
-            if (power != null && (wakeLockHeld != null || stage == Stage.ACTIVITY_STOPPED)) {
+            if (power != null && (stage == Stage.ACTIVITY_STOPPED
+                || stage == Stage.WATCHDOG_ARMED || stage == Stage.HEARTBEAT_APPLIED
+                || stage == Stage.WATCHDOG_EXPIRED)) {
                 entry.put("interactive", power.isInteractive());
                 entry.put("deviceIdle", power.isDeviceIdleMode());
                 if (Build.VERSION.SDK_INT >= 33) entry.put("lightDeviceIdle", power.isDeviceLightIdleMode());
