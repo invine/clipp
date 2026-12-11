@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("each compact header keeps its visible buttons at one height", async ({
+test("each compact header keeps its visible buttons at one height and aligned", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -19,17 +19,25 @@ test("each compact header keeps its visible buttons at one height", async ({
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: destination })
         .click();
-      const heights = await page
+      const positions = await page
         .locator("header.workspace-topbar button:visible")
         .evaluateAll((buttons) =>
-          buttons.map((button) => button.getBoundingClientRect().height)
+          buttons.map((button) => {
+            const { height, top } = button.getBoundingClientRect();
+            return { height, center: top + height / 2 };
+          })
         );
-      expect(heights.length).toBeGreaterThan(1);
-      for (const height of heights)
-        expect(height, `${destination} at ${target}px`).toBeCloseTo(
-          heights[0],
-          1
-        );
+      expect(positions.length).toBeGreaterThan(1);
+      for (const { height, center } of positions) {
+        expect(
+          height,
+          `${destination} button height at ${target}px`
+        ).toBeCloseTo(positions[0].height, 1);
+        expect(
+          center,
+          `${destination} button center at ${target}px`
+        ).toBeCloseTo(positions[0].center, 1);
+      }
       if (destination === "Relays") {
         const faceHeight = await page
           .locator("header .relay-header-add .header-action-face")
