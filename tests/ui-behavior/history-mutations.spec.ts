@@ -70,6 +70,53 @@ test("portrait navigation stays below the content and every destination is one k
   }
 });
 
+test("History meets the header and portrait navigation without extra spacing", async ({
+  page,
+}) => {
+  for (const { width, height } of [
+    { width: 390, height: 844 },
+    { width: 520, height: 760 },
+    { width: 650, height: 844 },
+    { width: 390, height: 475 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/history-mutations.html?history&reference");
+    const shell = page.locator(".app-shell");
+    await expect(shell).toHaveClass(/workspace-narrow/);
+    const header = page.getByRole("banner");
+    const toolbar = page.locator(".history-toolbar");
+    await expect(toolbar).toBeVisible();
+    const headerBox = (await header.boundingBox())!;
+    const toolbarBox = (await toolbar.boundingBox())!;
+    const headerGap = toolbarBox.y - (headerBox.y + headerBox.height);
+    expect(
+      headerGap,
+      `${width} × ${height} History header gap`
+    ).toBeLessThanOrEqual(2);
+    expect(headerGap).toBeGreaterThanOrEqual(-1);
+
+    const lastClip = page.locator("[data-clip-id]").last();
+    await lastClip.scrollIntoViewIfNeeded();
+
+    const gap = await shell.evaluate((element) => {
+      const content = element.querySelector(".workspace-content")!;
+      const pane = element.querySelector('[data-session-scroll="history"]')!;
+      content.scrollTop = content.scrollHeight;
+      pane.scrollTop = pane.scrollHeight;
+      const clips = pane.querySelectorAll("[data-clip-id]");
+      const last = clips[clips.length - 1].getBoundingClientRect();
+      const footer = element
+        .querySelector(".workspace-sidebar")!
+        .getBoundingClientRect();
+      return footer.top - last.bottom;
+    });
+    expect(gap, `${width} × ${height} portrait footer gap`).toBeLessThanOrEqual(
+      2
+    );
+    expect(gap).toBeGreaterThanOrEqual(-1);
+  }
+});
+
 test("a History row has only Copy and Delete actions, while Clip details stay on the content control", async ({
   page,
 }) => {
