@@ -1,5 +1,35 @@
 import { expect, test } from "@playwright/test";
 
+test("Settings panels fit without horizontal scrolling", async ({ page }) => {
+  const sections = [
+    "General",
+    "Appearance",
+    "Clipboard History",
+    "Connections",
+    "Advanced",
+  ];
+
+  for (const width of [320, 520, 768]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto("/settings-recovery.html");
+    const pane = page.locator('[data-session-scroll="settings"]');
+
+    for (const name of sections) {
+      const heading = page
+        .getByRole("heading")
+        .getByRole("button", { name, exact: true });
+      if ((await heading.getAttribute("aria-expanded")) !== "true")
+        await heading.click();
+      expect(
+        await pane.evaluate(
+          (element) => element.scrollWidth - element.clientWidth
+        ),
+        `${name} at ${width}px`
+      ).toBe(0);
+    }
+  }
+});
+
 test("appearance saves keep the applied value and require refresh after an unconfirmed write", async ({
   page,
 }) => {

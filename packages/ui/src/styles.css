@@ -5620,6 +5620,9 @@ html[data-host-geometry="android"] .workspace-narrow .workspace-sidebar {
   font-size: 0.8125rem;
   line-height: 1.4;
 }
+.settings-pane > .section-divider {
+  margin-inline: 0;
+}
 .settings-sections {
   max-width: 54rem;
   margin-inline: auto;
