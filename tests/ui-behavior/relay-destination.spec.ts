@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("each compact header keeps its visible buttons at one height", async ({
+test("each compact header keeps its visible buttons at one height and aligned", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -18,17 +18,28 @@ test("each compact header keeps its visible buttons at one height", async ({
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: destination })
         .click();
-      const heights = await page
+      const positions = await page
         .locator("header.workspace-topbar button:visible")
         .evaluateAll((buttons) =>
-          buttons.map((button) => button.getBoundingClientRect().height)
+          buttons.map((button) => {
+            const { height, top } = button.getBoundingClientRect();
+            const header = button.closest("header")!;
+            const headerCenter =
+              header.getBoundingClientRect().top + header.clientHeight / 2;
+            return { height, centerOffset: top + height / 2 - headerCenter };
+          })
         );
-      expect(heights.length).toBeGreaterThan(0);
-      for (const height of heights)
-        expect(height, `${destination} at ${target}px`).toBeCloseTo(
-          heights[0],
-          1
-        );
+      expect(positions.length).toBeGreaterThan(0);
+      for (const { height, centerOffset } of positions) {
+        expect(
+          height,
+          `${destination} button height at ${target}px`
+        ).toBeCloseTo(positions[0].height, 1);
+        expect(
+          centerOffset,
+          `${destination} button center at ${target}px`
+        ).toBeCloseTo(0, 1);
+      }
       if (destination === "Relays") {
         const faceHeight = await page
           .locator("header .relay-header-add .header-action-face")
