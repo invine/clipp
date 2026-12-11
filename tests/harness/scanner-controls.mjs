@@ -419,6 +419,25 @@ try {
           background: getComputedStyle(e).backgroundColor,
         }))
       );
+      const [scanTarget, cancelTarget] = targets;
+      const status = await overlay.getByRole("status").boundingBox();
+      assert.equal(scanTarget.rect.left, status.x);
+      if (textScale === 1) {
+        assert.ok(
+          cancelTarget.rect.right < status.x + status.width,
+          "the action group leaves unused space after Cancel"
+        );
+      }
+      if (scanTarget.rect.top === cancelTarget.rect.top) {
+        assert.equal(scanTarget.rect.height, cancelTarget.rect.height);
+        assert.equal(
+          cancelTarget.rect.left - scanTarget.rect.right,
+          8,
+          "scanner actions share the spacing of Pairing controls"
+        );
+      } else {
+        assert.equal(cancelTarget.rect.left, status.x);
+      }
       for (const target of targets) {
         assert.ok(
           target.rect.width >= 71.9 && target.rect.height >= 71.9,
