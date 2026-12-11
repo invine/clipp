@@ -480,7 +480,6 @@ try {
       assert.equal(await page.evaluate(() => shellPlatform.stats().resets), 0);
     }
     if (["execute", "resume", "checking-resume"].includes(mode)) {
-      await page.getByRole("button", { name: "Open navigation" }).click();
       await page
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: "Settings", exact: true })
@@ -493,7 +492,7 @@ try {
             document.querySelector("#clipp-reset-owning-progress").textContent
           ).theme === "dark"
       );
-      await page.getByRole("button", { name: "Open navigation" }).click();
+
       await page
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: "History", exact: true })

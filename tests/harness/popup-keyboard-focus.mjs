@@ -769,8 +769,7 @@ try {
         name: "Settings",
         exact: true,
       });
-      if (!(await settings.isVisible()))
-        await page.getByRole("button", { name: "Open navigation" }).click();
+
       await settings.click();
       await (await openSettingsSection(page, "General")).focus();
       const log = page.getByLabel("Log level", { exact: true });

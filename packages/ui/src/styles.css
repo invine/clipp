@@ -2051,7 +2051,7 @@
 }
 /* Chromium can mark programmatic focus as focus-visible on launch. */
 [data-keyboard-navigation="false"]
-  :is(.app-main, .navigation-toggle, .send-control > button):focus-visible {
+  :is(.app-main, .send-control > button):focus-visible {
   outline: none;
 }
 .search-field:focus-within {
@@ -2910,7 +2910,7 @@ html[data-host-geometry="android"] .android-host {
 
 /* Approved Clipp workspace: history stays primary, navigation stays close. */
 .app-shell.workspace-wide,
-.app-shell.workspace-narrow:not(.workspace-cramped) {
+.app-shell.workspace-narrow {
   display: grid;
   grid-template-columns: minmax(13.5rem, 15rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -3037,12 +3037,6 @@ html[data-host-geometry="android"] .android-host {
 
 .workspace-topbar .connection-status {
   margin-inline-start: auto;
-}
-
-.navigation-toggle {
-  display: none;
-  min-width: 2.75rem;
-  min-height: 2.75rem;
 }
 
 .workspace-controls {
@@ -3241,48 +3235,6 @@ html[data-host-geometry="android"] .android-host {
 
 .history-empty .history-text {
   color: var(--clipp-text-muted);
-}
-
-.workspace-navigation-scrim {
-  display: none;
-}
-
-.app-shell.workspace-narrow:not(.workspace-cramped) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.app-shell.workspace-narrow .workspace-content {
-  grid-column: 1;
-}
-
-.app-shell.workspace-narrow .workspace-sidebar {
-  position: fixed;
-  z-index: 31;
-  inset: 0 auto 0 0;
-  width: min(18rem, calc(100vw - 2.5rem));
-  overflow-y: auto;
-  border-right: 1px solid var(--clipp-border);
-  box-shadow: none;
-  transform: translateX(-105%);
-  transition: transform 160ms ease;
-}
-
-.app-shell.workspace-narrow.nav-open .workspace-sidebar {
-  box-shadow: var(--md-elevation-2);
-  transform: translateX(0);
-}
-
-.app-shell.workspace-narrow.nav-open .workspace-navigation-scrim {
-  position: fixed;
-  z-index: 30;
-  inset: 0;
-  display: block;
-  border: 0;
-  background: rgba(0, 0, 0, 0.52);
-}
-
-.app-shell.workspace-narrow .navigation-toggle {
-  display: inline-flex;
 }
 
 .app-shell.workspace-narrow .workspace-topbar {
@@ -3971,7 +3923,8 @@ html[data-host-geometry="android"] .android-host {
 }
 
 .app-shell:not(.workspace-cramped) .content-pane {
-  align-self: start;
+  align-self: stretch;
+  overflow-y: auto;
 }
 .workspace-controls .search-field:focus-within input:focus-visible {
   outline: none;
@@ -4342,24 +4295,16 @@ html[data-host-geometry="android"] .android-host {
   color: var(--clipp-text);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ) {
+  :is(.workspace-controls button, .connection-status, .issue-summary) {
   border-radius: 6px;
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ):hover:not(:disabled) {
+  :is(.workspace-controls button, .connection-status, .issue-summary):hover:not(
+    :disabled
+  ) {
   background: var(--workspace-raised);
 }
-.workspace-topbar :is(.navigation-toggle, .workspace-controls button) .icon {
+.workspace-topbar .workspace-controls button .icon {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -4376,7 +4321,6 @@ html[data-host-geometry="android"] .android-host {
 /* Header actions use the workspace foreground; issue meaning remains in its label. */
 .workspace-topbar
   :is(
-    .navigation-toggle .icon,
     .search-field > .icon,
     .workspace-controls .icon,
     .connection-status svg
@@ -4387,32 +4331,27 @@ html[data-host-geometry="android"] .android-host {
   color: var(--clipp-text-muted);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status,
-    .issue-summary
-  ):hover:not(:disabled) {
+  :is(.workspace-controls button, .connection-status, .issue-summary):hover:not(
+    :disabled
+  ) {
   color: var(--clipp-text);
 }
 .workspace-topbar
-  :is(
-    .navigation-toggle,
-    .workspace-controls button,
-    .connection-status
-  ):hover:not(:disabled)
+  :is(.workspace-controls button, .connection-status):hover:not(:disabled)
   :is(.icon, svg) {
   color: var(--clipp-text);
 }
 
 .issue-notice {
-  position: fixed;
+  grid-column: 2;
+  grid-row: 1;
+  place-self: end;
   z-index: 20;
-  inset: auto 1rem 1rem auto;
+  margin: 1rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  max-width: min(26rem, calc(100vw - 2rem));
+  max-width: min(26rem, calc(100% - 2rem));
   padding: 0.5rem 0.5rem 0.5rem 1rem;
   border: 1px solid var(--clipp-border);
   border-radius: 7px;
@@ -4452,11 +4391,6 @@ html[data-host-geometry="android"] .android-host {
 .workspace-topbar > button,
 .workspace-topbar .connection-status {
   min-height: max(2.75rem, var(--clipp-target-min));
-}
-
-.devices-topbar .navigation-toggle {
-  align-self: stretch;
-  height: auto;
 }
 
 .devices-topbar .device-header-actions,
@@ -4712,7 +4646,7 @@ html[data-host-geometry="android"] .android-host {
   .workspace-topbar {
     position: relative;
     flex-wrap: wrap;
-    min-height: 64px;
+    min-height: max(64px, calc(var(--clipp-target-min, 40px) + 0.75rem + 1px));
     padding-inline-end: 3.5rem;
   }
   .workspace-topbar .search-field {
@@ -4734,69 +4668,95 @@ html[data-host-geometry="android"] .android-host {
     padding-inline: 0.75rem 0.5rem;
   }
 }
-@media (min-width: 601px) and (max-width: 1100px) {
-  .app-shell.workspace-wide .devices-topbar {
-    padding-inline-start: 0.75rem;
-  }
-}
-
-/* The Clipp mark opens compact navigation below the desktop breakpoint. */
-.app-shell.workspace-wide {
+/* Navigation occupies its own track inside the host's usable rectangle. */
+.app-shell.workspace-narrow {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  height: var(--clipp-content-height, 100dvh);
+  overflow: hidden;
 }
-.app-shell.workspace-wide .workspace-content {
+.app-shell.workspace-narrow .workspace-content {
   grid-column: 1;
 }
-.app-shell.workspace-wide .workspace-sidebar {
-  position: fixed;
-  z-index: 31;
-  inset: 0 auto 0 0;
-  width: min(18rem, calc(100vw - 2.5rem));
-  overflow-y: auto;
-  transform: translateX(-105%);
-  transition: transform 160ms ease;
+.workspace-narrow .issue-notice {
+  grid-column: 1;
+  grid-row: 2;
+  margin-block: 0.5rem;
 }
-.app-shell.workspace-wide.nav-open .workspace-sidebar {
-  transform: translateX(0);
-}
-.app-shell.workspace-wide.nav-open .workspace-navigation-scrim {
-  position: fixed;
-  z-index: 30;
-  inset: 0;
-  display: block;
+.app-shell.workspace-narrow .workspace-sidebar {
+  grid-row: 3;
+  padding: 3px 4px max(4px, env(safe-area-inset-bottom));
   border: 0;
-  background: rgba(0, 0, 0, 0.52);
+  border-top: 1px solid var(--clipp-border);
 }
-.app-shell.workspace-wide .workspace-navigation-scrim {
+html[data-host-geometry="android"] .workspace-narrow .workspace-sidebar {
+  /* Native host bounds already exclude Android system bars. */
+  padding-bottom: 4px;
+}
+.workspace-narrow
+  .workspace-sidebar
+  :is(.workspace-brand, .workspace-sidebar-footer) {
   display: none;
 }
-.navigation-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 44px;
-  width: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0;
+.workspace-narrow .workspace-navigation {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
 }
-.navigation-toggle img {
+.workspace-narrow .workspace-navigation button {
+  position: relative;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  min-height: max(48px, var(--clipp-target-min));
+  font-size: 0.75rem;
+  text-align: center;
+}
+.workspace-narrow .workspace-navigation button[aria-current="page"] {
+  background: transparent;
+  color: var(--clipp-focus);
+}
+.workspace-narrow .workspace-navigation button span + span {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-start: calc(50% + 0.65rem);
+}
+.workspace-header-mark {
+  display: none;
+}
+.workspace-narrow .workspace-header-mark {
   display: block;
-  width: 34px;
-  height: 34px;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-inline: 4px;
   object-fit: contain;
 }
-@media (max-width: 600px) {
-  .navigation-toggle {
-    flex-basis: 40px;
-    width: 40px;
-    min-width: 40px;
-    min-height: 44px;
-  }
-  .navigation-toggle img {
-    width: 32px;
-    height: 32px;
-  }
+.app-shell.workspace-wide {
+  grid-template-columns: clamp(7.5rem, 21%, 15rem) minmax(0, 1fr);
+}
+.workspace-wide .workspace-sidebar {
+  overflow-y: auto;
+}
+.workspace-cramped .workspace-content {
+  display: block;
+  overflow: auto;
+}
+.workspace-wide.workspace-cramped {
+  grid-template-columns: clamp(126px, 20%, 180px) minmax(0, 1fr);
+}
+.workspace-wide.workspace-cramped .workspace-sidebar {
+  padding: 0.375rem 0.5rem;
+}
+.workspace-wide.workspace-cramped .workspace-navigation button {
+  gap: 0.375rem;
+  padding-inline: 0.375rem;
+  min-height: max(2.75rem, var(--clipp-target-min));
+}
+.workspace-wide.workspace-cramped .workspace-brand {
+  padding-bottom: 0.375rem;
 }
 
 /* History keeps its filters separate from the compact clip list. */
@@ -5018,21 +4978,6 @@ html[data-host-geometry="android"] .android-host {
 }
 .relay-configurations .relay-settings {
   min-width: 0;
-}
-.app-shell.workspace-desktop {
-  grid-template-columns: minmax(13.5rem, 15rem) minmax(0, 1fr);
-}
-.app-shell.workspace-desktop .workspace-sidebar {
-  position: static;
-  width: auto;
-  transform: none;
-}
-.app-shell.workspace-desktop .workspace-content {
-  grid-column: 2;
-}
-.app-shell.workspace-desktop .navigation-toggle,
-.app-shell.workspace-desktop .workspace-navigation-scrim {
-  display: none;
 }
 .workspace-topbar .relay-header-add {
   margin-inline-start: auto;

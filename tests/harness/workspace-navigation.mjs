@@ -210,18 +210,11 @@ try {
   });
   await page.addStyleTag({ path: join(out, "consumer.css") });
   await page.addScriptTag({ path: join(out, "consumer.js") });
-  const toggle = page.locator('button[aria-controls="workspace-navigation"]');
   const runSafeNavigationCase = [
     "--workspace-navigation",
     "--settings-category-focus",
     "--navigation-target-stability",
   ].some((flag) => process.argv.includes(flag));
-  if (
-    (!process.argv.includes("--skip-initial") || runSafeNavigationCase) &&
-    (await toggle.isVisible()) &&
-    (await toggle.getAttribute("aria-expanded")) === "false"
-  )
-    await toggle.click();
   const nav = page.getByRole("navigation", { name: "Clipp destinations" });
   if (!process.argv.includes("--skip-initial") || runSafeNavigationCase)
     await nav.waitFor({ timeout: 3000 });
@@ -230,23 +223,7 @@ try {
     process.argv.includes("--workspace-navigation")
   )
     await nav.getByRole("button", { name: "History", exact: true }).click();
-  const openCompactNavigation = async () => {
-    if (
-      (await toggle.isVisible()) &&
-      (await toggle.getAttribute("aria-expanded")) === "false"
-    )
-      await toggle.click();
-  };
   const chooseDestination = async (name) => {
-    const toggle = page.locator('button[aria-controls="workspace-navigation"]');
-    if (await toggle.isVisible()) {
-      if ((await toggle.getAttribute("aria-expanded")) === "false")
-        await toggle.click();
-      await page.waitForFunction(() => {
-        const navigation = document.querySelector("#workspace-navigation");
-        return navigation.getBoundingClientRect().left >= 0;
-      });
-    }
     await nav
       .getByRole("button", {
         name: name === "Devices" ? /^Devices(?: \(\d+\))?$/ : name,
@@ -269,7 +246,6 @@ try {
   if (process.argv.includes("--navigation-target-stability")) {
     await checkNavigationTargetStability({ page, nav, report, host });
   } else if (!process.argv.includes("--skip-initial")) {
-    await openCompactNavigation();
     for (const name of ["History", "Devices", "Relays", "Settings"])
       assert.equal(
         await nav
@@ -394,7 +370,6 @@ try {
       () =>
         document.activeElement?.getAttribute("aria-label") === "Search history"
     );
-    await openCompactNavigation();
     await nav.getByRole("button", { name: /^Devices/ }).click();
     await page
       .getByRole("button", { name: /Approve request from Incoming device/ })
@@ -490,41 +465,18 @@ try {
         ],
       })
     );
-    const toggle = page.getByRole("button", {
-      name: "Open navigation",
+    const historyButton = nav.getByRole("button", {
+      name: "History",
       exact: true,
     });
+    await historyButton.click();
+    assert.equal(await historyButton.getAttribute("aria-current"), "page");
     assert.equal(
-      await page
-        .getByRole("navigation", { name: "Clipp destinations" })
-        .count(),
-      0,
-      "closed compact navigation is hidden from assistive technology"
-    );
-    await toggle.click();
-    assert.equal(
-      await nav.isVisible(),
-      true,
-      "compact navigation opens on request"
-    );
-    await nav.getByRole("button", { name: "History", exact: true }).click();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Open navigation", exact: true })
-        .isVisible(),
-      true,
-      "choosing a destination closes the compact navigation"
-    );
-    assert.equal(
-      await page.evaluate(() =>
-        document.activeElement?.getAttribute("aria-label")
+      await historyButton.evaluate(
+        (button) => button === document.activeElement
       ),
-      "Open navigation",
-      "focus returns to the compact navigation control"
+      true
     );
-    const filters = page.getByRole("button", { name: "Filters", exact: true });
-    if ((await filters.getAttribute("aria-expanded")) === "false")
-      await filters.click();
     await page
       .getByRole("group", { name: "History filters" })
       .getByRole("button", { name: "Links", exact: true })
@@ -537,7 +489,7 @@ try {
       0
     );
     report.cases.push({
-      label: "compact navigation opens, selects History, and restores focus",
+      label: "portrait navigation selects History and retains focus",
       passed: true,
     });
   }
@@ -709,7 +661,6 @@ try {
       .click();
   }
   if (process.argv.includes("--requests-state")) {
-    await openCompactNavigation();
     await nav.getByRole("button", { name: /^Devices/ }).click();
     await page.evaluate(() => window.publishFixture({ requestsLoading: true }));
     await page
@@ -983,12 +934,15 @@ try {
         ]) {
       for (const scale of [100, 150, 200]) {
         await page.setViewportSize({ width, height });
-        await page.waitForFunction((width) => {
-          const root = document.querySelector(".app-shell");
-          return width <= 1100
-            ? root?.classList.contains("workspace-narrow")
-            : root?.classList.contains("workspace-wide");
-        }, width);
+        await page.waitForFunction(
+          (compact) =>
+            document
+              .querySelector(".app-shell")
+              ?.classList.contains(
+                compact ? "workspace-narrow" : "workspace-wide"
+              ),
+          width <= 700 && width <= height
+        );
         await page.evaluate((scale) => {
           document.documentElement.style.fontSize = scale + "%";
         }, scale);
@@ -1017,15 +971,6 @@ try {
         await page
           .getByRole("button", { name: "Clear search", exact: true })
           .click();
-        await page.waitForFunction(() => {
-          const root = document.querySelector(".app-shell");
-          const sidebar = document
-            .querySelector(".workspace-sidebar")
-            .getBoundingClientRect();
-          return (
-            root?.classList.contains("workspace-wide") || sidebar.right <= 0
-          );
-        });
         const placement = await page.evaluate(() =>
           Object.fromEntries(
             [
@@ -1048,33 +993,19 @@ try {
               placement[".workspace-topbar"].bottom + 1,
           `History actions remain inside the header ${width}x${height}/${scale}%: ${JSON.stringify(placement)}`
         );
-        if (scale === 100 && width <= 1100 && height >= 700)
+        if (width <= 700 && width <= height) {
           assert.ok(
-            placement[".workspace-sidebar"].right <= 0 &&
-              (await page
-                .getByRole("button", {
-                  name: "Open navigation",
-                  exact: true,
-                })
-                .getAttribute("aria-expanded")) === "false",
-            "narrow navigation closes after a destination is selected"
+            placement[".workspace-sidebar"].top >=
+              placement[".workspace-content"].bottom - 1,
+            "portrait navigation stays below scrolling content"
           );
-        if (scale === 100 && width > 1100 && height >= 800)
+        } else {
           assert.ok(
             placement[".workspace-sidebar"].right <=
-              placement[".workspace-content"].x + 1,
-            "wide navigation remains in the sidebar"
+              placement[".workspace-content"].left + 1,
+            "wide navigation stays beside scrolling content"
           );
-        if (height <= 500)
-          assert.ok(
-            (await page
-              .getByRole("button", {
-                name: "Open navigation",
-                exact: true,
-              })
-              .getAttribute("aria-expanded")) === "false",
-            "cramped narrow navigation remains collapsed"
-          );
+        }
         const overflow = await page
           .locator(".app-shell")
           .evaluate((element) => element.scrollWidth - element.clientWidth);
@@ -1123,7 +1054,7 @@ try {
     });
   }
   if (process.argv.includes("--reflow-anchor")) {
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "100%";
     });
@@ -1181,7 +1112,8 @@ try {
     await page.waitForFunction(
       () => {
         const root = document.querySelector(".app-shell");
-        const top = root.getBoundingClientRect().top;
+        const scroller = document.querySelector(".workspace-content");
+        const top = scroller.getBoundingClientRect().top;
         const firstVisible = [
           ...document.querySelectorAll("[data-clip-id]"),
         ].find((element) => element.getBoundingClientRect().bottom > top);
@@ -1190,7 +1122,7 @@ try {
           root.classList.contains("workspace-wide") &&
           root.classList.contains("workspace-cramped") &&
           Math.abs(
-            (snapshot.scroll["workspace:history"] ?? 0) - root.scrollTop
+            (snapshot.scroll["workspace:history"] ?? 0) - scroller.scrollTop
           ) < 1 &&
           snapshot.historyAnchor?.clipId === firstVisible?.dataset.clipId
         );
@@ -1239,7 +1171,7 @@ try {
       .evaluateAll(measureReflow);
     const visibleText = beforeReflow.text;
     report.historyReflowObservation = { before: beforeReflow };
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     try {
       await page.waitForFunction(
         (text) => {
@@ -1829,7 +1761,7 @@ try {
     });
   }
   if (process.argv.includes("--clear-focus")) {
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "100%";
       window.deferClear = true;

@@ -14,7 +14,6 @@ test("each compact header keeps its visible buttons at one height", async ({
       );
     }, target);
     for (const destination of ["History", "Devices", "Settings", "Relays"]) {
-      await page.getByRole("button", { name: "Open navigation" }).click();
       await page
         .getByRole("navigation", { name: "Clipp destinations" })
         .getByRole("button", { name: destination })
@@ -24,7 +23,7 @@ test("each compact header keeps its visible buttons at one height", async ({
         .evaluateAll((buttons) =>
           buttons.map((button) => button.getBoundingClientRect().height)
         );
-      expect(heights.length).toBeGreaterThan(1);
+      expect(heights.length).toBeGreaterThan(0);
       for (const height of heights)
         expect(height, `${destination} at ${target}px`).toBeCloseTo(
           heights[0],
@@ -58,8 +57,7 @@ test("History, Devices, Settings, and Relays share one header height at each vie
         const nav = page.getByRole("navigation", {
           name: "Clipp destinations",
         });
-        if (!(await nav.isVisible()))
-          await page.getByRole("button", { name: "Open navigation" }).click();
+
         await nav.getByRole("button", { name: destination }).click();
         const height = await page
           .locator("header.workspace-topbar")
@@ -97,14 +95,13 @@ test("the Clipp mark and leading header content align across destinations", asyn
         const nav = page.getByRole("navigation", {
           name: "Clipp destinations",
         });
-        if (!(await nav.isVisible()))
-          await page.getByRole("button", { name: "Open navigation" }).click();
+
         await nav.getByRole("button", { name: destination }).click();
         const position = await page.evaluate((desktop) => {
           const icon = document.querySelector(
             desktop
               ? ".workspace-brand .app-logo img"
-              : "header .navigation-toggle img"
+              : "header .workspace-header-mark"
           )!;
           const content = document.querySelector(
             "header .workspace-current-title, header .search-field"
@@ -113,7 +110,7 @@ test("the Clipp mark and leading header content align across destinations", asyn
             icon: icon.getBoundingClientRect().left,
             content: content.getBoundingClientRect().left,
           };
-        }, width > 1100);
+        }, width > 700);
         positions.push({ destination, ...position });
         expect(
           await page.evaluate(
@@ -136,67 +133,80 @@ test("the Clipp mark and leading header content align across destinations", asyn
   }
 });
 
-test("desktop navigation stays visible across all destinations and folds on resize", async ({
+test("a recovery notice leaves portrait navigation reachable", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/relay-address.html");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings-recovery.html");
+  const notice = page
+    .getByRole("status")
+    .filter({ hasText: "Clipp needs attention" });
+  await expect(notice).toBeVisible();
+  const navigation = page.getByRole("navigation", {
+    name: "Clipp destinations",
+  });
+  const hit = await navigation.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const box = button.getBoundingClientRect();
+      return button.contains(
+        document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      );
+    })
+  );
+  expect(hit).toEqual([true, true, true, true]);
+  const message = await notice.boundingBox();
+  const bar = await navigation.boundingBox();
+  expect(message!.y + message!.height).toBeLessThanOrEqual(bar!.y);
+});
+
+test("navigation moves between the bottom bar and sidebar in the same session", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings-recovery.html");
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
+  const preference = page.getByRole("combobox", {
+    name: "Clip Sharing Lifetime",
+  });
+  await preference.focus();
+  const value = await preference.inputValue();
   const nav = page.getByRole("navigation", { name: "Clipp destinations" });
-  const toggle = page.getByRole("button", { name: "Open navigation" });
-
-  for (const destination of ["History", "Devices", "Settings", "Relays"]) {
-    await expect(nav).toBeVisible();
-    await expect(toggle).toBeHidden();
-    await nav.getByRole("button", { name: destination }).click();
-    await expect(
-      nav.getByRole("button", { name: destination })
-    ).toHaveAttribute("aria-current", "page");
-    const columns = await page.evaluate(() => ({
-      sidebarRight: document
-        .querySelector(".workspace-sidebar")!
-        .getBoundingClientRect().right,
-      contentLeft: document
-        .querySelector(".workspace-content")!
-        .getBoundingClientRect().left,
-      overflows: document.documentElement.scrollWidth > innerWidth,
-    }));
-    expect(columns.contentLeft).toBeGreaterThanOrEqual(
-      columns.sidebarRight - 1
+  for (const viewport of [
+    { width: 844, height: 390 },
+    { width: 568, height: 320 },
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const sidebar = viewport.width > viewport.height;
+    const brand = page.getByRole("banner").getByRole("img", { name: "Clipp" });
+    if (sidebar) await expect(brand).toBeHidden();
+    else await expect(brand).toBeVisible();
+    const bounds = await nav.boundingBox();
+    const header = await page.getByRole("banner").boundingBox();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    if (sidebar)
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(header!.x + 1);
+    else expect(bounds!.y).toBeGreaterThan(header!.y + header!.height);
+    await expect(nav.getByRole("button", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page"
     );
-    expect(columns.overflows).toBe(false);
+    await expect(preference).toHaveValue(value);
+    await expect(preference).toBeFocused();
+    await expect(page.getByTestId("settings-runtime-actions")).toHaveText("[]");
+    await preference.scrollIntoViewIfNeeded();
+    await expect(preference).toBeInViewport({ ratio: 0.99 });
+    const lastAction = page.getByRole("button", {
+      name: "Clear all local history",
+    });
+    await lastAction.scrollIntoViewIfNeeded();
+    await expect(lastAction).toBeInViewport({ ratio: 1 });
+    if (!sidebar) {
+      const lastBox = await lastAction.boundingBox();
+      expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(bounds!.y);
+    }
   }
-
-  await page.setViewportSize({ width: 1100, height: 900 });
-  await expect(nav).toBeHidden();
-  await expect(toggle).toBeVisible();
-  await page.setViewportSize({ width: 1101, height: 900 });
-  await expect(nav).toBeVisible();
-  await expect(toggle).toBeHidden();
-  await page.setViewportSize({ width: 768, height: 900 });
-  await expect(nav).toBeHidden();
-  await expect(toggle).toBeVisible();
-  await toggle.click();
-  await expect(nav).toBeVisible();
-  await nav.getByRole("button", { name: "History" }).click();
-  await expect(nav).toBeHidden();
-  await expect(toggle).toBeFocused();
-
-  await toggle.click();
-  await expect(nav).toBeVisible();
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(nav).toBeVisible();
-  await expect(toggle).toBeHidden();
-  await expect(page.locator(".navigation-toggle")).toHaveAttribute(
-    "aria-expanded",
-    "false"
-  );
-  await expect(nav.getByRole("button", { name: "History" })).toHaveAttribute(
-    "aria-current",
-    "page"
-  );
-  await page.setViewportSize({ width: 768, height: 900 });
-  await expect(nav).toBeHidden();
-  await expect(toggle).toBeVisible();
 });
 
 for (const width of [1440, 768, 390]) {
@@ -204,14 +214,12 @@ for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/relay-address.html");
     const nav = page.getByRole("navigation", { name: "Clipp destinations" });
-    if (!(await nav.isVisible()))
-      await page.getByRole("button", { name: "Open navigation" }).click();
+
     await nav.getByRole("button", { name: "Settings" }).click();
     await expect(
       page.getByRole("heading", { name: "Managed relays" })
     ).toHaveCount(0);
-    if (!(await nav.isVisible()))
-      await page.getByRole("button", { name: "Open navigation" }).click();
+
     await nav.getByRole("button", { name: "Relays" }).click();
     await expect(
       page.getByRole("heading", { name: "Relays", exact: true })
@@ -239,12 +247,7 @@ for (const width of [1440, 768, 390]) {
 
 test("a legacy relay settings handoff opens Relays", async ({ page }) => {
   await page.goto("/relay-address.html");
-  if (
-    !(await page
-      .getByRole("navigation", { name: "Clipp destinations" })
-      .isVisible())
-  )
-    await page.getByRole("button", { name: "Open navigation" }).click();
+
   await page
     .getByRole("navigation", { name: "Clipp destinations" })
     .getByRole("button", { name: "Settings" })
@@ -482,8 +485,7 @@ test("relay recovery routes back to the Relays destination", async ({
 }) => {
   await page.goto("/relay-address.html?managed");
   const nav = page.getByRole("navigation", { name: "Clipp destinations" });
-  if (!(await nav.isVisible()))
-    await page.getByRole("button", { name: "Open navigation" }).click();
+
   await nav.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Review", exact: true }).click();
   await page.getByRole("button", { name: "Open relay settings" }).click();

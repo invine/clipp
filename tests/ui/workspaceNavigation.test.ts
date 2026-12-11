@@ -629,20 +629,22 @@ it("explains real settings groups and keeps history and sharing policies distinc
   client.stop();
 });
 
-it("exposes compact navigation with a truthful expanded state", () => {
+it("exposes four persistent destinations and one current page", () => {
   const session = createUiSession();
-  const render = () =>
-    renderToStaticMarkup(
-      React.createElement(ClipboardApp, { ...props, session })
-    );
-
-  expect(render()).toContain('aria-label="Open navigation"');
-  expect(render()).toContain('aria-expanded="false"');
-  expect(render()).toContain('aria-controls="workspace-navigation"');
-
-  session.update({ showNav: true });
-  expect(render()).toContain('aria-label="Close navigation"');
-  expect(render()).toContain('aria-expanded="true"');
+  session.update({ destination: "relays" });
+  const output = renderToStaticMarkup(
+    React.createElement(ClipboardApp, { ...props, session })
+  );
+  const nav =
+    output.match(
+      /<nav[^>]*aria-label="Clipp destinations"[\s\S]*?<\/nav>/
+    )?.[0] ?? "";
+  expect(nav.match(/<button/g)).toHaveLength(4);
+  expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
+  expect(nav).toMatch(
+    /aria-current="page" data-session-focus="destination:relays"/
+  );
+  expect(output).not.toContain('aria-label="Open navigation"');
 });
 
 it("Links shows URL Clips from authoritative History state", () => {
@@ -680,7 +682,7 @@ it("Links shows URL Clips from authoritative History state", () => {
   );
 });
 
-it("shows only incoming pending requests on Devices in the drawer", () => {
+it("shows only incoming pending requests on Devices in navigation", () => {
   const navigation = (
     pending: ClipboardAppProps["pending"],
     waiting: NonNullable<ClipboardAppProps["waiting"]> = []
