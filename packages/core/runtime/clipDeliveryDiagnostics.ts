@@ -9,7 +9,7 @@ export function clipDeliveryDetails(clipId: string) {
   const existing = references.get(clipId);
   if (existing) return { clipReference: existing };
   try {
-    const clipReference = randomReference();
+    const clipReference = `clip-${randomReference()}`;
     references.set(clipId, clipReference);
     if (references.size > MAX_REFERENCES)
       references.delete(references.keys().next().value!);

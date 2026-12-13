@@ -87,6 +87,7 @@ export function startElectronTroubleshootingLogs(
           log.info("Troubleshooting export cancelled");
           return "cancelled";
         }
+        log.flushTroubleshootingNetworkObservations();
         const report = await logs.exportReport(
           rendererAvailable === false ? ["renderer"] : []
         );

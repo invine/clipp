@@ -334,6 +334,7 @@ async function dispatch(method: string, params: unknown) {
     try {
       await owner?.suspendForService();
     } finally {
+      log.flushTroubleshootingNetworkObservations();
       await logStore?.flush();
     }
     // Let the RPC reply enter the socket write queue before closing the worker.
@@ -363,6 +364,7 @@ async function dispatch(method: string, params: unknown) {
     throw new Error("invalid_service_notification_action");
   }
   if (method === "invoke" && data.method === "flushTroubleshootingLogs") {
+    log.flushTroubleshootingNetworkObservations();
     return (await logStore?.flush()) ?? false;
   }
   if (

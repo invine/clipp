@@ -2,6 +2,13 @@ import {
   isTroubleshootingEventName,
   safeTroubleshootingDetails,
 } from "./runtime/troubleshootingEvents.js";
+import {
+  createTroubleshootingNetworkObservations,
+  type NetworkEventName,
+  type NetworkOutcome,
+  type NetworkObservationDetails,
+  type NetworkTrigger,
+} from "./runtime/troubleshootingNetwork.js";
 import type { TroubleshootingEvent } from "./runtime/troubleshootingLogs.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -10,13 +17,83 @@ let currentLevel: LogLevel | undefined;
 let consoleLevel: LogLevel | undefined;
 let troubleshootingSink: ((event: TroubleshootingEvent) => void) | undefined;
 
+const networkObservations = createTroubleshootingNetworkObservations(
+  (observation) => {
+    try {
+      const details = safeTroubleshootingDetails(observation.details);
+      troubleshootingSink?.({ ...observation, details });
+    } catch {
+      // A diagnostic producer must not interfere with network work.
+    }
+  }
+);
+
+export function flushTroubleshootingNetworkObservations() {
+  networkObservations.flush();
+}
+
+export function observeNetworkWork(
+  event: NetworkEventName,
+  trigger: NetworkTrigger,
+  outcome: NetworkOutcome,
+  timing?: NetworkObservationDetails
+) {
+  const level = outcome === "failed" ? "warn" : "info";
+  if (troubleshootingSink && order[level] >= order[currentLevel ?? "info"])
+    networkObservations.record(Date.now(), event, trigger, outcome, timing);
+}
+
+const dialFailureReasons = new Map<string, NetworkObservationDetails["reason"]>(
+  [
+    ["NoValidAddressesError", "no_eligible_address"],
+    ["DialDeniedError", "dial_denied"],
+    ["AbortError", "aborted"],
+    ["TimeoutError", "timeout"],
+  ]
+);
+
+export async function observeConnectionDial<T>(
+  trigger: NetworkTrigger,
+  dial: () => Promise<T>,
+  validate?: (result: T) => void
+): Promise<T> {
+  if (!troubleshootingSink) {
+    const connection = await dial();
+    validate?.(connection);
+    return connection;
+  }
+  const startedAt = performance.now();
+  observeNetworkWork("Connection dial", trigger, "attempted");
+  try {
+    const connection = await dial();
+    validate?.(connection);
+    observeNetworkWork("Connection dial", trigger, "connected", {
+      elapsedMs: Math.round(performance.now() - startedAt),
+    });
+    return connection;
+  } catch (error) {
+    const reason =
+      error instanceof Error ? dialFailureReasons.get(error.name) : undefined;
+    observeNetworkWork("Connection dial", trigger, "failed", {
+      elapsedMs: Math.round(performance.now() - startedAt),
+      reason: reason ?? "dial_failed",
+    });
+    throw error;
+  }
+}
+
 /** A runtime attaches its component-local producer before starting its services. */
 export function setTroubleshootingLogSink(
   sink: (event: TroubleshootingEvent) => void
 ) {
+  flushTroubleshootingNetworkObservations();
+  networkObservations.reset();
   troubleshootingSink = sink;
   return () => {
-    if (troubleshootingSink === sink) troubleshootingSink = undefined;
+    if (troubleshootingSink !== sink) return;
+    flushTroubleshootingNetworkObservations();
+    networkObservations.reset();
+    troubleshootingSink = undefined;
   };
 }
 const MAX_LOG_STRING_LENGTH = 256;

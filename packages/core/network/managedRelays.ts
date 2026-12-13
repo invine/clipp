@@ -1,3 +1,4 @@
+import * as log from "../logger.js";
 import { RelayAccessError } from "./managedRelayTokens.js";
 import type {
   RelayIncidentContext,
@@ -847,7 +848,13 @@ export class ManagedRelayController {
       await this.refreshSession(key);
       return;
     }
-    if (this.now() < entry.retryAt) return;
+    const remaining = entry.retryAt - this.now();
+    if (remaining > 0) {
+      log.observeNetworkWork("Network work deferred", "requested", "backoff", {
+        waitMs: Math.ceil(remaining),
+      });
+      return;
+    }
     if (entry.retryTimer) clearTimeout(entry.retryTimer);
     entry.retryTimer = undefined;
     if (entry.state.status === "degraded" && entry.connection) {
@@ -1436,18 +1443,31 @@ export class ManagedRelayController {
     if (!this.current(entry, generation)) return;
     let timer: ReturnType<typeof setTimeout>;
     const arm = () => {
-      timer = setTimeout(
-        () => {
-          if (!this.current(entry, generation) || schedule.retryTimer !== timer)
-            return;
-          schedule.retryTimer = undefined;
-          // Wall-clock changes can make a timer fire before the authoritative
-          // minimum wait. Keep automatic recovery armed without weakening it.
-          if (this.now() < schedule.retryAt) arm();
-          else void retry();
-        },
-        Math.ceil(Math.max(0, schedule.retryAt - this.now()))
+      const waitMs = Math.ceil(Math.max(0, schedule.retryAt - this.now()));
+      log.observeNetworkWork(
+        "Relay retry scheduled",
+        "relay-retry",
+        "backoff",
+        {
+          waitMs,
+        }
       );
+      timer = setTimeout(() => {
+        if (!this.current(entry, generation) || schedule.retryTimer !== timer)
+          return;
+        schedule.retryTimer = undefined;
+        log.observeNetworkWork("Relay retry check", "relay-retry", "checked");
+        // Wall-clock changes can make a timer fire before the authoritative
+        // minimum wait. Keep automatic recovery armed without weakening it.
+        if (this.now() < schedule.retryAt) {
+          log.observeNetworkWork(
+            "Network work deferred",
+            "relay-retry",
+            "backoff"
+          );
+          arm();
+        } else void retry();
+      }, waitMs);
       schedule.retryTimer = timer;
     };
     arm();

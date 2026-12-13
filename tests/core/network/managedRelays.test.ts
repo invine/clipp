@@ -1,3 +1,5 @@
+import * as log from "../../../packages/core/logger";
+import { createTroubleshootingLogStore } from "../../../packages/core/runtime/troubleshootingLogs";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens";
 jest.mock(
   "@multiformats/multiaddr",
@@ -336,17 +338,38 @@ describe("managed relay adapter conformance", () => {
       () => 0,
       () => now
     );
-    await controller.setConfigurations([config]);
-    expect(controller.states()[0]).toEqual(
-      expect.objectContaining({ status: "refused", retryAt: now + 600_000 })
+    const logs = createTroubleshootingLogStore({
+      runtime: "electron",
+      version: "1.2.3",
+      sources: ["main"],
+      persistence: { read: async () => undefined, write: async () => {} },
+    });
+    const detach = log.setTroubleshootingLogSink((event) =>
+      logs.append("main", [event])
     );
-    await controller.retry("a");
-    expect(adapter.authenticate).toHaveBeenCalledTimes(1);
-    now += 600_000;
-    await controller.retry("a");
-    expect(adapter.authenticate).toHaveBeenCalledTimes(2);
-    expect(adapter.eraseCredentials).not.toHaveBeenCalled();
-    await controller.stop();
+    try {
+      await controller.setConfigurations([config]);
+      expect(controller.states()[0]).toEqual(
+        expect.objectContaining({ status: "refused", retryAt: now + 600_000 })
+      );
+      await controller.retry("a");
+      expect(adapter.authenticate).toHaveBeenCalledTimes(1);
+      now += 600_000;
+      await controller.retry("a");
+      expect(adapter.authenticate).toHaveBeenCalledTimes(2);
+      expect(adapter.eraseCredentials).not.toHaveBeenCalled();
+      const report = await logs.exportReport();
+      expect(report).toMatch(
+        /Relay retry scheduled .*"networkTrigger":"relay-retry".*"waitMs":600000/
+      );
+      expect(report).toMatch(
+        /Network work deferred .*"networkTrigger":"requested".*"networkOutcome":"backoff".*"waitMs":600000/
+      );
+      expect(report).not.toMatch(/relay\.example|secret/);
+    } finally {
+      await controller.stop();
+      detach();
+    }
   });
 });
 

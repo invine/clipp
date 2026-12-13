@@ -96,6 +96,7 @@ export function startChromeOffscreenLogs(runtime: typeof chrome.runtime) {
     )
       return;
     if (message.action === "flush") {
+      log.flushTroubleshootingNetworkObservations();
       void producer.flush().then((available) => reply({ ok: available }));
       return true;
     }
@@ -204,6 +205,7 @@ export function startChromeTroubleshootingLogs(
               ? []
               : ["extension-ui" as const]),
           ];
+          log.flushTroubleshootingNetworkObservations();
           return {
             ok: true,
             report: (

@@ -124,7 +124,8 @@ describe("paired peer connections", () => {
 
     expect(transport.connect).toHaveBeenCalledTimes(1);
     expect(transport.connect).toHaveBeenCalledWith(
-      `${relay}/p2p-circuit/webrtc/p2p/peer-a`
+      `${relay}/p2p-circuit/webrtc/p2p/peer-a`,
+      "requested"
     );
   });
 
@@ -152,7 +153,7 @@ describe("paired peer connections", () => {
       getPairedPeers: async () => [{ deviceId: "peer-a" }],
     });
     await manager.reconnectNow();
-    expect(transport.connect).toHaveBeenCalledWith(target);
+    expect(transport.connect).toHaveBeenCalledWith(target, "requested");
   });
 
   it("continues to another address when a dial resolves without connecting the intended member", async () => {
@@ -179,7 +180,8 @@ describe("paired peer connections", () => {
 
     expect(transport.getConnectedPeers()).toContain("peer-1");
     expect(transport.connect).toHaveBeenCalledWith(
-      "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1"
+      "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1",
+      "requested"
     );
   });
 

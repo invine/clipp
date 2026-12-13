@@ -1,6 +1,7 @@
 import {
   createTroubleshootingLogForwarder,
   createTroubleshootingLogStore,
+  TROUBLESHOOTING_LOG_MAX_AGE_MS,
   type TroubleshootingLogPersistence,
 } from "../../../packages/core/runtime/troubleshootingLogs";
 
@@ -108,6 +109,42 @@ it("expires records at seven days and applies the 5 MiB cap to recovered history
     "2026-12-03T10:00:00.000Z [INFO] main (Clipp 1.2.3) Workspace opened"
   );
   expect(report).not.toContain("ignored");
+});
+
+it("retains a network summary only while all included observations fall within the age limit", async () => {
+  const now = Date.parse("2026-12-03T10:00:00.000Z");
+  const cutoff = now - TROUBLESHOOTING_LOG_MAX_AGE_MS;
+  const logs = createTroubleshootingLogStore({
+    runtime: "electron",
+    version: "1.2.3",
+    sources: ["main"],
+    now: () => now,
+    persistence: { read: async () => undefined, write: async () => {} },
+  });
+  const summary = (from: number, to: number, count: number) => ({
+    at: from,
+    level: "info",
+    event: "Reconnect check",
+    details: {
+      observedFrom: from,
+      observedTo: to,
+      networkTrigger: "scheduled",
+      networkOutcome: "checked",
+      networkCount: count,
+    },
+  });
+  logs.append("main", [
+    summary(cutoff, cutoff + 2_000, 7),
+    summary(now - 200, now - 100, 2),
+  ]);
+
+  const report = await logs.exportReport();
+  expect(report).toContain("Expired events: 1");
+  expect(report).not.toContain('"networkCount":7');
+  expect(report).toContain('"networkCount":2');
+  expect(report).toContain(
+    "Coverage: 2026-12-03T09:59:59.800Z through 2026-12-03T09:59:59.900Z"
+  );
 });
 
 it("bounds producer queues while storage is busy and reports gaps after a failed write", async () => {

@@ -1363,6 +1363,7 @@ async function composeElectronRuntime(
     }
     // Flush before closing the database so already-queued state reads can
     // finish with the storage owner still open. A stalled profile may time out.
+    log.flushTroubleshootingNetworkObservations();
     let logFlushDeadline: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       Promise.all([troubleshooting.flush(), relayIncidents.flush()]),

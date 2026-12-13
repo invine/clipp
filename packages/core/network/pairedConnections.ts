@@ -1,5 +1,6 @@
 import * as log from "../logger.js";
 import type { MessagingTransport } from "../messaging/transport.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
 import {
   peerAddressPath,
   peerDialTargets,
@@ -54,23 +55,51 @@ export function createPairedPeerConnectionManager(
   let reconnectOperation: Promise<void> | undefined;
   let reconnectRequested = false;
 
-  function reconnectNow(): Promise<void> {
-    if (stopped) return Promise.resolve();
+  function reconnectNow(trigger: NetworkTrigger): Promise<void> {
+    log.observeNetworkWork("Reconnect check", trigger, "checked", {
+      intervalMs,
+    });
+    if (stopped) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "transport_unavailable"
+      );
+      return Promise.resolve();
+    }
     if (reconnectOperation) {
-      reconnectRequested = true;
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "already_running"
+      );
+      if (trigger !== "scheduled") reconnectRequested = true;
       return reconnectOperation;
     }
     reconnectOperation = (async () => {
+      let passTrigger = trigger;
       do {
         reconnectRequested = false;
         try {
           const peers = await options.getPairedPeers();
           if (stopped) return;
+          if (!peers.length)
+            log.observeNetworkWork(
+              "Network work deferred",
+              passTrigger,
+              "no_trusted_devices"
+            );
           const connected = new Set(options.transport.getConnectedPeers());
-          await Promise.all(peers.map((peer) => connectPeer(peer, connected)));
+          await Promise.all(
+            peers.map((peer) => connectPeer(peer, connected, passTrigger))
+          );
         } catch (error) {
+          log.observeNetworkWork("Reconnect check", passTrigger, "failed", {
+            intervalMs,
+          });
           log.debug("Paired peer reconnect pass failed", error);
         }
+        passTrigger = "requested";
       } while (reconnectRequested && !stopped);
     })().finally(() => {
       reconnectOperation = undefined;
@@ -80,7 +109,8 @@ export function createPairedPeerConnectionManager(
 
   async function connectPeer(
     peer: PairedPeer,
-    connected: Set<string>
+    connected: Set<string>,
+    trigger: NetworkTrigger
   ): Promise<void> {
     if (stopped || reconnectRequested || !peer?.deviceId) return;
     const connectionInfo = options.transport
@@ -88,7 +118,14 @@ export function createPairedPeerConnectionManager(
       ?.find((info) => info.peerId === peer.deviceId);
     const relayOnly =
       connectionInfo?.hasRelay === true && connectionInfo.hasDirect !== true;
-    if (connected.has(peer.deviceId) && !relayOnly) return;
+    if (connected.has(peer.deviceId) && !relayOnly) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "already_connected"
+      );
+      return;
+    }
 
     // An Active Member is permitted to refresh only its own exact record. This
     // repairs stale reachability after an offline interval without ambient
@@ -133,6 +170,11 @@ export function createPairedPeerConnectionManager(
             Number(peerAddressPath(left) === "relay")
         );
     if (targets.length === 0) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "no_eligible_address"
+      );
       log.debug("Paired peer reconnect skipped: no target", {
         peerId: peer.deviceId,
         relayOnly,
@@ -145,7 +187,7 @@ export function createPairedPeerConnectionManager(
     for (const target of targets) {
       if (stopped || reconnectRequested) return;
       try {
-        await options.transport.connect(target);
+        await options.transport.connect(target, trigger);
         if (!options.transport.getConnectedPeers().includes(peer.deviceId)) {
           lastError = new Error("peer_not_connected");
           continue;
@@ -171,10 +213,8 @@ export function createPairedPeerConnectionManager(
     start() {
       if (timer) return;
       stopped = false;
-      void reconnectNow();
-      timer = setInterval(() => {
-        if (!reconnectOperation) void reconnectNow();
-      }, intervalMs);
+      void reconnectNow("startup");
+      timer = setInterval(() => void reconnectNow("scheduled"), intervalMs);
     },
     async stop() {
       stopped = true;
@@ -182,7 +222,7 @@ export function createPairedPeerConnectionManager(
       timer = null;
       await reconnectOperation;
     },
-    reconnectNow,
+    reconnectNow: () => reconnectNow("requested"),
   };
 }
 

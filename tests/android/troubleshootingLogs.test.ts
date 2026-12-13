@@ -268,6 +268,26 @@ test("exports retained service-owned Clip delivery through Settings after the se
   expect(app.report()).not.toContain(synthetic);
 });
 
+test("the consolidated share marks incomplete native history and keeps available evidence", async () => {
+  const app = fixture();
+  const base = await app.ports.readContinuityLog();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readContinuityLog: async () => ({ ...base, historyIncomplete: true }),
+    },
+    () => now
+  );
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toContain(
+    "Native Background Continuity event history may be incomplete."
+  );
+  expect(app.report()).toContain(
+    "Android Background Continuity settings sampled at export"
+  );
+  expect(app.report()).toContain("Android background service transition");
+});
+
 test("the consolidated share includes the bounded trace from a trace-enabled build", async () => {
   const app = fixture();
   const base = await app.ports.readContinuityLog();

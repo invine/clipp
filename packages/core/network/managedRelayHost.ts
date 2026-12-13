@@ -1,6 +1,8 @@
+import * as log from "../logger.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { closeMessageStream, writeMessageStream } from "./messageStream.js";
 import { decodeSignedPeerRecordBytes } from "./peerRecords.js";
+import { observeRendezvousRequest } from "./rendezvous.js";
 import { ensureLegacyMultiaddrApi } from "./multiaddrCompat.js";
 import {
   normalizeRelayAuthResponse,
@@ -213,17 +215,23 @@ export function createManagedRelayHost(
         try {
           const record = await signedPeerRecord();
           if (!owned.has(connection) || !listeners.has(connection)) return;
-          const result = await exchange(
-            connection.raw,
-            version === 2 ? RV2 : RV1,
-            {
-              action: "register",
-              topic: "clipp",
-              signedPeerRecord:
-                version === 2 ? base64url(record) : Array.from(record),
-            },
-            AbortSignal.timeout(8_000),
-            version === 2
+          const result = await observeRendezvousRequest(
+            "Rendezvous registration",
+            "registration-renewal",
+            () =>
+              exchange(
+                connection.raw,
+                version === 2 ? RV2 : RV1,
+                {
+                  action: "register",
+                  topic: "clipp",
+                  signedPeerRecord:
+                    version === 2 ? base64url(record) : Array.from(record),
+                },
+                AbortSignal.timeout(8_000),
+                version === 2
+              ),
+            () => "succeeded"
           );
           scheduleRegistration(connection, version, result.leaseExpiresAt);
         } catch {
@@ -264,9 +272,10 @@ export function createManagedRelayHost(
     ): Promise<ManagedRelayConnection> {
       if (signal.aborted) throw new Error("relay_dial_aborted");
       const before = new Set(node.getConnections?.() ?? []);
-      const raw = await node.dial(
-        ensureLegacyMultiaddrApi(multiaddr(address)),
-        { signal, force: true }
+      const target = ensureLegacyMultiaddrApi(multiaddr(address));
+      const raw = await log.observeConnectionDial<Owned["raw"]>(
+        "managed-relay",
+        () => node.dial(target, { signal, force: true })
       );
       if (signal.aborted) {
         if (
@@ -450,12 +459,18 @@ export function createManagedRelayHost(
           version === 2 ? base64url(record) : Array.from(record),
       };
       try {
-        const result = await exchange(
-          current.raw,
-          version === 2 ? RV2 : RV1,
-          payload,
-          signal,
-          version === 2
+        const result = await observeRendezvousRequest(
+          "Rendezvous registration",
+          "managed-relay",
+          () =>
+            exchange(
+              current.raw,
+              version === 2 ? RV2 : RV1,
+              payload,
+              signal,
+              version === 2
+            ),
+          () => "succeeded"
         );
         rendezvousVersions.set(current, version);
         scheduleRegistration(current, version, result.leaseExpiresAt);
@@ -478,12 +493,18 @@ export function createManagedRelayHost(
         if (!owned.has(connection) || connection.raw.status !== "open")
           continue;
         try {
-          const result = await exchange(
-            connection.raw,
-            version === 2 ? RV2 : RV1,
-            { action: "lookup", topic: "clipp", peerId },
-            signal,
-            version === 2
+          const result = await observeRendezvousRequest(
+            "Rendezvous exact lookup",
+            "managed-relay",
+            () =>
+              exchange(
+                connection.raw,
+                version === 2 ? RV2 : RV1,
+                { action: "lookup", topic: "clipp", peerId },
+                signal,
+                version === 2
+              ),
+            (response) => (response.record ? "succeeded" : "no_record")
           );
           if (!owned.has(connection) || !rendezvousVersions.has(connection))
             continue;

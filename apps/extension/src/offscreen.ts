@@ -29,6 +29,7 @@ import {
 } from "./managedRelayControl";
 import { stopManagedOffscreenResources } from "./managedRelayCleanup";
 import * as log from "../../../packages/core/logger";
+import { isNetworkTrigger } from "../../../packages/core/runtime/troubleshootingNetwork";
 import { privateKeyFromProtobuf } from "@libp2p/crypto/keys";
 import {
   createRuntimeIdentityManager,
@@ -415,7 +416,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     if (msg.action === "runtimeConnect" && msg.peerTarget) {
-      await transport.connect(msg.peerTarget);
+      await transport.connect(
+        msg.peerTarget,
+        isNetworkTrigger(msg.trigger) ? msg.trigger : undefined
+      );
       sendResponse({ ok: true });
       return;
     }

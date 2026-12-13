@@ -227,42 +227,70 @@ final class BackgroundContinuityDiagnostics {
 
     JSONObject troubleshootingSnapshot() {
         synchronized (LOCK) {
-            JSONArray reportEntries = retainedEvents(REPORT_EVENTS, null);
-            JSONArray continuityEntries = retainedEvents(EVENTS, null);
-            if (storageUnconfirmed || continuityStorageUnconfirmed)
-                throw new IllegalStateException("diagnostics_unavailable");
+            JSONArray reportEntries = readTroubleshootingRing(REPORT_EVENTS);
+            JSONArray continuityEntries = readTroubleshootingRing(EVENTS);
             JSONObject snapshot = new JSONObject();
             put(snapshot, "entries", combinedEvents(reportEntries, continuityEntries));
+            put(snapshot, "historyIncomplete", storageUnconfirmed || continuityStorageUnconfirmed);
             put(snapshot, "exportedAt", System.currentTimeMillis());
             put(snapshot, "environment", environment());
             JSONObject status = statusJson();
             put(snapshot, "observedBackgroundFailureCount", status.optInt("observedBackgroundFailureCount"));
             put(snapshot, "supportState", status.optString("supportState"));
             // A row previously kept in both rings may be aged out from each.
-            put(snapshot, "agedOut", Math.max(preferences.getLong(AGED_OUT, 0), preferences.getLong(LEGACY_AGED_OUT, 0)));
-            put(snapshot, "rotated", preferences.getLong(ROTATED, 0) + preferences.getLong(LEGACY_ROTATED, 0));
-            put(snapshot, "dropped", Math.max(preferences.getLong(DROPPED, 0), preferences.getLong(LEGACY_DROPPED, 0)));
+            put(snapshot, "agedOut", Math.max(readRingCounter(AGED_OUT), readRingCounter(LEGACY_AGED_OUT)));
+            put(snapshot, "rotated", readRingCounter(ROTATED) + readRingCounter(LEGACY_ROTATED));
+            put(snapshot, "dropped", Math.max(readRingCounter(DROPPED), readRingCounter(LEGACY_DROPPED)));
             return snapshot;
+        }
+    }
+
+    private long readRingCounter(String key) {
+        try {
+            return preferences.getLong(key, 0);
+        } catch (ClassCastException unavailable) {
+            return 0;
+        }
+    }
+
+    private JSONArray readTroubleshootingRing(String key) {
+        try {
+            return retainedEvents(key, null);
+        } catch (RuntimeException unavailable) {
+            if (REPORT_EVENTS.equals(key)) storageUnconfirmed = true;
+            else continuityStorageUnconfirmed = true;
+            return new JSONArray();
         }
     }
 
     private static JSONArray combinedEvents(JSONArray report, JSONArray continuity) {
         ArrayList<JSONObject> combined = new ArrayList<>();
-        Map<String, Integer> unmatchedReportEvents = new HashMap<>();
+        ArrayList<JSONObject> versionlessContinuity = new ArrayList<>();
+        Map<String, Integer> unmatchedByObservation = new HashMap<>();
+        Map<String, Integer> unmatchedByVersion = new HashMap<>();
         for (int index = 0; index < report.length(); index++) {
             JSONObject row = report.optJSONObject(index);
             String key = observationKey(row);
-            Integer matches = unmatchedReportEvents.get(key);
-            unmatchedReportEvents.put(key, matches == null ? 1 : matches + 1);
+            unmatchedByObservation.merge(key, 1, Integer::sum);
+            unmatchedByVersion.merge(key + "|" + row.optString(VERSION), 1, Integer::sum);
             combined.add(row);
         }
         for (int index = 0; index < continuity.length(); index++) {
             JSONObject row = continuity.optJSONObject(index);
             row.remove(REPORT_ELIGIBLE);
+            String version = row.optString(VERSION);
+            if (version.isEmpty()) {
+                versionlessContinuity.add(row);
+                continue;
+            }
             String key = observationKey(row);
-            Integer matches = unmatchedReportEvents.get(key);
-            if (matches == null || matches == 0) combined.add(row);
-            else unmatchedReportEvents.put(key, matches - 1);
+            if (consumeMatch(unmatchedByVersion, key + "|" + version)) {
+                consumeMatch(unmatchedByObservation, key);
+            } else combined.add(row);
+        }
+        // Match the old rows lacking a version only after matching exact copies.
+        for (JSONObject row : versionlessContinuity) {
+            if (!consumeMatch(unmatchedByObservation, observationKey(row))) combined.add(row);
         }
         combined.sort(Comparator.comparingLong(row -> row.optLong("timestamp")));
         JSONArray entries = new JSONArray();
@@ -270,10 +298,15 @@ final class BackgroundContinuityDiagnostics {
         return entries;
     }
 
+    private static boolean consumeMatch(Map<String, Integer> unmatched, String key) {
+        int count = unmatched.getOrDefault(key, 0);
+        if (count == 0) return false;
+        if (count == 1) unmatched.remove(key);
+        else unmatched.put(key, count - 1);
+        return true;
+    }
+
     private static String observationKey(JSONObject row) {
-        // Both rings have already been rebuilt in the same allowlisted key order.
-        // Older continuity rows carry no version. Prefer the version from the
-        // matching report row and pair copies one for one, even at equal timestamps.
         JSONObject observation = validatedEvent(row);
         observation.remove(VERSION);
         observation.remove(REPORT_ELIGIBLE);

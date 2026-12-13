@@ -773,9 +773,13 @@ const extensionNetwork: StreamingMessagingTransport = {
       send: (message) => sendOffscreen(message),
     });
   },
-  async connect(target) {
+  async connect(target, trigger) {
     await offscreenReady;
-    await sendOffscreen({ action: "runtimeConnect", peerTarget: target });
+    await sendOffscreen({
+      action: "runtimeConnect",
+      peerTarget: target,
+      ...(trigger && { trigger }),
+    });
   },
   async disconnect(peerId) {
     await offscreenReady;

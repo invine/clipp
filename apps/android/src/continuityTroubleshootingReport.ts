@@ -16,6 +16,7 @@ export type NativeContinuityLog = {
   observedBackgroundFailureCount?: unknown;
   supportState?: unknown;
   heartbeatTrace?: unknown;
+  historyIncomplete?: unknown;
 };
 
 const nativeEvents = new Map([
@@ -243,6 +244,9 @@ export function prepareContinuityReport(
     source: toReportSource(snapshot),
     text:
       continuitySettings(snapshot) +
+      (snapshot.historyIncomplete === true
+        ? "\nNative Background Continuity event history may be incomplete. Available events are included.\n"
+        : "") +
       heartbeatTraceSection(snapshot.heartbeatTrace, now),
   };
 }

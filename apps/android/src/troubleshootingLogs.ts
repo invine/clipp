@@ -153,6 +153,7 @@ export function createAndroidTroubleshootingLogs(
     write: forwarder.write,
     incidents,
     async exportReport(): Promise<TroubleshootingExportResult> {
+      log.flushTroubleshootingNetworkObservations();
       const [store, webviewReady, continuity, servicePeer] = await Promise.all([
         owner,
         forwarder.flush(),
@@ -188,7 +189,10 @@ export function createAndroidTroubleshootingLogs(
           await composeRelaySignInReport(
             report +
               (continuity?.text ??
-                "\nAndroid Background Continuity settings sampled at export: unavailable\n"),
+                "\nAndroid Background Continuity settings sampled at export: unavailable\n") +
+              (servicePeer.active || servicePeer.source?.entries.length
+                ? "\nRelay sign-in incidents from the Android service peer are unavailable.\n"
+                : ""),
             incidents
           )
         );

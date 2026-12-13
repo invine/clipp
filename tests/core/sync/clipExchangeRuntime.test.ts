@@ -195,13 +195,23 @@ describe("Clip exchange runtime", () => {
         })()
       );
 
+      // A Clip ID cannot enter the retained alias field even if a producer
+      // accidentally submits it with an otherwise valid event.
+      logs.append("main", [
+        {
+          at: Date.now(),
+          level: "info",
+          event: "Live Clip received",
+          details: { clipReference: received.id },
+        },
+      ]);
       const report = await logs.exportReport();
       expect(report).toContain("main (Clipp 1.2.3) Live Clip send attempted");
       expect(report).toMatch(
         /Live Clip send completed .*"remoteReceipt":"unknown"/
       );
       const receipt = report.match(
-        /Live Clip received .*"clipReference":"([^"]+)"/
+        /Live Clip received .*"clipReference":"(clip-[^"]+)"/
       );
       expect(receipt).toBeTruthy();
       const persistence = report.match(/Live Clip persistence (.+)/);

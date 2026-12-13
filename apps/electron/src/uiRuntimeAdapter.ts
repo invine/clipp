@@ -150,10 +150,12 @@ export function createElectronUiRuntimeAdapter(
     },
     onRefreshAppearanceSettings: () => settings.refresh(),
     ...(bridge.exportTroubleshootingLogs && {
-      onExportTroubleshootingLogs: async () =>
-        bridge.exportTroubleshootingLogs(
+      onExportTroubleshootingLogs: async () => {
+        log.flushTroubleshootingNetworkObservations();
+        return bridge.exportTroubleshootingLogs(
           (await troubleshooting?.flush()) ?? false
-        ),
+        );
+      },
     }),
     onSetAutoSync: (enabled) => bridge.setAutoSync(enabled),
     onRetryAutoSync: () => bridge.refreshAutoSync(),

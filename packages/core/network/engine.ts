@@ -53,6 +53,7 @@ import type {
   StreamingMessagingTransport,
 } from "../messaging/transport.js";
 import * as log from "../logger.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
 import { clipDeliveryElapsed } from "../runtime/clipDeliveryDiagnostics.js";
 
 type Libp2pNode = any;
@@ -505,8 +506,16 @@ class Libp2pMessagingTransport implements MessagingTransport {
     }
   }
 
-  async connect(target: string): Promise<void> {
+  async connect(
+    target: string,
+    trigger: NetworkTrigger = "requested"
+  ): Promise<void> {
     if (!this.node || !this.started) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "transport_unavailable"
+      );
       throw new Error("messaging_not_started");
     }
     if (!target || typeof target !== "string") {
@@ -528,6 +537,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
     const existing = peerId ? this.peerConnectionSummary(peerId) : null;
     if (peerId && existing && (existing.hasDirect || targetPath !== "direct")) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "already_connected"
+      );
       this.logPeerConnectionSnapshot(
         peerId,
         "dial skipped: already connected",
@@ -539,16 +553,19 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
     let dialedConnection: any;
     if (target.startsWith("/")) {
-      if (!this.eligibleDialAddresses([target]).includes(target))
+      if (!this.eligibleDialAddresses([target]).includes(target)) {
+        log.observeNetworkWork(
+          "Network work deferred",
+          trigger,
+          "no_eligible_address"
+        );
         throw new Error("no_eligible_address");
-      dialedConnection = await this.node.dial(
-        ensureLegacyMultiaddrApi(multiaddr(target)),
-        {
-          ...this.dialOptions(),
-          force: existing?.hasRelay === true && targetPath === "direct",
-        }
-      );
-      assertDialedPeer(dialedConnection, peerId);
+      }
+      const address = ensureLegacyMultiaddrApi(multiaddr(target));
+      dialedConnection = await this.dialPeer(address, trigger, peerId, {
+        ...this.dialOptions(),
+        force: existing?.hasRelay === true && targetPath === "direct",
+      });
       this.observePeerConnection(dialedConnection, "dial result", dialContext);
       if (peerId)
         this.logPeerConnectionSnapshot(peerId, "dial completed", dialContext);
@@ -578,27 +595,54 @@ class Libp2pMessagingTransport implements MessagingTransport {
     let lastError: unknown;
     for (const storedTarget of storedTargets) {
       try {
-        const connection = await this.node.dial(
-          ensureLegacyMultiaddrApi(multiaddr(storedTarget)),
-          { ...this.dialOptions(), force: true }
-        );
-        assertDialedPeer(connection, peerId);
-        dialedConnection = connection;
+        const address = ensureLegacyMultiaddrApi(multiaddr(storedTarget));
+        dialedConnection = await this.dialPeer(address, trigger, peerId, {
+          ...this.dialOptions(),
+          force: true,
+        });
         break;
       } catch (error) {
         lastError = error;
       }
     }
     if (!dialedConnection) {
-      if (allStoredTargets.length > 0 && storedTargets.length === 0)
+      if (allStoredTargets.length > 0 && storedTargets.length === 0) {
+        log.observeNetworkWork(
+          "Network work deferred",
+          trigger,
+          "no_eligible_address"
+        );
         throw new Error("no_eligible_address");
+      }
       if (storedTargets.length > 0 && lastError) throw lastError;
-      dialedConnection = await this.node.dial(peerIdObject, this.dialOptions());
+      dialedConnection = await this.dialPeer(
+        peerIdObject,
+        trigger,
+        peerId,
+        this.dialOptions()
+      );
     }
     assertDialedPeer(dialedConnection, peerId);
     this.observePeerConnection(dialedConnection, "dial result", dialContext);
     if (peerId)
       this.logPeerConnectionSnapshot(peerId, "dial completed", dialContext);
+  }
+
+  private dialPeer(
+    target:
+      | Awaited<ReturnType<typeof peerIdObjectForTarget>>
+      | ReturnType<typeof multiaddr>,
+    trigger: NetworkTrigger,
+    peerId: string | null,
+    options: ReturnType<Libp2pMessagingTransport["dialOptions"]> & {
+      force?: boolean;
+    }
+  ) {
+    return log.observeConnectionDial(
+      trigger,
+      () => this.node.dial(target, options),
+      (connection) => assertDialedPeer(connection, peerId)
+    );
   }
 
   async disconnect(peerId: string): Promise<void> {
@@ -1032,7 +1076,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     try {
       for (const target of targets) {
         try {
-          await this.connect(target);
+          await this.connect(target, "discovery");
           return;
         } catch (err: any) {
           log.debug("Discovered peer dial failed", {

@@ -6,6 +6,7 @@ import {
   unregisterFromRendezvous,
 } from "./rendezvous.js";
 import * as log from "../logger.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
 
 type RelayLifecycleOptions = {
   enableRelayReservations?: boolean;
@@ -56,11 +57,11 @@ export class RelayLifecycle {
     });
     await this.connectRelays(node, relays, generation);
     if (!this.isCurrent(generation)) return;
-    await this.ensureReservations(generation);
+    await this.ensureReservations(generation, "relay-startup");
     if (!this.isCurrent(generation)) return;
     if (this.options.enableRelayReservations !== false && relays.length > 0) {
       this.reservationTimer = setInterval(() => {
-        void this.ensureReservations(generation);
+        void this.ensureReservations(generation, "reservation-timer");
       }, this.options.relayReservationRetryMs ?? 15_000);
     }
     this.ready = true;
@@ -179,9 +180,10 @@ export class RelayLifecycle {
       if (!this.isCurrent(generation)) return;
       try {
         const existingConnections = this.connectionSnapshot(node);
-        const connection = await node.dial(
-          ensureLegacyMultiaddrApi(multiaddr(addr)),
-          this.dialOptions()
+        const target = ensureLegacyMultiaddrApi(multiaddr(addr));
+        const connection = await log.observeConnectionDial<any>(
+          "relay-startup",
+          () => node.dial(target, this.dialOptions())
         );
         const owned = this.isNewConnection(connection, existingConnections);
         if (!this.isCurrent(generation)) {
@@ -276,33 +278,48 @@ export class RelayLifecycle {
     return this.selfMultiaddrs().some((addr) => addr.startsWith(prefix));
   }
 
-  private ensureReservations(generation: number): Promise<void> {
+  private ensureReservations(
+    generation: number,
+    trigger: NetworkTrigger
+  ): Promise<void> {
     const work = this.reservationWork.then(() =>
-      this.runEnsureReservations(generation)
+      this.runEnsureReservations(generation, trigger)
     );
     this.reservationWork = work.catch(() => undefined);
     return work;
   }
 
-  private async runEnsureReservations(generation: number): Promise<void> {
+  private async runEnsureReservations(
+    generation: number,
+    trigger: NetworkTrigger
+  ): Promise<void> {
     if (!this.isCurrent(generation)) return;
     const node = this.node;
     const relays = this.relays;
     const selfAddrs = this.selfMultiaddrs();
     const missing = relays.filter((relay) => !this.hasReservation(relay));
+    log.observeNetworkWork(
+      "Relay reservation check",
+      trigger,
+      "checked",
+      trigger === "reservation-timer"
+        ? { intervalMs: this.options.relayReservationRetryMs ?? 15_000 }
+        : undefined
+    );
     const skipReason = !node
-      ? "node_missing"
+      ? "transport_unavailable"
       : this.options.enableRelayReservations === false
         ? "reservations_disabled"
         : !relays.length
-          ? "no_circuit_relays"
+          ? "no_relays"
           : this.reservationRunning
-            ? "reservation_already_running"
+            ? "already_running"
             : missing.length === 0
-              ? "all_reservations_available"
+              ? "already_reserved"
               : null;
     if (skipReason) {
-      log.info("Relay reservation skipped", {
+      log.observeNetworkWork("Relay reservation check", trigger, skipReason);
+      log.debug("Relay reservation skipped", {
         reason: skipReason,
         relays,
         selfAddrs,
@@ -312,6 +329,11 @@ export class RelayLifecycle {
     }
     const manager = node.components?.transportManager;
     if (typeof manager?.listen !== "function") {
+      log.observeNetworkWork(
+        "Relay reservation check",
+        trigger,
+        "transport_unavailable"
+      );
       log.debug(
         "Relay reservation retry skipped: transport manager unavailable"
       );
@@ -321,8 +343,10 @@ export class RelayLifecycle {
       (relay) => `${relay.replace(/\/+$/, "")}/p2p-circuit`
     );
     this.reservationRunning = true;
+    const startedAt = performance.now();
+    log.observeNetworkWork("Relay reservation check", trigger, "attempted");
     try {
-      log.info("Ensuring relay reservations", { relays: circuitAddrs });
+      log.debug("Ensuring relay reservations", { relays: circuitAddrs });
       const activeListeners = new Set(this.relayListeners(node));
       for (const [relay, listener] of this.relayListenersByAddress) {
         if (!activeListeners.has(listener))
@@ -435,18 +459,27 @@ export class RelayLifecycle {
       const stillMissing = relays.filter(
         (relay) => !this.hasReservation(relay)
       );
+      log.observeNetworkWork(
+        "Relay reservation check",
+        trigger,
+        stillMissing.length ? "failed" : "reserved",
+        { elapsedMs: Math.round(performance.now() - startedAt) }
+      );
       if (stillMissing.length > 0) {
-        log.warn("Relay reservation did not produce all circuit addresses", {
+        log.debug("Relay reservation did not produce all circuit addresses", {
           relays: stillMissing,
         });
       } else {
-        log.info("Relay reservation address available", {
+        log.debug("Relay reservation address available", {
           selfAddrs: this.selfMultiaddrs(),
         });
       }
       this.reachabilityChanged();
     } catch (err: any) {
-      log.warn("Relay reservation retry failed", {
+      log.observeNetworkWork("Relay reservation check", trigger, "failed", {
+        elapsedMs: Math.round(performance.now() - startedAt),
+      });
+      log.debug("Relay reservation retry failed", {
         relays: circuitAddrs,
         error: err?.message || err,
       });

@@ -1,6 +1,12 @@
+import { observeNetworkWork } from "../logger.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
 import { multiaddr, type Multiaddr } from "@multiformats/multiaddr";
 import { toU8 } from "./bytes.js";
-import { closeMessageStream, guardMessageStream, writeMessageStream } from "./messageStream.js";
+import {
+  closeMessageStream,
+  guardMessageStream,
+  writeMessageStream,
+} from "./messageStream.js";
 import { decodeSignedPeerRecordBytes } from "./peerRecords.js";
 import { CLIPP_RENDEZVOUS_PROTOCOL } from "./rendezvousProtocol.js";
 
@@ -90,6 +96,28 @@ async function closeStream(stream: any) {
   }
 }
 
+export async function observeRendezvousRequest<T>(
+  event: "Rendezvous registration" | "Rendezvous exact lookup",
+  trigger: NetworkTrigger,
+  request: () => Promise<T>,
+  outcome: (value: T) => "succeeded" | "no_record" | "failed"
+): Promise<T> {
+  const startedAt = performance.now();
+  observeNetworkWork(event, trigger, "attempted");
+  try {
+    const value = await request();
+    observeNetworkWork(event, trigger, outcome(value), {
+      elapsedMs: Math.round(performance.now() - startedAt),
+    });
+    return value;
+  } catch (error) {
+    observeNetworkWork(event, trigger, "failed", {
+      elapsedMs: Math.round(performance.now() - startedAt),
+    });
+    throw error;
+  }
+}
+
 export async function registerOnRendezvous(
   node: any,
   relay: string | Multiaddr,
@@ -103,11 +131,31 @@ export async function registerOnRendezvous(
   let stream: any;
   try {
     const relayMa = asMultiaddr(relay);
-    stream = guardMessageStream(await node.dialProtocol(relayMa, CLIPP_RENDEZVOUS_PROTOCOL, options.dialOptions));
-    await writeJson(stream, { action: "register", topic, signedPeerRecord: Array.from(signedPeerRecord) });
-    const msg = await readJsonResponse(stream, options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS);
-    log("[rendezvous] register response", msg);
-    return !!msg?.ok;
+    return await observeRendezvousRequest(
+      "Rendezvous registration",
+      "rendezvous",
+      async () => {
+        stream = guardMessageStream(
+          await node.dialProtocol(
+            relayMa,
+            CLIPP_RENDEZVOUS_PROTOCOL,
+            options.dialOptions
+          )
+        );
+        await writeJson(stream, {
+          action: "register",
+          topic,
+          signedPeerRecord: Array.from(signedPeerRecord),
+        });
+        const msg = await readJsonResponse(
+          stream,
+          options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS
+        );
+        log("[rendezvous] register response", msg);
+        return !!msg?.ok;
+      },
+      (accepted) => (accepted ? "succeeded" : "failed")
+    );
   } catch (err: any) {
     log("[rendezvous] register failed", err?.message || err);
   } finally {
@@ -129,13 +177,36 @@ export async function lookupRendezvousPeer(
   let stream: any;
   try {
     const relayMa = asMultiaddr(relay);
-    stream = guardMessageStream(await node.dialProtocol(relayMa, CLIPP_RENDEZVOUS_PROTOCOL, options.dialOptions));
-    await writeJson(stream, { action: "lookup", topic, peerId });
-    const msg = await readJsonResponse(stream, options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS);
-    if (msg?.ok && msg.record?.peer === peerId && Array.isArray(msg.record.signedPeerRecord)) {
-      const signedPeerRecord = decodeSignedPeerRecordBytes(msg.record.signedPeerRecord);
-      if (signedPeerRecord) return [{ peer: peerId, signedPeerRecord }];
-    }
+    return await observeRendezvousRequest(
+      "Rendezvous exact lookup",
+      "rendezvous",
+      async () => {
+        stream = guardMessageStream(
+          await node.dialProtocol(
+            relayMa,
+            CLIPP_RENDEZVOUS_PROTOCOL,
+            options.dialOptions
+          )
+        );
+        await writeJson(stream, { action: "lookup", topic, peerId });
+        const msg = await readJsonResponse(
+          stream,
+          options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS
+        );
+        if (
+          msg?.ok &&
+          msg.record?.peer === peerId &&
+          Array.isArray(msg.record.signedPeerRecord)
+        ) {
+          const signedPeerRecord = decodeSignedPeerRecordBytes(
+            msg.record.signedPeerRecord
+          );
+          if (signedPeerRecord) return [{ peer: peerId, signedPeerRecord }];
+        }
+        return [];
+      },
+      (records) => (records.length ? "succeeded" : "no_record")
+    );
   } catch (err: any) {
     log("[rendezvous] list failed", err?.message || err);
   } finally {

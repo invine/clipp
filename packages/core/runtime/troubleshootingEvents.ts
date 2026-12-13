@@ -1,5 +1,12 @@
+import {
+  networkEventNames,
+  networkOutcomes,
+  networkTriggers,
+} from "./troubleshootingNetwork.js";
+
 // Keep only fixed Clipp-owned names here. Never register user or third-party strings.
 const names = new Set([
+  ...networkEventNames,
   "Background script initialized",
   "Background services started (offscreen networking)",
   "Android runtime opened",
@@ -152,6 +159,8 @@ const allowedText = {
   androidPowerSaveMode: androidPowerStates,
   androidBatteryOptimizationExempt: androidPowerStates,
   androidBackgroundRestricted: androidPowerStates,
+  networkTrigger: new Set<string>(networkTriggers),
+  networkOutcome: new Set<string>(networkOutcomes),
   continuityState: new Set([
     "start_requested",
     "stop_requested",
@@ -216,6 +225,10 @@ const allowedText = {
     "token_exchange_failed",
     "token_response_too_large",
     "unexpected_failure",
+    "no_eligible_address",
+    "dial_denied",
+    "timeout",
+    "dial_failed",
   ]),
   phase: new Set([
     "cached",
@@ -269,6 +282,11 @@ const allowedText = {
   ]),
 };
 const allowedNumber = new Set([
+  "networkCount",
+  "intervalMs",
+  "waitMs",
+  "lastWaitMs",
+  "lastElapsedMs",
   "continuityCount",
   "continuityDurationMs",
   "androidApiLevel",
@@ -302,7 +320,13 @@ export function safeTroubleshootingDetails(
     )
       safe[field] = detail;
   }
-  for (const timestamp of ["scheduledAt", "sessionExpiresAt", "expiresAt"]) {
+  for (const timestamp of [
+    "scheduledAt",
+    "sessionExpiresAt",
+    "expiresAt",
+    "observedFrom",
+    "observedTo",
+  ]) {
     const detail = details[timestamp];
     if (
       typeof detail === "number" &&
@@ -315,7 +339,7 @@ export function safeTroubleshootingDetails(
   const reference = details.clipReference;
   if (
     typeof reference === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+    /^clip-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       reference
     )
   )
