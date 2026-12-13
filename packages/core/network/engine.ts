@@ -53,6 +53,7 @@ import type {
   StreamingMessagingTransport,
 } from "../messaging/transport.js";
 import * as log from "../logger.js";
+import { clipDeliveryElapsed } from "../runtime/clipDeliveryDiagnostics.js";
 
 type Libp2pNode = any;
 const DEFAULT_APPLICATION_STREAM_IDLE_TIMEOUT_MS = 30_000;
@@ -337,8 +338,9 @@ class Libp2pMessagingTransport implements MessagingTransport {
     };
     log.debug("Messaging send requested", context);
 
+    const isLiveClip = protocol === CLIP_PROTOCOL;
+    const sendStarted = isLiveClip ? performance.now() : undefined;
     try {
-      const isLiveClip = protocol === CLIP_PROTOCOL;
       const idleTimeoutMs =
         this.opts.liveClipStreamIdleTimeoutMs ??
         DEFAULT_APPLICATION_STREAM_IDLE_TIMEOUT_MS;
@@ -373,7 +375,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       if (peerId)
         this.logPeerConnectionSnapshot(peerId, "send completed", context);
       log.debug("Messaging send completed", context);
+      if (sendStarted !== undefined)
+        log.info("Clip transport stream", {
+          deliveryPath: "live",
+          deliveryOutcome: "send-completed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
     } catch (err: any) {
+      if (sendStarted !== undefined)
+        log.warn("Clip transport stream", {
+          deliveryPath: "live",
+          deliveryOutcome: "send-failed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
       log.warn("Messaging send failed", {
         ...context,
         failure: err instanceof Error ? err : new Error(String(err)),
@@ -396,6 +412,8 @@ class Libp2pMessagingTransport implements MessagingTransport {
       options?.idleTimeoutMs
     );
     let stream: any;
+    const sendStarted =
+      protocol === HISTORY_PROTOCOL ? performance.now() : undefined;
     try {
       const opening = this.openStream(protocol, target);
       stream = guardMessageStream(
@@ -459,7 +477,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       } else {
         await closeMessageStream(stream, { ignoreClosedDataChannel: true });
       }
+      if (sendStarted !== undefined)
+        log.info("Clip transport stream", {
+          deliveryPath: "history",
+          deliveryOutcome: "send-completed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
     } catch (err: any) {
+      if (sendStarted !== undefined)
+        log.warn("Clip transport stream", {
+          deliveryPath: "history",
+          deliveryOutcome: "send-failed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
       const failure = err instanceof Error ? err : new Error(String(err));
       abortMessageStream(stream, failure);
       void closeMessageStream(stream, { ignoreClosedDataChannel: true }).catch(
@@ -1372,6 +1404,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
               await iterator.return?.().catch(() => undefined);
             }
           };
+          if (protocol === HISTORY_PROTOCOL)
+            log.info("Clip transport stream", {
+              deliveryPath: "history",
+              deliveryOutcome: "receive-started",
+            });
           await streamHandler(from, byteChunks());
           return;
         }
@@ -1481,11 +1518,19 @@ class Libp2pMessagingTransport implements MessagingTransport {
             idleTimeoutMs
           );
           if (!frame || !decodeLiveClipFrame(frame, maximumBytes)) {
+            log.warn("Clip transport stream", {
+              deliveryPath: "live",
+              deliveryOutcome: "receive-failed",
+            });
             await closeMessageStream(stream, {
               ignoreClosedDataChannel: true,
             }).catch(() => undefined);
             return;
           }
+          log.info("Clip transport stream", {
+            deliveryPath: "live",
+            deliveryOutcome: "received",
+          });
           for (const handler of handlers) handler(from, frame);
           return;
         }
@@ -1504,6 +1549,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
           for (const h of handlers) h(from, buf);
         }
       } catch (err: any) {
+        if (protocol === CLIP_PROTOCOL || protocol === HISTORY_PROTOCOL)
+          log.warn("Clip transport stream", {
+            deliveryPath: protocol === CLIP_PROTOCOL ? "live" : "history",
+            deliveryOutcome: "receive-failed",
+          });
         if (protocol === PAIRING_PROTOCOL) {
           const connectionPath = describeConnection(conn).path;
           const path =

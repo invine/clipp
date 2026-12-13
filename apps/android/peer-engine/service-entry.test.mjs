@@ -44,6 +44,7 @@ test(
     ]);
     const openCalls = new Map();
     const events = [];
+    let diagnostics = null;
     const require = createRequire(import.meta.url);
     const nodeModules = path.dirname(
       path.dirname(require.resolve("esbuild/package.json"))
@@ -128,6 +129,12 @@ test(
           case "preferences.remove":
             prefs.delete(args.key);
             break;
+          case "diagnostics.read":
+            result = { value: diagnostics };
+            break;
+          case "diagnostics.write":
+            diagnostics = args.value;
+            break;
           case "history.get":
             result = { value: historyRows.get(args.key) ?? null };
             break;
@@ -169,7 +176,7 @@ test(
         call("invoke", { method: "getStatePage", args: [null] }),
         /service_peer_owner_unavailable/
       );
-      await call("start");
+      await call("start", { appVersion: "1.2.3" });
       let cursor = null;
       const chunks = [];
       do {
@@ -197,6 +204,24 @@ test(
             name === "state" && data.connectedTrustedDeviceCount === 0
         )
       );
+      assert.equal(
+        await call("invoke", {
+          method: "flushTroubleshootingLogs",
+          args: [],
+        }),
+        true
+      );
+      assert.ok(
+        JSON.parse(diagnostics).entries.some(
+          (entry) =>
+            entry.source === "service-peer" &&
+            entry.version === "1.2.3" &&
+            entry.event === "Android runtime opened"
+        )
+      );
+      assert.equal(diagnostics.includes(identity.deviceId), false);
+      assert.equal(diagnostics.includes(identity.privateKey), false);
+
       const exited = once(child, "exit");
       await call("stop");
       wire.end();

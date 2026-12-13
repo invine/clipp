@@ -136,6 +136,11 @@ final class ServicePeerNativeOperations {
                 return new JSONObject().put("type", clip.getType()).put("value", clip.getValue());
             case "clipboard.write":
                 return writeClipboard(params);
+            case "diagnostics.read":
+                return object("value", TroubleshootingLogsPlugin.readServicePeerSnapshot(context));
+            case "diagnostics.write":
+                TroubleshootingLogsPlugin.writeServicePeerSnapshot(context, string(params, "value"));
+                return null;
             case "history.get":
             case "history.scan":
             case "history.apply":

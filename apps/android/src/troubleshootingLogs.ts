@@ -9,6 +9,7 @@ import {
   createTroubleshootingLogStore,
   TROUBLESHOOTING_LOG_MAX_BYTES,
   type TroubleshootingExportResult,
+  type TroubleshootingReportSource,
 } from "@core/runtime/troubleshootingLogs";
 
 import {
@@ -16,6 +17,7 @@ import {
   prepareContinuityReport,
   type NativeContinuityLog,
 } from "./continuityTroubleshootingReport";
+import { SERVICE_PEER_LOG_BYTES } from "./servicePeerLogs";
 
 const TRACE_STORAGE_RESERVE = 64 * 1024;
 const NATIVE_STORAGE_RESERVE = 256 * 1024;
@@ -31,6 +33,7 @@ type AndroidTroubleshootingNative = {
   readContinuityLog(options?: {
     webViewTrace: readonly unknown[];
   }): Promise<NativeContinuityLog>;
+  readServicePeerLog?(): Promise<{ value: string | null }>;
   readIncidents?(): Promise<{ value: string | null }>;
   writeIncidents?(options: { value: string }): Promise<void>;
   shareTextReport(options: {
@@ -56,9 +59,34 @@ function boundedRead<T>(read: () => Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+function servicePeerReportSource(
+  value: string | null
+): TroubleshootingReportSource {
+  if (value === null) {
+    return {
+      source: "service-peer",
+      entries: [],
+      agedOut: 0,
+      rotated: 0,
+      dropped: 0,
+    };
+  }
+  const snapshot = JSON.parse(value);
+  if (snapshot?.schema !== 1 || !Array.isArray(snapshot.entries))
+    throw new Error("diagnostics_unavailable");
+  return {
+    source: "service-peer",
+    entries: snapshot.entries,
+    agedOut: snapshot.agedOut,
+    rotated: snapshot.budgetRotated,
+    dropped: snapshot.dropped,
+  };
+}
+
 export function createAndroidTroubleshootingLogs(
   bridge: AndroidTroubleshootingNative,
-  now = Date.now
+  now = Date.now,
+  flushServicePeerLogs?: () => Promise<boolean>
 ) {
   const incidents =
     bridge.readIncidents && bridge.writeIncidents
@@ -83,10 +111,11 @@ export function createAndroidTroubleshootingLogs(
       runtime: "android",
       version,
       now,
-      sources: ["webview", "native"],
+      sources: ["webview", "native", "service-peer"],
       maxOwnedBytes:
         TROUBLESHOOTING_LOG_MAX_BYTES -
         NATIVE_STORAGE_RESERVE -
+        SERVICE_PEER_LOG_BYTES -
         (continuityTraceEnabled ? TRACE_STORAGE_RESERVE : 0),
       persistence: {
         async read() {
@@ -108,11 +137,23 @@ export function createAndroidTroubleshootingLogs(
     }
   );
 
+  async function readServicePeerEvidence() {
+    const active = flushServicePeerLogs
+      ? await boundedRead(flushServicePeerLogs).catch(() => false)
+      : false;
+    const source = bridge.readServicePeerLog
+      ? await boundedRead(() => bridge.readServicePeerLog!())
+          .then(({ value }) => servicePeerReportSource(value))
+          .catch(() => undefined)
+      : undefined;
+    return { active, source };
+  }
+
   return {
     write: forwarder.write,
     incidents,
     async exportReport(): Promise<TroubleshootingExportResult> {
-      const [store, webviewReady, continuity] = await Promise.all([
+      const [store, webviewReady, continuity, servicePeer] = await Promise.all([
         owner,
         forwarder.flush(),
         packageInfo
@@ -127,14 +168,21 @@ export function createAndroidTroubleshootingLogs(
           )
           .then((snapshot) => prepareContinuityReport(snapshot, now()))
           .catch(() => undefined),
+        readServicePeerEvidence(),
       ]);
       try {
         const report = await store.exportReport(
           [
             ...(webviewReady ? [] : (["webview"] as const)),
             ...(continuity ? [] : (["native"] as const)),
+            ...(servicePeer.active && servicePeer.source
+              ? []
+              : (["service-peer"] as const)),
           ],
-          continuity ? [continuity.source] : []
+          [continuity?.source, servicePeer.source].filter(
+            (source): source is TroubleshootingReportSource =>
+              source !== undefined
+          )
         );
         await bridge.shareTextReport(
           await composeRelaySignInReport(
@@ -156,10 +204,15 @@ export type AndroidTroubleshootingLogs = ReturnType<
   typeof createAndroidTroubleshootingLogs
 >;
 
-export function startAndroidTroubleshootingLogs():
-  AndroidTroubleshootingLogs | undefined {
+export function startAndroidTroubleshootingLogs(
+  flushServicePeerLogs: () => Promise<boolean>
+): AndroidTroubleshootingLogs | undefined {
   if (Capacitor.getPlatform() !== "android") return;
-  const collector = createAndroidTroubleshootingLogs(native);
+  const collector = createAndroidTroubleshootingLogs(
+    native,
+    Date.now,
+    flushServicePeerLogs
+  );
   log.setTroubleshootingLogSink(collector.write);
   return collector;
 }

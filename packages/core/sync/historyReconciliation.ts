@@ -13,6 +13,7 @@ import {
 } from "../protocols/history.js";
 import type { MembershipStatus } from "../pairing/membership.js";
 import * as log from "../logger.js";
+import { clipDeliveryDetails, clipDeliveryElapsed } from "../runtime/clipDeliveryDiagnostics.js";
 
 export type HistoryReconciliation = {
   start(): void;
@@ -210,14 +211,24 @@ export function createHistoryReconciliation(options: {
           if (!(await isActiveForExchange(from, generation))) throw new Error("history_sender_inactive");
           if (!validateClip(clip) || !isClipAcceptable(clip, now())) continue;
           let accepted;
+          const persistenceStarted = performance.now();
           try {
             accepted = await options.history.accept(clip, { liveHandled: false, admissionPriority: false });
           } catch (error) {
             storageFailed = true;
-            log.warn("History snapshot storage failed", { peerId: from, clipId: clip.id, error: errorMessage(error) });
+            log.warn("History snapshot storage failed", {
+              ...clipDeliveryDetails(clip.id),
+              elapsedMs: clipDeliveryElapsed(persistenceStarted),
+            });
             throw error;
           }
-          if (accepted.kind === "newly-stored") imported = true;
+          if (accepted.kind === "newly-stored") {
+            imported = true;
+            log.info("Clip recovered through Clipboard History Reconciliation", {
+              ...clipDeliveryDetails(clip.id),
+              elapsedMs: clipDeliveryElapsed(persistenceStarted),
+            });
+          }
         }
       }
     } catch (error) {

@@ -34,6 +34,14 @@ type ServicePeerPort = {
 };
 
 const service = registerPlugin<ServicePeerPort>("ServicePeerEngine");
+
+export async function flushServicePeerTroubleshootingLogs(): Promise<boolean> {
+  const result = await service.invoke({
+    method: "flushTroubleshootingLogs",
+    args: [],
+  });
+  return result.value === true;
+}
 type ForegroundRuntime = ReturnType<typeof createServicePeerForegroundRuntime>;
 
 const serviceCommands = new Set([

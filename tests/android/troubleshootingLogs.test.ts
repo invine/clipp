@@ -235,6 +235,39 @@ test("allows extra native report capacity only for relay scopes rendered in the 
   });
 });
 
+test("exports retained service-owned Clip delivery through Settings after the service exits", async () => {
+  const app = fixture();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readServicePeerLog: async () => ({
+        value: JSON.stringify({
+          schema: 1,
+          entries: [
+            {
+              ...occurred("Live Clip received"),
+              source: "service-peer",
+              version: "1.0.4",
+            },
+          ],
+          agedOut: 0,
+          budgetRotated: 1,
+          dropped: 0,
+        }),
+      }),
+    },
+    () => now,
+    async () => false
+  );
+
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toMatch(/service-peer \([^\n]+currently unavailable\)/);
+  expect(app.report()).toContain(
+    "service-peer (Clipp 1.0.4) Live Clip received"
+  );
+  expect(app.report()).not.toContain(synthetic);
+});
+
 test("the consolidated share includes the bounded trace from a trace-enabled build", async () => {
   const app = fixture();
   const base = await app.ports.readContinuityLog();
