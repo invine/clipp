@@ -177,7 +177,7 @@ export async function lookupRendezvousPeer(
   let stream: any;
   try {
     const relayMa = asMultiaddr(relay);
-    return await observeRendezvousRequest(
+    const records = await observeRendezvousRequest(
       "Rendezvous exact lookup",
       "rendezvous",
       async () => {
@@ -193,8 +193,9 @@ export async function lookupRendezvousPeer(
           stream,
           options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS
         );
+        if (msg?.ok !== true) return null;
+        if (msg.record === undefined) return [];
         if (
-          msg?.ok &&
           msg.record?.peer === peerId &&
           Array.isArray(msg.record.signedPeerRecord)
         ) {
@@ -203,10 +204,12 @@ export async function lookupRendezvousPeer(
           );
           if (signedPeerRecord) return [{ peer: peerId, signedPeerRecord }];
         }
-        return [];
+        return null;
       },
-      (records) => (records.length ? "succeeded" : "no_record")
+      (result) =>
+        result === null ? "failed" : result.length ? "succeeded" : "no_record"
     );
+    return records ?? [];
   } catch (err: any) {
     log("[rendezvous] list failed", err?.message || err);
   } finally {
