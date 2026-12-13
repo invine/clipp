@@ -15,9 +15,9 @@ Android Background Continuity is experimental and best-effort. This document is 
 
 ## Privacy-safe evidence
 
-The local diagnostic ring retains at most 512 events. Schema version 2 accepts only timestamps, reviewed lifecycle enums, durations, counts, booleans, effective notification availability, Android API/release, hardware manufacturer/model, and battery-management state. It has no generic message or payload field.
+The unified troubleshooting report includes timestamped native lifecycle observations, reconnect durations and recorded power-state changes. It includes the Android release, manufacturer, model, power settings, observed failure count and support state sampled at export. Each existing native diagnostic ring retains at most 512 events. The report combines their retained observations and pairs overlapping rows. Build variants with heartbeat tracing enabled include the bounded native and WebView trace.
 
-The export must not contain Clip content, raw share intents, private keys, signatures, Peer IDs, Device Names, Local Device Aliases, or protocol frames. There is no automatic telemetry or remote collection. The JSON leaves the app only when a user presses **Export privacy-safe diagnostics** and selects a destination in Android's share chooser.
+Settings offers **Export troubleshooting logs** to open the Android Sharesheet with one text attachment. The report excludes Clip content, raw share intents, private keys, signatures, Peer IDs, Device Names, Local Device Aliases and protocol frames. Collection and export are local.
 
 ## Automated release checks
 

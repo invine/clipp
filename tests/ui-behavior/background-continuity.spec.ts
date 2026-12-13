@@ -83,7 +83,7 @@ test("replacing the runtime retires a pending action and its late result", async
   await expect(page.getByText("Background mode is disabled.")).toBeVisible();
 });
 
-test("notification settings and diagnostic export use scripted effects with visible failure", async ({
+test("Settings exports one report with background mode off or on", async ({
   page,
 }) => {
   await page.goto("/background-continuity.html");
@@ -91,26 +91,47 @@ test("notification settings and diagnostic export use scripted effects with visi
   await page.getByRole("button", { name: "Notification settings" }).click();
   await expect(effects).toContainText("notification-settings");
   await page.getByRole("button", { name: "Resolve action: success" }).click();
-  await expect(page.getByText("Updating background controls…")).toHaveCount(0);
 
   await page
     .getByRole("button", { name: "Background help and recovery" })
     .click();
-  await page
-    .getByRole("button", { name: "Export privacy-safe diagnostics" })
-    .click();
-  await expect(page.getByTestId("continuity-effects").last()).toContainText(
-    "export-diagnostics"
-  );
-  await page
-    .getByRole("dialog", { name: "Background help and recovery" })
-    .getByRole("button", { name: "Resolve action: failure" })
-    .click();
+  const help = page.getByRole("dialog", {
+    name: "Background help and recovery",
+  });
   await expect(
-    page
-      .getByText(
-        "The action could not be confirmed. Open background help and recovery."
-      )
-      .last()
+    help.getByText(/Android can suspend the Clipp background service/)
   ).toBeVisible();
+  await expect(help.getByRole("button", { name: /export/i })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  const exportLogs = page.getByRole("button", {
+    name: "Export troubleshooting logs",
+  });
+  await expect(page.getByText("Background mode is disabled.")).toBeVisible();
+  await page.getByRole("button", { name: "General", exact: true }).click();
+  await expect(exportLogs).toHaveCount(1);
+  await exportLogs.click();
+  await expect(effects).toContainText("export-logs");
+  await page.getByRole("button", { name: "Resolve action: failure" }).click();
+  await expect(
+    page.getByText("Could not export troubleshooting logs. Try again.")
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Connections", exact: true }).click();
+  await page.getByRole("button", { name: "Enable background mode" }).click();
+  await page
+    .getByRole("button", { name: "Resolve confirmation: accept" })
+    .click();
+  await page.getByRole("button", { name: "Resolve action: success" }).click();
+  await expect(page.getByText("Background mode is waiting.")).toBeVisible();
+
+  await page.getByRole("button", { name: "General", exact: true }).click();
+  await expect(exportLogs).toHaveCount(1);
+  await exportLogs.click();
+  await page.getByRole("button", { name: "Resolve action: success" }).click();
+  await expect(page.getByText("Android share chooser opened.")).toBeVisible();
+  const recorded = JSON.parse(
+    (await effects.textContent()) ?? "[]"
+  ) as string[];
+  expect(recorded.filter((event) => event === "export-logs")).toHaveLength(2);
 });

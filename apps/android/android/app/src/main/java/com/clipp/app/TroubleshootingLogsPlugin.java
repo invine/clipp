@@ -32,6 +32,7 @@ import java.util.regex.Pattern;
 public final class TroubleshootingLogsPlugin extends Plugin {
     // Reserve 256 KiB of the installation budget for the native continuity ring.
     private static final int WEBVIEW_BYTES = (5 * 1024 - 256) * 1024;
+    private static final int WEBVIEW_WRITE_BYTES = WEBVIEW_BYTES - (BuildConfig.CONTINUITY_TRACE ? 64 * 1024 : 0);
     // Three incident windows plus the lead buffer contain at most 156 bounded rows
     // per relay. 48 KiB covers their worst-case JSON and formatted report sizes.
     private static final int INCIDENT_RELAY_BYTES = 48 * 1024;
@@ -71,6 +72,7 @@ public final class TroubleshootingLogsPlugin extends Plugin {
     public void packageVersion(PluginCall call) {
         JSObject result = new JSObject();
         result.put("version", packageVersion(getContext()));
+        result.put("continuityTraceEnabled", BuildConfig.CONTINUITY_TRACE);
         call.resolve(result);
     }
 
@@ -161,12 +163,12 @@ public final class TroubleshootingLogsPlugin extends Plugin {
     @PluginMethod
     public void writeWebViewLog(PluginCall call) {
         String value = call.getString("value");
-        if (value == null || value.length() > WEBVIEW_BYTES) {
+        if (value == null || value.length() > WEBVIEW_WRITE_BYTES) {
             call.reject("invalid_diagnostic_record");
             return;
         }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > WEBVIEW_BYTES) {
+        if (bytes.length > WEBVIEW_WRITE_BYTES) {
             call.reject("invalid_diagnostic_record");
             return;
         }
@@ -196,11 +198,23 @@ public final class TroubleshootingLogsPlugin extends Plugin {
     @PluginMethod
     public void readContinuityLog(PluginCall call) {
         try {
-            JSONObject snapshot = new BackgroundContinuityDiagnostics(getContext()).troubleshootingSnapshot();
+            JSONObject snapshot = continuitySnapshot(getContext(), call.getArray("webViewTrace"));
             call.resolve(new JSObject(snapshot.toString()));
         } catch (Exception error) {
             call.reject("diagnostic_source_unavailable");
         }
+    }
+
+    static JSONObject continuitySnapshot(Context context, JSONArray webViewTrace) throws JSONException {
+        JSONObject snapshot = new BackgroundContinuityDiagnostics(context).troubleshootingSnapshot();
+        if (BuildConfig.CONTINUITY_TRACE) {
+            try {
+                snapshot.put("heartbeatTrace", ContinuityHeartbeatTrace.export(context, webViewTrace));
+            } catch (JSONException | RuntimeException error) {
+                snapshot.put("heartbeatTrace", JSONObject.NULL);
+            }
+        }
+        return snapshot;
     }
 
     @PluginMethod

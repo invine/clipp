@@ -53,9 +53,6 @@ export type NativeBackgroundContinuityPlugin = {
   showReconnectNotification(): Promise<void>;
   openNotificationSettings(): Promise<void>;
   showControlFeedback(options: { message: string }): Promise<void>;
-  exportDiagnostics(options?: {
-    webViewTrace: readonly unknown[];
-  }): Promise<void>;
   getExplicitTextActions(): Promise<{ actions: string }>;
   prepareExplicitTextAction(options: {
     actionId: string;
@@ -116,7 +113,6 @@ export type AndroidBackgroundNative = {
   diagnosticStatus(): Promise<AndroidBackgroundDiagnosticStatus>;
   openNotificationSettings(): Promise<void>;
   showControlFeedback(message: string): Promise<void>;
-  exportDiagnostics(): Promise<void>;
   explicitTextActions(): Promise<AndroidExplicitTextAction[]>;
   prepareExplicitTextAction(
     actionId: string,
@@ -171,7 +167,7 @@ function parseExplicitTextActions(raw: string): AndroidExplicitTextAction[] {
 const WEBVIEW_TRACE_KEY = "clipp.continuityHeartbeatTrace";
 const WEBVIEW_TRACE_LIMIT = 120;
 
-function readWebViewTrace(): unknown[] {
+export function readWebViewTrace(): unknown[] {
   try {
     const stored: unknown = JSON.parse(
       localStorage.getItem(WEBVIEW_TRACE_KEY) ?? "[]"
@@ -341,14 +337,6 @@ export function createAndroidBackgroundNative(
       await invoke(() => native.showControlFeedback({ message })),
     showReconnectNotification: async () =>
       await invoke(() => native.showReconnectNotification()),
-    async exportDiagnostics() {
-      if (!isAvailable()) throw new Error("diagnostic_export_unavailable");
-      await native.exportDiagnostics(
-        continuityTraceEnabled
-          ? { webViewTrace: readWebViewTrace() }
-          : undefined
-      );
-    },
     async explicitTextActions() {
       if (!isAvailable()) return [];
       const result = await native.getExplicitTextActions();

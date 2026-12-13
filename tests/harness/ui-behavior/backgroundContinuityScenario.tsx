@@ -118,8 +118,10 @@ function createScenario(generation: number) {
     },
     onOpenBackgroundNotificationSettings: () =>
       deferAction("notification-settings"),
-    onExportBackgroundContinuityDiagnostics: () =>
-      deferAction("export-diagnostics"),
+    onExportTroubleshootingLogs: async () => {
+      await deferAction("export-logs");
+      return "shared";
+    },
     session,
   };
   adapter = createUiRuntimeStore(props, {

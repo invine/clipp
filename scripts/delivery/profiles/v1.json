@@ -68,7 +68,7 @@
       "com.clipp.app.BackgroundContinuityManifestTest#warmSharesheetIntentReachesTheDurableQueue",
       "com.clipp.app.BackgroundContinuityDiagnosticsTest#exportIsBoundedAndUsesOnlyThePrivacyReviewedSchema",
       "com.clipp.app.BackgroundContinuityDiagnosticsTest#repeatedObservedFailuresMarkTheConfigurationLimitedAndEnableGuidance",
-      "com.clipp.app.BackgroundContinuityDiagnosticsTest#diagnosticExportReusesOneBoundedCacheFile",
+      "com.clipp.app.BackgroundContinuityDiagnosticsTest#upgradedReportKeepsDistinctEventsAndGatesHeartbeatTrace",
       "com.clipp.app.BackgroundContinuityDiagnosticsTest#reconnectDurationDoesNotSpanStoppedSessions"
     ],
     "requiredCases": 28,

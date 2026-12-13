@@ -9,25 +9,28 @@ import {
   createTroubleshootingLogStore,
   TROUBLESHOOTING_LOG_MAX_BYTES,
   type TroubleshootingExportResult,
-  type TroubleshootingReportSource,
 } from "@core/runtime/troubleshootingLogs";
 
+import {
+  continuityWebViewTrace,
+  prepareContinuityReport,
+  type NativeContinuityLog,
+} from "./continuityTroubleshootingReport";
+
+const TRACE_STORAGE_RESERVE = 64 * 1024;
 const NATIVE_STORAGE_RESERVE = 256 * 1024;
-const MAX_NATIVE_EVENTS = 512;
 const BRIDGE_WAIT_MS = 2_000;
 
-type NativeContinuityLog = {
-  entries: unknown[];
-  agedOut: number;
-  rotated: number;
-  dropped: number;
-};
-
 type AndroidTroubleshootingNative = {
-  packageVersion(): Promise<{ version: string }>;
+  packageVersion(): Promise<{
+    version: string;
+    continuityTraceEnabled?: boolean;
+  }>;
   readWebViewLog(): Promise<{ value: string | null }>;
   writeWebViewLog(options: { value: string }): Promise<void>;
-  readContinuityLog(): Promise<NativeContinuityLog>;
+  readContinuityLog(options?: {
+    webViewTrace: readonly unknown[];
+  }): Promise<NativeContinuityLog>;
   readIncidents?(): Promise<{ value: string | null }>;
   writeIncidents?(options: { value: string }): Promise<void>;
   shareTextReport(options: {
@@ -53,62 +56,6 @@ function boundedRead<T>(read: () => Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-const nativeEvents = new Map([
-  ["service_transition", "Android background service transition"],
-  ["heartbeat_transition", "Android background heartbeat"],
-  ["lifecycle_transition", "Android background lifecycle transition"],
-  ["connection_transition", "Android background connection transition"],
-  ["pending_action_count", "Android background pending actions"],
-  ["pending_application_presence", "Android background pending application"],
-  ["clipboard_capture_eligibility", "Android background clipboard eligibility"],
-  ["notification_availability", "Android background notification availability"],
-  ["environment_snapshot", "Android background environment"],
-  ["observed_background_failure", "Android background continuity failure"],
-]);
-
-function nativeRow(raw: unknown) {
-  if (!raw || typeof raw !== "object") return undefined;
-  const row = raw as Record<string, unknown>;
-  const event =
-    typeof row.event === "string" ? nativeEvents.get(row.event) : undefined;
-  if (!event) return undefined;
-  const truth = row.present ?? row.eligible ?? row.available;
-  const continuityState =
-    typeof truth === "boolean" ? (truth ? "yes" : "no") : row.value;
-  return {
-    event,
-    at: row.timestamp,
-    version: row.version,
-    level:
-      row.event === "observed_background_failure" ||
-      (row.event === "heartbeat_transition" && row.value === "expired")
-        ? "warn"
-        : row.event === "environment_snapshot"
-          ? "debug"
-          : "info",
-    details: {
-      continuityState,
-      continuityCount: row.count,
-      continuityDurationMs: row.durationMs,
-      androidApiLevel: row.androidApiLevel,
-    },
-  };
-}
-
-function toReportSource(
-  snapshot: NativeContinuityLog
-): TroubleshootingReportSource {
-  if (!Array.isArray(snapshot.entries))
-    throw new Error("diagnostics_unavailable");
-  return {
-    source: "native",
-    entries: snapshot.entries.slice(-MAX_NATIVE_EVENTS).map(nativeRow),
-    agedOut: snapshot.agedOut,
-    rotated: snapshot.rotated,
-    dropped: snapshot.dropped,
-  };
-}
-
 export function createAndroidTroubleshootingLogs(
   bridge: AndroidTroubleshootingNative,
   now = Date.now
@@ -127,27 +74,31 @@ export function createAndroidTroubleshootingLogs(
           now
         )
       : undefined;
-  const owner = boundedRead(() => bridge.packageVersion())
-    .then(({ version }) => version)
-    .catch(() => "unknown")
-    .then((version) =>
-      createTroubleshootingLogStore({
-        runtime: "android",
-        version,
-        now,
-        sources: ["webview", "native"],
-        maxOwnedBytes: TROUBLESHOOTING_LOG_MAX_BYTES - NATIVE_STORAGE_RESERVE,
-        persistence: {
-          async read() {
-            const { value } = await bridge.readWebViewLog();
-            return value === null ? null : JSON.parse(value);
-          },
-          async write(snapshot) {
-            await bridge.writeWebViewLog({ value: JSON.stringify(snapshot) });
-          },
+  const packageInfo = boundedRead(() => bridge.packageVersion()).catch(() => ({
+    version: "unknown",
+    continuityTraceEnabled: false,
+  }));
+  const owner = packageInfo.then(({ version, continuityTraceEnabled }) =>
+    createTroubleshootingLogStore({
+      runtime: "android",
+      version,
+      now,
+      sources: ["webview", "native"],
+      maxOwnedBytes:
+        TROUBLESHOOTING_LOG_MAX_BYTES -
+        NATIVE_STORAGE_RESERVE -
+        (continuityTraceEnabled ? TRACE_STORAGE_RESERVE : 0),
+      persistence: {
+        async read() {
+          const { value } = await bridge.readWebViewLog();
+          return value === null ? null : JSON.parse(value);
         },
-      })
-    );
+        async write(snapshot) {
+          await bridge.writeWebViewLog({ value: JSON.stringify(snapshot) });
+        },
+      },
+    })
+  );
   const forwarder = createTroubleshootingLogForwarder(
     async (entries, dropped) => {
       const store = await owner;
@@ -161,23 +112,37 @@ export function createAndroidTroubleshootingLogs(
     write: forwarder.write,
     incidents,
     async exportReport(): Promise<TroubleshootingExportResult> {
-      const [store, webviewReady, nativeSource] = await Promise.all([
+      const [store, webviewReady, continuity] = await Promise.all([
         owner,
         forwarder.flush(),
-        boundedRead(() => bridge.readContinuityLog())
-          .then(toReportSource)
+        packageInfo
+          .then(({ continuityTraceEnabled }) =>
+            boundedRead(() =>
+              bridge.readContinuityLog(
+                continuityTraceEnabled
+                  ? { webViewTrace: continuityWebViewTrace(now()) }
+                  : undefined
+              )
+            )
+          )
+          .then((snapshot) => prepareContinuityReport(snapshot, now()))
           .catch(() => undefined),
       ]);
       try {
         const report = await store.exportReport(
           [
             ...(webviewReady ? [] : (["webview"] as const)),
-            ...(nativeSource ? [] : (["native"] as const)),
+            ...(continuity ? [] : (["native"] as const)),
           ],
-          nativeSource ? [nativeSource] : []
+          continuity ? [continuity.source] : []
         );
         await bridge.shareTextReport(
-          await composeRelaySignInReport(report, incidents)
+          await composeRelaySignInReport(
+            report +
+              (continuity?.text ??
+                "\nAndroid Background Continuity settings sampled at export: unavailable\n"),
+            incidents
+          )
         );
         return "shared";
       } catch {

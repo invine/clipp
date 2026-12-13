@@ -346,7 +346,6 @@ export type ClipboardAppProps = {
   onRefreshBackgroundContinuity?(): Promise<unknown>;
   onOpenBackgroundNotificationSettings?(): Promise<void>;
   notificationControls?: NotificationAvailabilityControls;
-  onExportBackgroundContinuityDiagnostics?(): void | Promise<void>;
   onRenameIdentity?(
     name: string,
     expectedDeviceId: string
@@ -451,7 +450,6 @@ export function ClipboardApp({
   onRefreshBackgroundContinuity,
   onOpenBackgroundNotificationSettings,
   notificationControls,
-  onExportBackgroundContinuityDiagnostics,
   onRenameIdentity,
   onRenameDevice,
   onSetRelayAddresses,
@@ -2872,7 +2870,6 @@ export function ClipboardApp({
                 <BackgroundContinuityHelp
                   state={backgroundContinuity}
                   behavior={backgroundContinuityBehavior}
-                  exportDiagnostics={onExportBackgroundContinuityDiagnostics}
                   scenarioControls={backgroundContinuityDiagnostics}
                 />
               ) : undefined

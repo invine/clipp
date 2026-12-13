@@ -191,12 +191,10 @@ export function BackgroundContinuityHelp({
   state,
   behavior,
   scenarioControls,
-  exportDiagnostics,
 }: {
   state: BackgroundContinuityState;
   behavior: BackgroundContinuityActionRunner;
   scenarioControls?: React.ReactNode;
-  exportDiagnostics?(): void | Promise<void>;
 }) {
   return (
     <section>
@@ -230,24 +228,7 @@ export function BackgroundContinuityHelp({
       {behavior.state.pendingAction && (
         <p role="status">{behavior.state.pendingAction}…</p>
       )}
-      {state.available && exportDiagnostics && (
-        <>
-          <button
-            type="button"
-            className="text-button labelled-control"
-            disabled={behavior.state.pendingAction !== null}
-            onClick={() =>
-              void behavior.perform(
-                "Exporting privacy-safe diagnostics",
-                exportDiagnostics
-              )
-            }
-          >
-            Export privacy-safe diagnostics
-          </button>
-          {behavior.state.error && <p role="status">{behavior.state.error}</p>}
-        </>
-      )}
+      {behavior.state.error && <p role="status">{behavior.state.error}</p>}
       {scenarioControls}
     </section>
   );

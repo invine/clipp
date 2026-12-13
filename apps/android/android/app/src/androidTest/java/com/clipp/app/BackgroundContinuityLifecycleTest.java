@@ -240,7 +240,7 @@ public final class BackgroundContinuityLifecycleTest {
         );
         assertTrue(pending.write(clipId));
 
-        String exported = diagnostics.exportJson();
+        String exported = diagnostics.troubleshootingSnapshot().toString();
         assertFalse(exported.contains(rawText));
         assertFalse(exported.contains(clipId));
         assertTrue(exported.contains("pending_action_count"));
@@ -379,7 +379,7 @@ public final class BackgroundContinuityLifecycleTest {
     }
 
     private boolean diagnosticValuePresent(String expected) throws Exception {
-        org.json.JSONArray events = new org.json.JSONObject(diagnostics.exportJson()).getJSONArray("events");
+        org.json.JSONArray events = diagnostics.troubleshootingSnapshot().getJSONArray("entries");
         for (int index = 0; index < events.length(); index += 1) {
             if (expected.equals(events.getJSONObject(index).optString("value"))) return true;
         }

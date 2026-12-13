@@ -321,7 +321,6 @@ export async function createAndroidAppRuntime(
             "requestNotificationPermission",
             "openNotificationSettings",
             "openBackgroundNotificationSettings",
-            "exportBackgroundContinuityDiagnostics",
           ].includes(name)
         )
           return Promise.reject(new Error("service_peer_command_unavailable"));

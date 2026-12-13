@@ -141,7 +141,11 @@ const names = new Set([
 ]);
 
 // Event metadata is opt-in, with fixed string values and bounded numeric fields.
+const androidPowerStates = new Set(["yes", "no"]);
 const allowedText = {
+  androidPowerSaveMode: androidPowerStates,
+  androidBatteryOptimizationExempt: androidPowerStates,
+  androidBackgroundRestricted: androidPowerStates,
   continuityState: new Set([
     "start_requested",
     "stop_requested",
