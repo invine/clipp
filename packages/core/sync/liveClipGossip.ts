@@ -7,6 +7,10 @@ import {
 } from "../protocols/liveClip.js";
 import type { MessagingTransport } from "../messaging/transport.js";
 import * as log from "../logger.js";
+import {
+  clipDeliveryDetails,
+  clipDeliveryElapsed,
+} from "../runtime/clipDeliveryDiagnostics.js";
 
 export type LiveClipGossip = {
   start(): void;
@@ -59,6 +63,7 @@ export function createLiveClipGossip(options: {
       generation !== autoSyncGeneration
     )
       return;
+    log.info("Live Clip received", clipDeliveryDetails(decoded.clip.id));
     for (const listener of listeners) listener({ from, clip: decoded.clip });
   };
 
@@ -85,20 +90,30 @@ export function createLiveClipGossip(options: {
       (!autoSync && !allowAutoSyncOverride)
     )
       return false;
+    const details = {
+      ...clipDeliveryDetails(clip.id),
+      remoteReceipt: "unknown",
+    };
+    const started = performance.now();
+    log.info("Live Clip send attempted", details);
     try {
       await options.transport.send(
         LIVE_CLIP_PROTOCOL,
         peerId,
         encodeLiveClipFrame({ clip })
       );
-    } catch (error) {
+    } catch {
       // A peer's failure is isolated from the other connected Active Members.
       log.warn("Live Clip delivery failed", {
-        peerId,
-        error: error instanceof Error ? error.message : String(error),
+        ...details,
+        elapsedMs: clipDeliveryElapsed(started),
       });
       return false;
     }
+    log.info("Live Clip send completed", {
+      ...details,
+      elapsedMs: clipDeliveryElapsed(started),
+    });
     return (
       !generationChanged() &&
       !stopped &&

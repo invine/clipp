@@ -30,8 +30,10 @@ import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "TroubleshootingLogs")
 public final class TroubleshootingLogsPlugin extends Plugin {
-    // Reserve 256 KiB of the installation budget for the native continuity ring.
-    private static final int WEBVIEW_BYTES = (5 * 1024 - 256) * 1024;
+    // Preserve reads from installations that allocated 256 KiB only to native continuity.
+    private static final int LEGACY_WEBVIEW_BYTES = (5 * 1024 - 256) * 1024;
+    private static final int SERVICE_PEER_BYTES = 256 * 1024;
+    private static final int WEBVIEW_BYTES = LEGACY_WEBVIEW_BYTES - SERVICE_PEER_BYTES;
     // Three incident windows plus the lead buffer contain at most 156 bounded rows
     // per relay. 48 KiB covers their worst-case JSON and formatted report sizes.
     private static final int INCIDENT_RELAY_BYTES = 48 * 1024;
@@ -130,9 +132,34 @@ public final class TroubleshootingLogsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void readServicePeerLog(PluginCall call) {
+        try {
+            respondWithSnapshot(call, readServicePeerSnapshot(getContext()));
+        } catch (IOException | RuntimeException error) {
+            call.reject("diagnostic_storage_unavailable");
+        }
+    }
+
+    static String readServicePeerSnapshot(Context context) throws IOException {
+        return readSnapshot(servicePeerLog(context), SERVICE_PEER_BYTES);
+    }
+
+    static void writeServicePeerSnapshot(Context context, String value) throws IOException {
+        if (value == null || value.length() > SERVICE_PEER_BYTES)
+            throw new IOException("invalid_diagnostic_record");
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > SERVICE_PEER_BYTES) throw new IOException("diagnostic_record_too_large");
+        writeSnapshot(servicePeerLog(context), bytes);
+    }
+
+    private static AtomicFile servicePeerLog(Context context) {
+        return new AtomicFile(new File(context.getNoBackupFilesDir(), "troubleshooting-service-peer-v1.json"));
+    }
+
+    @PluginMethod
     public void readWebViewLog(PluginCall call) {
         try {
-            respondWithSnapshot(call, readSnapshot(localLog("troubleshooting-webview-v1.json"), WEBVIEW_BYTES));
+            respondWithSnapshot(call, readSnapshot(localLog("troubleshooting-webview-v1.json"), LEGACY_WEBVIEW_BYTES));
         } catch (IOException | RuntimeException error) {
             call.reject("diagnostic_storage_unavailable");
         }

@@ -138,6 +138,12 @@ const names = new Set([
   "pairing_message_rejected",
   "relay.access_token",
   "relay.session_renewal",
+  "Live Clip send attempted",
+  "Live Clip send completed",
+  "Live Clip received",
+  "Live Clip persistence",
+  "Clip recovered through Clipboard History Reconciliation",
+  "Clip transport stream",
 ]);
 
 // Event metadata is opt-in, with fixed string values and bounded numeric fields.
@@ -244,6 +250,19 @@ const allowedText = {
   connectionPath: new Set(["direct", "relayed", "unknown"]),
   transport: new Set(["tcp", "wss", "webrtc_direct", "unknown"]),
   stage: new Set(["access_token", "authentication"]),
+  remoteReceipt: new Set(["unknown"]),
+  deliveryPath: new Set(["live", "history"]),
+  deliveryOutcome: new Set([
+    "newly-stored",
+    "exact-duplicate",
+    "immutable-conflict",
+    "locally-suppressed",
+    "send-completed",
+    "send-failed",
+    "received",
+    "receive-started",
+    "receive-failed",
+  ]),
 };
 const allowedNumber = new Set([
   "continuityCount",
@@ -289,5 +308,13 @@ export function safeTroubleshootingDetails(
     )
       safe[timestamp] = detail;
   }
+  const reference = details.clipReference;
+  if (
+    typeof reference === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      reference
+    )
+  )
+    safe.clipReference = reference;
   if (Object.keys(safe).length) return safe;
 }

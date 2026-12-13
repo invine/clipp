@@ -17,6 +17,7 @@ export type TroubleshootingSource =
   | "offscreen"
   | "extension-ui"
   | "webview"
+  | "service-peer"
   | "native";
 
 export type TroubleshootingExportResult =

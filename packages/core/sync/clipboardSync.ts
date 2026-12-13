@@ -9,6 +9,10 @@ import {
 } from "../models/Clip";
 import type { LiveClipGossip } from "./liveClipGossip";
 import * as log from "../logger";
+import {
+  clipDeliveryDetails,
+  clipDeliveryElapsed,
+} from "../runtime/clipDeliveryDiagnostics";
 
 export type ClipboardSyncManagerOptions = {
   clipboard: ClipboardService;
@@ -246,15 +250,24 @@ export function createClipboardSyncManager(
       )
         return;
       let accepted;
+      const persistenceStarted = performance.now();
       try {
         accepted = await options.history.accept(clip, {
           liveHandled: true,
           admissionPriority: true,
         });
-      } catch (error) {
-        log.warn("Failed to store live Clip", error);
+      } catch {
+        log.warn("Failed to store live Clip", {
+          ...clipDeliveryDetails(clip.id),
+          elapsedMs: clipDeliveryElapsed(persistenceStarted),
+        });
         return;
       }
+      log.info("Live Clip persistence", {
+        ...clipDeliveryDetails(clip.id),
+        deliveryOutcome: accepted.kind,
+        elapsedMs: clipDeliveryElapsed(persistenceStarted),
+      });
       if (
         currentLiveGossip !== liveGossip ||
         !running ||
@@ -284,7 +297,7 @@ export function createClipboardSyncManager(
               liveGossip
             )
         );
-      } catch (error) {
+      } catch {
         try {
           await options.onLiveClipboardApplication?.(clip, "failed");
         } catch (markerError) {
@@ -293,7 +306,10 @@ export function createClipboardSyncManager(
             markerError
           );
         }
-        log.warn("Failed to apply live Clip to clipboard", error);
+        log.warn(
+          "Failed to apply live Clip to clipboard",
+          clipDeliveryDetails(clip.id)
+        );
       }
       if (applied) {
         try {

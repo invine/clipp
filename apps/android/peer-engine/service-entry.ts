@@ -6,16 +6,17 @@ import type { DeviceIdentity } from "../../../packages/core/trust/identity.js";
 import { RelayAccessError } from "../../../packages/core/network/managedRelayTokens.js";
 import { peerIdFromPrivateKeyBase64 } from "../../../packages/core/network/peerId.js";
 import { IDENTITY_KEY } from "../../../packages/core/trust/storage.js";
-import { setConsoleLogLevel } from "../../../packages/core/logger.js";
+import * as log from "../../../packages/core/logger.js";
 import { AndroidClient } from "../src/client.js";
 import {
   createAndroidBackgroundNative,
   type NativeBackgroundContinuityPlugin,
 } from "../src/backgroundContinuityNative.js";
 import { createServicePeerHistory } from "../src/servicePeerHistory.js";
+import { createServicePeerLogStore } from "../src/servicePeerLogs.js";
 import { createServicePeerRpc } from "./service-rpc.js";
 
-setConsoleLogLevel("error");
+log.setConsoleLogLevel("error");
 
 if (process.platform === "android") {
   registerHooks({
@@ -133,6 +134,7 @@ function publish(name: string, data?: object) {
 }
 
 let owner: ReturnType<typeof AndroidClient.createRuntime> | undefined;
+let logStore: ReturnType<typeof createServicePeerLogStore> | undefined;
 let starting: Promise<unknown> | undefined;
 let stopped = false;
 let activity: Record<string, unknown> = {
@@ -190,7 +192,7 @@ async function snapshotPage(
   return { chunk, next };
 }
 
-async function start(relayTransport: unknown) {
+async function start(relayTransport: unknown, appVersion: unknown) {
   if (
     relayTransport !== undefined &&
     relayTransport !== "wss" &&
@@ -214,6 +216,25 @@ async function start(relayTransport: unknown) {
   // after a missing WebRTC dependency and leave an unqualified owner running.
   await import("@libp2p/webrtc");
   if (stopped) throw new Error("service_peer_owner_stopped");
+
+  const diagnostics = createServicePeerLogStore(
+    typeof appVersion === "string" ? appVersion : "unknown",
+    {
+      async read() {
+        const { value } = await rpc.request<{ value: string | null }>(
+          "diagnostics.read"
+        );
+        return value === null ? null : JSON.parse(value);
+      },
+      async write(snapshot) {
+        await rpc.request("diagnostics.write", {
+          value: JSON.stringify(snapshot),
+        });
+      },
+    }
+  );
+  logStore = diagnostics;
+  log.setTroubleshootingLogSink(diagnostics.append);
 
   const runtime = AndroidClient.createRuntime(
     undefined,
@@ -303,14 +324,18 @@ async function dispatch(method: string, params: unknown) {
       ? (params as Record<string, unknown>)
       : {};
   if (method === "start") {
-    starting ??= start(data.relayTransport);
+    starting ??= start(data.relayTransport, data.appVersion);
     return starting;
   }
   if (method === "stop") {
     stopped = true;
     snapshots.clear();
     await starting?.catch(() => undefined);
-    await owner?.suspendForService();
+    try {
+      await owner?.suspendForService();
+    } finally {
+      await logStore?.flush();
+    }
     // Let the RPC reply enter the socket write queue before closing the worker.
     setImmediate(() => socket.end());
     return null;
@@ -336,6 +361,9 @@ async function dispatch(method: string, params: unknown) {
     if (data.action === "pause" || data.action === "resume")
       return owner.client.setAutoSync(data.action === "resume");
     throw new Error("invalid_service_notification_action");
+  }
+  if (method === "invoke" && data.method === "flushTroubleshootingLogs") {
+    return (await logStore?.flush()) ?? false;
   }
   if (
     method === "invoke" &&
