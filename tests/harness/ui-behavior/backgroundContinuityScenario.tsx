@@ -190,16 +190,16 @@ export function BackgroundContinuityScenario() {
   const [generation, setGeneration] = useState(0);
   const scenario = useMemo(() => createScenario(generation), [generation]);
   return (
-    <ClipboardWorkspace
-      key={generation}
-      adapter={scenario.adapter}
-      session={scenario.session}
-      backgroundContinuityDiagnostics={
-        <ScenarioControls
-          scenario={scenario}
-          replace={() => setGeneration((value) => value + 1)}
-        />
-      }
-    />
+    <>
+      <ClipboardWorkspace
+        key={generation}
+        adapter={scenario.adapter}
+        session={scenario.session}
+      />
+      <ScenarioControls
+        scenario={scenario}
+        replace={() => setGeneration((value) => value + 1)}
+      />
+    </>
   );
 }

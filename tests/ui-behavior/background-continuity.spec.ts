@@ -12,7 +12,9 @@ test("cancelling confirmation has no runtime effect; accepted enable stays pendi
   const effects = page.getByTestId("continuity-effects");
 
   await page.getByRole("button", { name: "Enable background mode" }).click();
-  await expect(effects).toContainText("confirm:");
+  await expect(effects).toContainText(
+    /confirm:.*device can sleep.*clipboard capture.*focused/i
+  );
   await expect(page.getByText("Updating background controls…")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Enable background mode" })
@@ -87,7 +89,7 @@ test("Settings exports one report with background mode off or on", async ({
   page,
 }) => {
   await page.goto("/background-continuity.html");
-  const effects = page.getByTestId("continuity-effects").first();
+  const effects = page.getByTestId("continuity-effects");
   await page.getByRole("button", { name: "Notification settings" }).click();
   await expect(effects).toContainText("notification-settings");
   await page.getByRole("button", { name: "Resolve action: success" }).click();

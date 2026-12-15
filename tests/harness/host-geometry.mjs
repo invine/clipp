@@ -34,6 +34,7 @@ try {
     { width: 1280, height: 900 },
     { width: 1200, height: 900 },
     { width: 412, height: 732 },
+    { width: 568, height: 320 },
     { width: 340, height: 350 },
     { width: 320, height: 640 },
   ]) {
@@ -104,22 +105,72 @@ try {
         ])
       )
     );
+    const nav = page.getByRole("navigation", { name: "Clipp destinations" });
+    const navBounds = await nav.boundingBox();
+    const hostBottom = safe.top + safe.height;
+    assert.ok(
+      navBounds.x >= safe.left &&
+        navBounds.x + navBounds.width <= safe.left + safe.width + 1
+    );
+    if (viewport.width <= viewport.height) {
+      assert.ok(
+        Math.abs(navBounds.y + navBounds.height - hostBottom) <= 5,
+        "bottom destinations clear native system bars"
+      );
+    } else {
+      const content = await page.locator(".workspace-content").boundingBox();
+      assert.ok(
+        navBounds.x + navBounds.width <= content.x + 1,
+        "landscape destinations occupy the inset sidebar"
+      );
+    }
+    if (viewport.width === 568) {
+      assert.ok(
+        navBounds.y + navBounds.height <= hostBottom,
+        "all four destinations fit the short landscape safe area"
+      );
+    }
     async function openDestination(name) {
-      const openNav = page.getByRole("button", {
-        name: "Open navigation",
-        exact: true,
+      await nav.getByRole("button", { name, exact: true }).click();
+    }
+    let imeNav;
+    if (viewport.width === 412) {
+      const search = page.getByRole("textbox", { name: "Search history" });
+      await search.fill("typing with the keyboard");
+      await page.evaluate(() => {
+        window.geometryChanged({
+          ...window.snapshot,
+          sequence: 2,
+          safeAreaPx: { ...window.snapshot.safeAreaPx, height: 365 * 3 },
+          imeVisible: true,
+          imePx: { left: 0, top: 0, right: 0, bottom: 1026 },
+        });
       });
-      if (await openNav.isVisible()) await openNav.click();
-      await page
-        .getByRole("navigation", { name: "Clipp destinations" })
-        .getByRole("button", { name, exact: true })
-        .click();
+      await page.waitForFunction(
+        () =>
+          document.documentElement.style.getPropertyValue(
+            "--clipp-content-height"
+          ) === "365px"
+      );
+      imeNav = await nav.boundingBox();
+      assert.ok(
+        Math.abs(imeNav.y + imeNav.height - (safe.top + 365)) <= 5,
+        "portrait navigation stays above the visible IME"
+      );
+      assert.equal(await search.inputValue(), "typing with the keyboard");
+      assert.equal(
+        await search.evaluate((element) => element === document.activeElement),
+        true
+      );
+      await page.evaluate(() =>
+        window.geometryChanged({ ...window.snapshot, sequence: 3 })
+      );
     }
     const relay = page.getByRole("dialog", {
-      name: "Relay configuration",
+      name: "Add relay",
       exact: true,
     });
-    const addRelay = page.getByRole("button", {
+    const addRelay = page.getByRole("banner").getByRole("button", {
       name: "Add relay",
       exact: true,
     });
@@ -139,12 +190,12 @@ try {
       true,
       "task scroller must fit effective content height even when native cutout narrows a wide viewport"
     );
-    const relayName = relay.getByLabel("Name", { exact: true });
+    const relayName = relay.getByRole("textbox", { name: /Name/ });
     await relayName.fill("retained-through-safe-geometry");
     await page.evaluate(() => {
       window.snapshot = {
         ...window.snapshot,
-        sequence: 2,
+        sequence: 4,
         safeAreaPx: { ...window.snapshot.safeAreaPx, height: 495 },
         imeVisible: true,
         imePx: { left: 0, top: 0, right: 0, bottom: 700 },
@@ -168,7 +219,7 @@ try {
     const saveRelay = relay.getByRole("button", { name: "Save", exact: true });
     await saveRelay.scrollIntoViewIfNeeded();
     await page.evaluate(() =>
-      window.geometryChanged({ ...window.snapshot, sequence: 3 })
+      window.geometryChanged({ ...window.snapshot, sequence: 5 })
     );
     await page.waitForTimeout(60);
     const action = await saveRelay.boundingBox();
@@ -178,13 +229,13 @@ try {
       "retained-through-safe-geometry"
     );
     const cancelRelay = relay.getByRole("button", {
-      name: "Cancel relay edit",
+      name: "Close relay editor",
     });
     await cancelRelay.click();
     await page.evaluate(() => {
       window.snapshot = {
         ...window.snapshot,
-        sequence: 4,
+        sequence: 6,
         safeAreaPx: {
           ...window.snapshot.safeAreaPx,
           height: window.snapshot.windowPx.height - 150,
@@ -240,6 +291,8 @@ try {
       viewport,
       result: "passed",
       safe,
+      navBounds,
+      imeNav,
       action,
       close,
       scanner,

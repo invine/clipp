@@ -1,3 +1,4 @@
+import { openSettingsSection } from "../../../tests/harness/settingsSections.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,8 @@ async function diagnostics(context) {
   page.setDefaultTimeout(8_000);
   await page.goto(`chrome-extension://${id}/src/options.html`);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Diagnostics" });
+  await openSettingsSection(page, "General");
+  const panel = page.getByRole("region", { name: "General", exact: true });
   const button = panel.getByRole("button", {
     name: "Export troubleshooting logs",
   });
@@ -140,7 +142,9 @@ try {
     /\[DEBUG\] worker .* Clipboard History capture attempted/
   );
 
-  await first.panel.getByLabel("Log level").selectOption("debug");
+  await first.panel
+    .getByRole("combobox", { name: "Log level" })
+    .selectOption("debug");
   await first.panel.getByText("Log level saved.").waitFor();
   await first.worker.evaluate(() => chrome.offscreen.closeDocument());
   const debugNetwork = await first.page.evaluate(() =>
@@ -156,7 +160,9 @@ try {
   assert.doesNotMatch(ordinary, /\[DEBUG\] offscreen .* Registered protocol/);
   assert.match(verbose, /\[DEBUG\] offscreen .* Registered protocol/);
   assert.equal(count(verbose, "Local Clip stored"), 2);
-  await first.panel.getByLabel("Log level").selectOption("info");
+  await first.panel
+    .getByRole("combobox", { name: "Log level" })
+    .selectOption("info");
   await first.panel.getByText("Log level saved.").waitFor();
 
   await holdOneWorkerWrite(first);
@@ -184,7 +190,9 @@ try {
   const partial = await exportReport(second);
   assert.match(partial, /offscreen \(.*; currently unavailable\)/);
   assert.equal(count(partial, "Offscreen messaging started"), 3);
-  await second.panel.getByLabel("Log level").selectOption("warn");
+  await second.panel
+    .getByRole("combobox", { name: "Log level" })
+    .selectOption("warn");
   await second.panel.getByText("Log level saved.").waitFor();
   await context.close();
   context = await launch();
@@ -222,6 +230,7 @@ try {
   await third.page
     .getByRole("button", { name: "Settings", exact: true })
     .click();
+  await openSettingsSection(third.page, "General");
   const incident = await exportReport(third);
   assert.match(
     incident,

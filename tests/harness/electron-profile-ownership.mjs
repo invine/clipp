@@ -72,7 +72,7 @@ async function launch(defaultProfile, acceptanceProfile) {
   child.stdout.resume();
   child.stderr.resume();
   const page = await instance.firstWindow();
-  await page.getByRole("button", { name: "Open navigation" }).waitFor();
+  await page.getByRole("navigation", { name: "Clipp destinations" }).waitFor();
   return instance;
 }
 

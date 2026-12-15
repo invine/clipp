@@ -63,7 +63,9 @@ it.each([
     // Rendered consumer semantics only; real native focus is qualified separately.
     const busy = render();
     const select = busy.match(
-      new RegExp(`<select[^>]*aria-label="${label}"[^>]*>`)
+      label === "Appearance"
+        ? /<button[^>]*data-session-focus="settings:theme-dark"[^>]*>/
+        : new RegExp(`<select[^>]*aria-label="${label}"[^>]*>`)
     )?.[0];
     expect(select).toBeDefined();
     expect(select).not.toContain(' disabled=""');

@@ -27,7 +27,6 @@ it("owns task nesting, return focus intent, and notification suspension as pure 
       destination: "devices",
       tasks: paste.tasks,
       focusKey: paste.focusKey,
-      showNav: false,
       settingsCategory: undefined,
       taskNotice: null,
     },

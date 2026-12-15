@@ -29,7 +29,7 @@ test("Devices header buttons share a height at default and Android target sizes"
   const header = page.locator("header.devices-topbar");
   const heights = async () =>
     Promise.all(
-      ["Open navigation", "Pair this device", "Show my QR"].map(
+      ["Pair this device", "Show my QR"].map(
         async (name) =>
           (await header.getByRole("button", { name }).boundingBox())!.height
       )
@@ -44,7 +44,6 @@ test("Devices header buttons share a height at default and Android target sizes"
     }, target);
     const sizes = await heights();
     expect(sizes[1]).toBe(sizes[0]);
-    expect(sizes[2]).toBe(sizes[0]);
     expect(sizes[0]).toBeGreaterThanOrEqual(Math.max(44, target));
     const visualHeights = await header
       .locator(".device-header-actions .header-action-face")
@@ -59,7 +58,6 @@ test("Devices header buttons share a height at default and Android target sizes"
     .evaluate((button) => (button.style.fontSize = "32px"));
   const enlarged = await heights();
   expect(enlarged[1]).toBe(enlarged[0]);
-  expect(enlarged[2]).toBe(enlarged[0]);
 });
 
 test("a trusted device menu exposes its full peer ID and copy action", async ({
@@ -80,7 +78,7 @@ test("the half-screen desktop layout keeps device navigation available", async (
 }) => {
   await page.setViewportSize({ width: 720, height: 900 });
   await page.goto("/device-management.html");
-  await page.getByRole("button", { name: "Open navigation" }).click();
+
   await expect(
     page.getByRole("navigation", { name: "Clipp destinations" })
   ).toBeVisible();

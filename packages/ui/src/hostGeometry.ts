@@ -115,11 +115,15 @@ export const HOST_GEOMETRY_EVENT = "clipp:host-geometry";
 export function hostContentSize(
   win: Window,
   doc: Document
-): { width: number; height: number } {
+): { width: number; height: number; portrait: boolean } {
   const styles = doc.documentElement.style;
   const width = parseFloat(styles.getPropertyValue("--clipp-content-width"));
   const height = parseFloat(styles.getPropertyValue("--clipp-content-height"));
+  const orientation = doc.documentElement.dataset.hostOrientation;
   return {
+    portrait: orientation
+      ? orientation === "portrait"
+      : win.innerWidth <= win.innerHeight,
     width: Number.isFinite(width) ? width : win.innerWidth,
     height: Number.isFinite(height) ? height : win.innerHeight,
   };
@@ -169,7 +173,14 @@ export function bindHostGeometry(
     doc.documentElement.style.setProperty("--clipp-target-min", `${target}px`);
     // Native layout can repeat while a user scrolls the task. Reveal focus only
     // when usable geometry changes, so it cannot pull the last action out of view.
+    // The IME can reduce a portrait content rectangle until it is wider than
+    // tall. Android window bounds still describe the host presentation.
+    const orientation =
+      snapshot.windowPx.width <= snapshot.windowPx.height
+        ? "portrait"
+        : "landscape";
     if (
+      doc.documentElement.dataset.hostOrientation === orientation &&
       applied &&
       Object.entries(bounds).every(
         ([key, value]) =>
@@ -184,6 +195,7 @@ export function bindHostGeometry(
         `${value}px`
       );
     doc.documentElement.dataset.hostGeometry = "android";
+    doc.documentElement.dataset.hostOrientation = orientation;
     win.dispatchEvent(new Event(HOST_GEOMETRY_EVENT));
     revealFocus();
   };
@@ -199,6 +211,7 @@ export function bindHostGeometry(
     doc.removeEventListener("focusin", revealFocus);
     if (frame) win.cancelAnimationFrame(frame);
     delete doc.documentElement.dataset.hostGeometry;
+    delete doc.documentElement.dataset.hostOrientation;
     if (priorTarget)
       doc.documentElement.style.setProperty("--clipp-target-min", priorTarget);
     else doc.documentElement.style.removeProperty("--clipp-target-min");

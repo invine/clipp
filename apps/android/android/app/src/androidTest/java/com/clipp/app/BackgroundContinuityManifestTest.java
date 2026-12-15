@@ -50,14 +50,14 @@ public final class BackgroundContinuityManifestTest {
     }
 
     @Test
-    public void backgroundContinuityDeclaresPartialWakeLockPermission() throws Exception {
+    public void backgroundContinuityRequestsNoWakeLockPermission() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         PackageInfo packageInfo = context.getPackageManager().getPackageInfo(
             context.getPackageName(),
             PackageManager.GET_PERMISSIONS
         );
 
-        assertTrue(Arrays.asList(packageInfo.requestedPermissions).contains(Manifest.permission.WAKE_LOCK));
+        assertFalse(Arrays.asList(packageInfo.requestedPermissions).contains(Manifest.permission.WAKE_LOCK));
     }
 
     @Test

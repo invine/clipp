@@ -19,3 +19,15 @@ it("the production runtime resets through its owning interface and stays sealed 
     }
   );
 });
+
+it("the production Electron tray adapts peer work without suspending local capture", () => {
+  execFileSync(
+    process.execPath,
+    ["tests/harness/electron-main-window.mjs", "activity"],
+    {
+      cwd: process.cwd(),
+      stdio: "pipe",
+      timeout: 20_000,
+    }
+  );
+}, 20_000);

@@ -91,7 +91,7 @@ export function createPairingScannerOverlay(id = SCANNER_ID) {
   const toolbar = document.createElement("div");
   // Scanner actions are a shared task surface outside ClipboardApp. Reuse its
   // semantic controls/focus/target token; the overlay still owns native bounds.
-  toolbar.className = "task-dialog";
+  toolbar.className = "task-dialog pairing-task-dialog";
   appendStyles(toolbar, {
     width: "100%",
     boxSizing: "border-box",
@@ -120,35 +120,18 @@ export function createPairingScannerOverlay(id = SCANNER_ID) {
   });
 
   const actionRow = document.createElement("div");
-  appendStyles(actionRow, {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: "10px",
-  });
+  actionRow.className = "pairing-receive-actions";
 
   const scanNow = document.createElement("button");
   scanNow.type = "button";
-  scanNow.className = "primary-button labelled-control";
+  scanNow.className = "primary-button";
   scanNow.textContent = "Scan now";
   scanNow.disabled = true;
-  appendStyles(scanNow, {
-    flex: "1",
-    padding: "11px 16px",
-    font: "inherit",
-    fontWeight: "600",
-  });
 
   const cancel = document.createElement("button");
   cancel.type = "button";
-  cancel.className = "text-button labelled-control";
+  cancel.className = "pairing-receive-secondary text-button";
   cancel.textContent = "Cancel";
-  appendStyles(cancel, {
-    padding: "11px 16px",
-    background: "var(--clipp-surface-raised)",
-    font: "inherit",
-  });
 
   actionRow.append(scanNow, cancel);
   toolbar.append(status, actionRow);

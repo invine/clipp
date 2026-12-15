@@ -566,14 +566,18 @@ it("organizes routine settings, connections, and advanced tasks by session categ
       })
     );
   const general = render();
-  expect(general).toContain('aria-label="Settings categories"');
-  expect(general).toMatch(/aria-current="location"[^>]*>General/);
+  expect(general).not.toContain('aria-label="Settings categories"');
+  expect(general).toMatch(
+    /<button[^>]*aria-expanded="true"[^>]*data-session-focus="settings:general"/
+  );
   expect(general).toContain('data-settings-panel="general"');
   expect(general).toContain('data-settings-panel="connections"');
   expect(general).toContain('data-settings-panel="advanced"');
   session.update({ settingsCategory: "advanced" });
   const advanced = render();
-  expect(advanced).toMatch(/aria-current="location"[^>]*>Advanced/);
+  expect(advanced).toMatch(
+    /<button[^>]*aria-expanded="true"[^>]*data-session-focus="settings:advanced"/
+  );
   expect(advanced).toContain('data-settings-panel="advanced"');
   expect(advanced).toContain('data-session-focus="settings-clear"');
   expect(advanced).not.toContain("Generate new identity");
@@ -614,7 +618,6 @@ it("explains real settings groups and keeps history and sharing policies distinc
     })
   );
 
-  expect(output).toContain("Choose how this device works with Clipp.");
   expect(output).toContain("Send and receive Clips with Trusted Devices.");
   expect(output).toContain("Clipboard History");
   expect(output).toContain("Clip Sharing Lifetime");
@@ -626,20 +629,22 @@ it("explains real settings groups and keeps history and sharing policies distinc
   client.stop();
 });
 
-it("exposes compact navigation with a truthful expanded state", () => {
+it("exposes four persistent destinations and one current page", () => {
   const session = createUiSession();
-  const render = () =>
-    renderToStaticMarkup(
-      React.createElement(ClipboardApp, { ...props, session })
-    );
-
-  expect(render()).toContain('aria-label="Open navigation"');
-  expect(render()).toContain('aria-expanded="false"');
-  expect(render()).toContain('aria-controls="workspace-navigation"');
-
-  session.update({ showNav: true });
-  expect(render()).toContain('aria-label="Close navigation"');
-  expect(render()).toContain('aria-expanded="true"');
+  session.update({ destination: "relays" });
+  const output = renderToStaticMarkup(
+    React.createElement(ClipboardApp, { ...props, session })
+  );
+  const nav =
+    output.match(
+      /<nav[^>]*aria-label="Clipp destinations"[\s\S]*?<\/nav>/
+    )?.[0] ?? "";
+  expect(nav.match(/<button/g)).toHaveLength(4);
+  expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
+  expect(nav).toMatch(
+    /aria-current="page" data-session-focus="destination:relays"/
+  );
+  expect(output).not.toContain('aria-label="Open navigation"');
 });
 
 it("Links shows URL Clips from authoritative History state", () => {
@@ -677,7 +682,7 @@ it("Links shows URL Clips from authoritative History state", () => {
   );
 });
 
-it("shows only incoming pending requests on Devices in the drawer", () => {
+it("shows only incoming pending requests on Devices in navigation", () => {
   const navigation = (
     pending: ClipboardAppProps["pending"],
     waiting: NonNullable<ClipboardAppProps["waiting"]> = []

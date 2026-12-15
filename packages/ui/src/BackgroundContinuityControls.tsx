@@ -35,9 +35,10 @@ export function BackgroundContinuityControls({
     <div className="relay-settings">
       <p className="peer-sub">Experimental background continuity</p>
       <p className="peer-sub">
-        Tries to keep Clipp connected while its Android runtime is alive. Uses a
-        visible notification and extra battery. Clipboard capture requires a
-        focused Clipp window.
+        Tries to keep Clipp connected in the background while Android permits.
+        The device can sleep, and Clipp tries to reconnect when Android allows
+        network activity again. Clipboard capture requires a focused Clipp
+        window.
       </p>
       <p className="peer-sub" role="status">
         {!state.available
@@ -64,7 +65,7 @@ export function BackgroundContinuityControls({
                   "Enabling background mode",
                   () => setEnabled(true),
                   !state.backgroundEnabled
-                    ? "Enable experimental background continuity? Clipp holds a partial CPU wake lock and uses extra battery and network while Android keeps its current runtime alive. Clipboard capture still requires a focused Clipp window."
+                    ? "Enable experimental background continuity? Clipp shows a notification and tries to stay connected while Android permits. The device can sleep, and Clipp tries to reconnect when network activity resumes. Clipboard capture still requires a focused Clipp window."
                     : undefined
                 );
               }}

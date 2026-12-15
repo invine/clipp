@@ -102,7 +102,10 @@ export function createUiSession() {
     if (task?.kind === "clip-details" && task.entity)
       return { kind: "clip-details", entity: task.entity };
     if (state.destination === "settings")
-      return { kind: "settings", category: state.settingsCategory };
+      return {
+        kind: "settings",
+        category: state.settingsCategory ?? undefined,
+      };
     return { kind: state.destination };
   };
   const occupied = () =>
@@ -159,7 +162,6 @@ export function createUiSession() {
           destination: previousDestination,
           tasks,
           focusKey,
-          showNav,
           settingsCategory,
           taskNotice,
         } = state;
@@ -179,7 +181,6 @@ export function createUiSession() {
                 : task
             ),
             focusKey,
-            showNav,
             settingsCategory,
             taskNotice,
           },
@@ -194,7 +195,6 @@ export function createUiSession() {
           update({
             destination: "history",
             ...destination.context,
-            showNav: false,
           });
         else if (destination.kind === "pairing") {
           update({ destination: "devices" });
@@ -217,7 +217,6 @@ export function createUiSession() {
           update({
             destination: "devices",
             taskNotice: null,
-            showNav: false,
             focusKey: destination.entity
               ? `request:${destination.entity}`
               : "destination:devices",
@@ -235,7 +234,6 @@ export function createUiSession() {
         } else if (destination.kind === "relays")
           update({
             destination: "relays",
-            showNav: false,
             focusKey: "destination:relays",
           });
         else if (
@@ -244,14 +242,12 @@ export function createUiSession() {
         )
           update({
             destination: "relays",
-            showNav: false,
             focusKey: "destination:relays",
           });
         else if (destination.kind === "settings")
           update({
             destination: "settings",
             settingsCategory: destination.category,
-            showNav: false,
             focusKey: destination.category
               ? `settings:${destination.category}`
               : "destination:settings",
@@ -259,7 +255,6 @@ export function createUiSession() {
         else
           update({
             destination: "devices",
-            showNav: false,
             focusKey: "destination:devices",
           });
       }

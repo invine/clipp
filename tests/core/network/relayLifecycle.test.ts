@@ -27,7 +27,11 @@ function connection(address: string, peerId: string) {
   };
 }
 
-function harness(addresses: string[] = [], retryMs = 15_000) {
+function harness(
+  addresses: string[] = [],
+  retryMs = 15_000,
+  enableRendezvous = true
+) {
   let selfAddresses = addresses;
   let signedRecord: Uint8Array = Uint8Array.of(1, 2, 3);
   const listeners: any[] = [];
@@ -77,9 +81,14 @@ function harness(addresses: string[] = [], retryMs = 15_000) {
       },
     },
   };
+  const getCurrentAddresses = jest.fn(() => selfAddresses);
   const lifecycle = new RelayLifecycle(
-    { rendezvousIntervalMs: 60_000, relayReservationRetryMs: retryMs },
-    () => selfAddresses,
+    {
+      rendezvousIntervalMs: 60_000,
+      relayReservationRetryMs: retryMs,
+      enableRendezvous,
+    },
+    getCurrentAddresses,
     async () => signedRecord,
     () => undefined
   );
@@ -89,6 +98,7 @@ function harness(addresses: string[] = [], retryMs = 15_000) {
     connections,
     listeners,
     merge,
+    getCurrentAddresses,
     dispatch: (name: string, detail: any) => {
       for (const handler of events.get(name) ?? []) handler({ detail });
     },
@@ -109,6 +119,113 @@ function harness(addresses: string[] = [], retryMs = 15_000) {
 
 describe("RelayLifecycle", () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it("checks a stable reservation when it is established and again on address loss", async () => {
+    jest.useFakeTimers();
+    try {
+      const f = harness([`${relayA}/p2p-circuit/p2p/device`], 15_000, false);
+      await f.lifecycle.start(f.node, [relayA]);
+      f.getCurrentAddresses.mockClear();
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(f.getCurrentAddresses).not.toHaveBeenCalled();
+      expect(f.node.components.transportManager.listen).not.toHaveBeenCalled();
+
+      f.setSelfAddresses([]);
+      f.lifecycle.reachabilityUpdated();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(f.node.components.transportManager.listen).toHaveBeenCalledWith([
+        expect.objectContaining({ toString: expect.any(Function) }),
+      ]);
+      await f.lifecycle.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("backs off failed reservation maintenance while keeping a healthy relay registered", async () => {
+    jest.useFakeTimers();
+    try {
+      const f = harness([`${relayB}/p2p-circuit/p2p/device`]);
+      await f.lifecycle.start(f.node, [relayA, relayB]);
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      const requests = f.node.components.transportManager.listen.mock.calls;
+      expect(requests).toHaveLength(9);
+      expect(
+        requests.every(
+          ([targets]) => String(targets[0]) === `${relayA}/p2p-circuit`
+        )
+      ).toBe(true);
+      expect(register).toHaveBeenCalledWith(
+        f.node,
+        relayB,
+        "clipp",
+        Uint8Array.of(1, 2, 3),
+        expect.anything()
+      );
+      await f.lifecycle.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps a failed reservation eligible when the repair timer fires before its wall-clock deadline", async () => {
+    jest.useFakeTimers();
+    const now = jest.spyOn(Date, "now");
+    try {
+      const f = harness();
+      await f.lifecycle.start(f.node, [relayA]);
+      now.mockReturnValue(Date.now());
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(f.node.components.transportManager.listen).toHaveBeenCalledTimes(
+        1
+      );
+      now.mockRestore();
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(f.node.components.transportManager.listen).toHaveBeenCalledTimes(
+        2
+      );
+      await f.lifecycle.stop();
+    } finally {
+      now.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("coalesces repeated announcements without moving the required registration refresh", async () => {
+    jest.useFakeTimers();
+    const random = jest.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const f = harness([`${relayA}/p2p-circuit/p2p/device`]);
+      await f.lifecycle.start(f.node, [relayA]);
+      await jest.advanceTimersByTimeAsync(0);
+      for (let count = 0; count < 10; count++) {
+        f.lifecycle.reachabilityUpdated();
+        await jest.advanceTimersByTimeAsync(1_000);
+      }
+      expect(register).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(50_000);
+      expect(register).toHaveBeenCalledTimes(2);
+
+      f.setSelfAddresses([
+        `${relayA}/p2p-circuit/p2p/device`,
+        "/ip4/192.0.2.2/tcp/1234",
+      ]);
+      f.setSignedRecord(Uint8Array.of(5));
+      f.lifecycle.reachabilityUpdated();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(register).toHaveBeenLastCalledWith(
+        f.node,
+        relayA,
+        "clipp",
+        Uint8Array.of(5),
+        expect.anything()
+      );
+      await f.lifecycle.stop();
+    } finally {
+      random.mockRestore();
+      jest.useRealTimers();
+    }
+  });
 
   it("preserves a direct connection to the configured relay Peer ID", async () => {
     const { node, lifecycle, connections } = harness();

@@ -1,3 +1,7 @@
+import {
+  combineNetworkSignals,
+  networkDialOptions,
+} from "./networkActivity.js";
 import { createClipboardNode } from "./node.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { EventBus } from "./events.js";
@@ -40,6 +44,7 @@ import {
   peerDialTargets,
   type SignedPeerRecordPersistence,
 } from "./peerRecords.js";
+import type { NetworkActivity } from "./networkActivity.js";
 import { RelayLifecycle } from "./relayLifecycle.js";
 import { createManagedRelayHost } from "./managedRelayHost.js";
 import type {
@@ -76,6 +81,8 @@ export type Libp2pMessagingOptions = {
   relayAddresses?: string[];
   enableWebRTCDirect?: boolean;
   enableDCUtR?: boolean;
+  /** Report discovery to the paired connection owner instead of dialing it here. */
+  schedulePeerDiscovery?: boolean;
   onDCUtRAttempt?: (peerId: string) => void;
   dcutrTimeoutMs?: number;
   dcutrRetries?: number;
@@ -100,6 +107,15 @@ export type Libp2pMessagingOptions = {
   isPeerRevoked?(peerId: string): Promise<boolean>;
 };
 
+type PeerDialClaim = {
+  node: Libp2pNode;
+  signal?: AbortSignal;
+  joined: PeerDialClaim[];
+  queued: boolean;
+  settled: boolean;
+  accepted?: unknown;
+};
+
 type PeerConnectionDescription = {
   peerId: string | null;
   addr: string | null;
@@ -112,6 +128,7 @@ type PeerConnectionDescription = {
 class Libp2pMessagingTransport implements MessagingTransport {
   private node: Libp2pNode | null = null;
   private managedHost: ReturnType<typeof createManagedRelayHost> | null = null;
+  private readonly peerDialClaims = new Map<string, Set<PeerDialClaim>>();
   private started = false;
   private lastSelfMultiaddrsKey: string | null = null;
   private cachedSignedPeerRecord: Uint8Array | null = null;
@@ -138,6 +155,10 @@ class Libp2pMessagingTransport implements MessagingTransport {
     ReturnType<typeof setTimeout>
   >();
   private readonly discoveryDialing = new Set<string>();
+  private readonly peerDiscoveryBus = new EventBus<{
+    peerId: string;
+    targets: string[];
+  }>();
   private readonly connectedPeerIds = new Set<string>();
   private readonly observedConnectionPaths = new Map<
     string,
@@ -149,6 +170,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     addresses
   ) => addresses;
   private readonly relayLifecycle: RelayLifecycle;
+  private relayActivity: NetworkActivity = "active";
   private readonly reportPairingRejection = createPairingRejectionReporter({
     emit: (diagnostic) => log.warn(diagnostic.event, diagnostic),
   });
@@ -196,6 +218,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
       enableWebRTCDirect: this.opts.enableWebRTCDirect,
       enableDCUtR: this.opts.enableDCUtR,
       onDCUtRAttempt: this.opts.onDCUtRAttempt,
+      canUpgradeRelayConnection: () => this.relayActivity === "active",
       dcutrTimeoutMs: this.opts.dcutrTimeoutMs,
       dcutrRetries: this.opts.dcutrRetries,
       enableTcp: this.opts.enableTcp,
@@ -303,11 +326,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
     onConnectionClosed?: Parameters<typeof createManagedRelayHost>[2]
   ): ReturnType<typeof createManagedRelayHost> {
     if (!this.node || !this.started) throw new Error("messaging_not_started");
-    return (this.managedHost ??= createManagedRelayHost(
-      this.node,
-      () => this.getSignedPeerRecord(),
-      onConnectionClosed
-    ));
+    if (!this.managedHost) {
+      this.managedHost = createManagedRelayHost(
+        this.node,
+        () => this.getSignedPeerRecord(),
+        onConnectionClosed
+      );
+      this.managedHost.setActivity(this.relayActivity);
+    }
+    return this.managedHost;
+  }
+
+  setRelayActivity(activity: NetworkActivity): void {
+    this.relayActivity = activity;
+    this.relayLifecycle.setActivity(activity);
+    this.managedHost?.setActivity(activity);
   }
 
   /** Restricts circuit routes to relays currently owned by the runtime controller. */
@@ -508,6 +541,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
   async connect(
     target: string,
+    signal?: AbortSignal,
     trigger: NetworkTrigger = "requested"
   ): Promise<void> {
     if (!this.node || !this.started) {
@@ -522,7 +556,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       throw new Error("invalid_target");
     }
 
+    const node = this.node;
     const peerId = await this.targetPeerId(target);
+    const assertEligible = async () => {
+      if (
+        signal &&
+        peerId &&
+        this.opts.isPeerKnown &&
+        !(await this.opts.isPeerKnown(peerId))
+      )
+        throw new Error("peer_not_active");
+      signal?.throwIfAborted();
+      if (!this.started || this.node !== node)
+        throw new Error("messaging_not_started");
+    };
+    await assertEligible();
     const targetPath = connectionPathForAddr(target);
     const dialContext = {
       peerId,
@@ -551,6 +599,79 @@ class Libp2pMessagingTransport implements MessagingTransport {
       return;
     }
 
+    const dial = async (
+      address: Parameters<Libp2pNode["dial"]>[0],
+      force = false
+    ) => {
+      await assertEligible();
+      const existingConnections = new Set(node.getConnections());
+      const claim: PeerDialClaim = {
+        node,
+        signal,
+        joined: [],
+        queued: false,
+        settled: false,
+      };
+      const claims = peerId
+        ? (this.peerDialClaims.get(peerId) ?? new Set<PeerDialClaim>())
+        : undefined;
+      if (peerId && claims) {
+        claims.add(claim);
+        this.peerDialClaims.set(peerId, claims);
+      }
+      let reused = false;
+      try {
+        return await log.observeConnectionDial(trigger, async () => {
+          const connection = await node.dial(address, {
+            ...this.dialOptions(signal),
+            force,
+            onProgress(event: { type: string }) {
+              if (event.type === "dial-queue:add-to-dial-queue")
+                claim.queued = true;
+              if (event.type === "dial-queue:already-connected") reused = true;
+              if (event.type === "dial-queue:already-in-dial-queue") {
+                reused = true;
+                for (const owner of claims ?? []) {
+                  if (owner.node === node && owner.queued)
+                    owner.joined.push(claim);
+                }
+              }
+            },
+          });
+          try {
+            await assertEligible();
+            assertDialedPeer(connection, peerId);
+            claim.accepted = connection;
+            return connection;
+          } catch (error) {
+            const stillShared =
+              signal?.aborted &&
+              error === signal.reason &&
+              this.started &&
+              this.node === node &&
+              claim.joined.some(
+                (reader) =>
+                  !reader.signal?.aborted &&
+                  (!reader.settled || reader.accepted === connection)
+              );
+            if (
+              !reused &&
+              !stillShared &&
+              !existingConnections.has(connection) &&
+              connection.direction !== "inbound" &&
+              !connection.streams?.length
+            )
+              await connection.close?.().catch(() => undefined);
+            throw error;
+          }
+        });
+      } finally {
+        claim.settled = true;
+        claims?.delete(claim);
+        if (peerId && claims?.size === 0) this.peerDialClaims.delete(peerId);
+      }
+    };
+
     let dialedConnection: any;
     if (target.startsWith("/")) {
       if (!this.eligibleDialAddresses([target]).includes(target)) {
@@ -561,11 +682,10 @@ class Libp2pMessagingTransport implements MessagingTransport {
         );
         throw new Error("no_eligible_address");
       }
-      const address = ensureLegacyMultiaddrApi(multiaddr(target));
-      dialedConnection = await this.dialPeer(address, trigger, peerId, {
-        ...this.dialOptions(),
-        force: existing?.hasRelay === true && targetPath === "direct",
-      });
+      dialedConnection = await dial(
+        ensureLegacyMultiaddrApi(multiaddr(target)),
+        existing?.hasRelay === true && targetPath === "direct"
+      );
       this.observePeerConnection(dialedConnection, "dial result", dialContext);
       if (peerId)
         this.logPeerConnectionSnapshot(peerId, "dial completed", dialContext);
@@ -573,7 +693,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     }
 
     const peerIdObject = await peerIdObjectForTarget(target);
-    const storedPeer = await this.node.peerStore
+    const storedPeer = await node.peerStore
       ?.get?.(peerIdObject)
       .catch(() => undefined);
     const allStoredTargets = (storedPeer?.addresses ?? [])
@@ -595,11 +715,10 @@ class Libp2pMessagingTransport implements MessagingTransport {
     let lastError: unknown;
     for (const storedTarget of storedTargets) {
       try {
-        const address = ensureLegacyMultiaddrApi(multiaddr(storedTarget));
-        dialedConnection = await this.dialPeer(address, trigger, peerId, {
-          ...this.dialOptions(),
-          force: true,
-        });
+        dialedConnection = await dial(
+          ensureLegacyMultiaddrApi(multiaddr(storedTarget)),
+          true
+        );
         break;
       } catch (error) {
         lastError = error;
@@ -615,34 +734,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
         throw new Error("no_eligible_address");
       }
       if (storedTargets.length > 0 && lastError) throw lastError;
-      dialedConnection = await this.dialPeer(
-        peerIdObject,
-        trigger,
-        peerId,
-        this.dialOptions()
-      );
+      dialedConnection = await dial(peerIdObject);
     }
-    assertDialedPeer(dialedConnection, peerId);
     this.observePeerConnection(dialedConnection, "dial result", dialContext);
     if (peerId)
       this.logPeerConnectionSnapshot(peerId, "dial completed", dialContext);
-  }
-
-  private dialPeer(
-    target:
-      | Awaited<ReturnType<typeof peerIdObjectForTarget>>
-      | ReturnType<typeof multiaddr>,
-    trigger: NetworkTrigger,
-    peerId: string | null,
-    options: ReturnType<Libp2pMessagingTransport["dialOptions"]> & {
-      force?: boolean;
-    }
-  ) {
-    return log.observeConnectionDial(
-      trigger,
-      () => this.node.dial(target, options),
-      (connection) => assertDialedPeer(connection, peerId)
-    );
   }
 
   async disconnect(peerId: string): Promise<void> {
@@ -678,6 +774,38 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
   onPeerDisconnected(cb: (peerId: string) => void): void {
     this.disconnectBus.on(cb);
+  }
+
+  subscribePeerReachability(cb: (peerId: string) => void): () => void {
+    const unsubscribeConnect = this.connectBus.on(cb);
+    const unsubscribeDisconnect = this.disconnectBus.on(cb);
+    return () => {
+      unsubscribeConnect();
+      unsubscribeDisconnect();
+    };
+  }
+
+  subscribePeerDiscovery(
+    cb: (peerId: string, targets: string[]) => void
+  ): () => void {
+    return this.peerDiscoveryBus.on(({ peerId, targets }) =>
+      cb(peerId, targets)
+    );
+  }
+
+  subscribeRelayReachability(cb: (peerIds: string[]) => void): () => void {
+    const publish = (addrs: string[]) => {
+      cb(
+        dedupeStrings(
+          addrs.flatMap((addr) => {
+            const id = addr.match(/\/p2p\/([^/]+)\/p2p-circuit(?:\/|$)/)?.[1];
+            return id ? [id] : [];
+          })
+        )
+      );
+    };
+    publish(this.selfMultiaddrs());
+    return this.selfPeerUpdateBus.on(publish);
   }
 
   onRelayConnectionChanged(cb: () => void): void {
@@ -994,31 +1122,46 @@ class Libp2pMessagingTransport implements MessagingTransport {
     await this.peerRecordWrite;
   }
 
-  async refreshPeerRecord(peerId: string): Promise<void> {
+  async refreshPeerRecord(peerId: string, signal?: AbortSignal): Promise<void> {
     if (!this.node || !this.started) throw new Error("messaging_not_started");
-    if (await this.opts.isPeerRevoked?.(peerId))
+    if (signal && this.opts.isPeerKnown) {
+      if (!(await this.opts.isPeerKnown(peerId)))
+        throw new Error("peer_not_active");
+    } else if (await this.opts.isPeerRevoked?.(peerId)) {
       throw new Error("revoked_peer");
+    }
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(
+      this.opts.rendezvousTimeoutMs ?? this.opts.dialTimeoutMs ?? 12_000
+    );
     const managedRecord = await this.managedHost?.lookupPeer(
       peerId,
-      AbortSignal.timeout(
-        this.opts.rendezvousTimeoutMs ?? this.opts.dialTimeoutMs ?? 12_000
-      )
+      combineNetworkSignals(signal, timeout) ?? timeout
     );
+    signal?.throwIfAborted();
     if (managedRecord) {
       await this.importSignedPeerRecord(peerId, managedRecord);
       return;
     }
-    await this.relayLifecycle.lookupPeer(peerId, async (peer, record) => {
-      try {
-        await this.importSignedPeerRecord(peer, record);
-        return true;
-      } catch {
-        log.debug("Rendezvous lookup returned an invalid Signed Peer Record", {
-          peerId,
-        });
-        return false;
-      }
-    });
+    await this.relayLifecycle.lookupPeer(
+      peerId,
+      async (peer, record) => {
+        signal?.throwIfAborted();
+        try {
+          await this.importSignedPeerRecord(peer, record);
+          return true;
+        } catch {
+          log.debug(
+            "Rendezvous lookup returned an invalid Signed Peer Record",
+            {
+              peerId,
+            }
+          );
+          return false;
+        }
+      },
+      signal
+    );
   }
 
   private async openStream(protocol: string, target: string): Promise<any> {
@@ -1071,12 +1214,19 @@ class Libp2pMessagingTransport implements MessagingTransport {
       return;
     }
 
+    if (this.opts.schedulePeerDiscovery) {
+      const routes = targets.filter((target) => target.startsWith("/"));
+      if (routes.length)
+        this.peerDiscoveryBus.emit({ peerId, targets: routes });
+      return;
+    }
+
     this.discoveryDialing.add(peerId);
     log.debug("Discovered peer", { peerId, targets });
     try {
       for (const target of targets) {
         try {
-          await this.connect(target, "discovery");
+          await this.connect(target, undefined, "discovery");
           return;
         } catch (err: any) {
           log.debug("Discovered peer dial failed", {
@@ -1098,20 +1248,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
     return this.dialOptions();
   }
 
-  private dialOptions(): {
+  private dialOptions(signal?: AbortSignal): {
     runOnLimitedConnection: true;
     signal?: AbortSignal;
   } {
-    const dialTimeoutMs = this.opts.dialTimeoutMs ?? 12_000;
-    const supportsTimeout =
-      typeof AbortSignal !== "undefined" &&
-      typeof (AbortSignal as any).timeout === "function";
-    return {
-      runOnLimitedConnection: true,
-      ...(supportsTimeout
-        ? { signal: (AbortSignal as any).timeout(dialTimeoutMs) }
-        : {}),
-    };
+    return networkDialOptions(signal, this.opts.dialTimeoutMs);
   }
 
   private async targetPeerId(target: string): Promise<string | null> {
@@ -1665,6 +1806,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
       const key = [...unique].sort().join("\n");
       if (key === this.lastSelfMultiaddrsKey) return;
       this.lastSelfMultiaddrsKey = key;
+      this.managedHost?.reachabilityUpdated(unique);
       this.selfPeerUpdateBus.emit(unique);
     } catch {
       // ignore
@@ -1711,7 +1853,7 @@ export function createLibp2pMessagingTransport(
 ): StreamingMessagingTransport &
   Pick<
     Libp2pMessagingTransport,
-    "managedRelayHost" | "setEligibleDialAddresses"
+    "managedRelayHost" | "setEligibleDialAddresses" | "setRelayActivity"
   > {
   return new Libp2pMessagingTransport(options);
 }

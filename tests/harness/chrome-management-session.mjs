@@ -1,3 +1,4 @@
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -276,18 +277,17 @@ queueMicrotask(()=>callback?.(reply));}}};`,
     .getByRole("button", { name: "Cancel name edit", exact: true })
     .click();
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel("Appearance", { exact: true }).selectOption("dark");
+  await openSettingsSection(page, "Appearance");
+  await themeChoice(page, "dark").click();
   await page.waitForFunction(() => fixture.settings.state.theme === "dark");
+  await openSettingsSection(page, "General");
   await page
     .getByLabel("Keep unpinned history", { exact: true })
     .selectOption("604800000");
   await page.waitForFunction(
     () => fixture.settings.state.localRetentionMs === 604800000
   );
-  await page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Advanced", exact: true })
-    .click();
+  await openSettingsSection(page, "Advanced");
   await page
     .getByLabel("Clip Sharing Lifetime", { exact: true })
     .selectOption("3600000");

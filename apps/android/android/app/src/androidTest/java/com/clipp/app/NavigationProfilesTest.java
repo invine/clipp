@@ -87,7 +87,6 @@ public final class NavigationProfilesTest {
     private static final String QUERY = "document.querySelector('input[aria-label=\"Search history\"]')";
     private static final String NAME = "document.querySelector('input[aria-label=\"Device Name\"]')";
     private static final String PAIR = "document.querySelector('textarea[aria-label=\"Pairing text\"]')";
-    private static final String APPEARANCE = "document.querySelector('select[aria-label=\"Appearance\"]')";
     private static final String DIALOG = "document.querySelector('[role=dialog][aria-modal=true]')";
     private static final String NAME_ERROR = "Device Name must contain 1–64 characters without control or line breaks. Edit and Save again.";
     private static final String PAIR_ERROR = "Invalid pairing payload. Edit the text and try again.";
@@ -336,7 +335,8 @@ public final class NavigationProfilesTest {
         captureStage("persisted-first-ready", "document.querySelector('.app-shell')", false);
         assertNull("Initial native observation must not hide an observer error", firstDrawError.get());
         assertNotNull("Initial native draw observation required", firstDraw.get());
-        destination("settings"); awaitUi("authoritative persisted choice", "(" + APPEARANCE + ")?.value==='dark'&&!(" + APPEARANCE + ").disabled");
+        destination("settings"); web.openSettingsSection("Appearance");
+        awaitUi("authoritative persisted choice", "(" + web.button("Dark") + ")?.getAttribute('aria-pressed') === 'true'");
         prepareQueryScope(); createNameError(); assertPalette("dark", false); assertImeFieldAndFinalActions();
         prepareThemeNameCapture(); captureStage("local-name-error", NAME, false);
         observe("reopened-dark-native-task-no-draft-continuity-claim"); closeNameRetaining(); completeJourney();
@@ -1152,15 +1152,11 @@ public final class NavigationProfilesTest {
 
     private void setAppearance(String value) throws Exception {
         assertTrue("Only public three-mode Appearance", value.equals("system") || value.equals("light") || value.equals("dark"));
-        destination("settings"); awaitUi("authoritative appearance ready", "!!(" + APPEARANCE + ")&&!(" + APPEARANCE + ").disabled&&!(" + APPEARANCE + ").hasAttribute('aria-busy')");
-        tap(APPEARANCE);
-        // Actual Android select dialog keyboard input, never select.value/change mutation.
-        for (int i = 0; i < 3; i++) key(KeyEvent.KEYCODE_DPAD_UP);
-        int down = value.equals("system") ? 0 : value.equals("light") ? 1 : 2;
-        for (int i = 0; i < down; i++) key(KeyEvent.KEYCODE_DPAD_DOWN);
-        key(KeyEvent.KEYCODE_ENTER);
-        awaitUi("actual persisted Appearance selection", "(" + APPEARANCE + ")?.value===" + JSONObject.quote(value)
-            + "&&!(" + APPEARANCE + ").hasAttribute('aria-busy')&&document.documentElement.dataset.clippTheme===" + JSONObject.quote(value));
+        destination("settings"); web.openSettingsSection("Appearance");
+        String choice = web.button(value.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + value.substring(1));
+        awaitUi("authoritative appearance ready", "!!(" + choice + ") && !(" + choice + ").hasAttribute('aria-busy')");
+        tap(choice);
+        awaitUi("actual persisted Appearance selection", "(" + choice + ")?.getAttribute('aria-pressed') === 'true' && !(" + choice + ").hasAttribute('aria-busy') && document.documentElement.dataset.clippTheme===" + JSONObject.quote(value));
         assertPalette(value, nativeGeometry().getBoolean("systemDark"));
     }
 

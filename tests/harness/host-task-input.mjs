@@ -1,3 +1,4 @@
+import { openSettingsSection } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -95,10 +96,7 @@ try {
   );
   if (!process.argv.includes("--qr-only")) {
     await nav.getByRole("button", { name: "Settings", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "Settings categories" })
-      .getByRole("button", { name: "Advanced", exact: true })
-      .click();
+    await openSettingsSection(page, "Advanced");
     await page
       .getByRole("button", { name: "Clear all local history", exact: true })
       .click();
@@ -309,10 +307,7 @@ try {
     "browser Tab/Shift-Tab crosses the actual Issues Technical details summary and opens retained Pairing input"
   );
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Advanced", exact: true })
-    .click();
+  await openSettingsSection(page, "Advanced");
   await page
     .getByRole("button", { name: "Clear all local history", exact: true })
     .click();

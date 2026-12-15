@@ -14,6 +14,7 @@ export type RendezvousRecord = { peer: string; signedPeerRecord: Uint8Array };
 export type RendezvousOptions = {
   timeoutMs?: number;
   dialOptions?: any;
+  signal?: AbortSignal;
   log?: (...args: any[]) => void;
 };
 
@@ -41,18 +42,32 @@ async function writeJson(stream: any, obj: any) {
 function getStreamIterable(stream: any): AsyncIterable<any> | undefined {
   if (!stream) return undefined;
   if (typeof stream[Symbol.asyncIterator] === "function") return stream;
-  if (stream.source && typeof stream.source[Symbol.asyncIterator] === "function") return stream.source;
-  if (stream.stream && typeof stream.stream[Symbol.asyncIterator] === "function") return stream.stream;
+  if (
+    stream.source &&
+    typeof stream.source[Symbol.asyncIterator] === "function"
+  )
+    return stream.source;
+  if (
+    stream.stream &&
+    typeof stream.stream[Symbol.asyncIterator] === "function"
+  )
+    return stream.stream;
   return undefined;
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("rendezvous_timeout")), timeoutMs);
+        timer = setTimeout(
+          () => reject(new Error("rendezvous_timeout")),
+          timeoutMs
+        );
       }),
     ]);
   } finally {
@@ -175,7 +190,16 @@ export async function lookupRendezvousPeer(
     typeof logOrOptions === "function" ? { log: logOrOptions } : logOrOptions;
   const log = options.log ?? (() => {});
   let stream: any;
+  const abort = () => {
+    try {
+      stream?.abort?.(new Error("rendezvous_cancelled"));
+    } catch {
+      // The stream may have closed as cancellation arrived.
+    }
+  };
+  const signal = options.signal;
   try {
+    signal?.throwIfAborted();
     const relayMa = asMultiaddr(relay);
     const records = await observeRendezvousRequest(
       "Rendezvous exact lookup",
@@ -188,11 +212,14 @@ export async function lookupRendezvousPeer(
             options.dialOptions
           )
         );
+        signal?.throwIfAborted();
+        signal?.addEventListener("abort", abort, { once: true });
         await writeJson(stream, { action: "lookup", topic, peerId });
         const msg = await readJsonResponse(
           stream,
           options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS
         );
+        signal?.throwIfAborted();
         if (msg?.ok !== true) return null;
         if (msg.record === undefined) return [];
         if (
@@ -213,6 +240,7 @@ export async function lookupRendezvousPeer(
   } catch (err: any) {
     log("[rendezvous] list failed", err?.message || err);
   } finally {
+    signal?.removeEventListener("abort", abort);
     await closeStream(stream);
   }
   return [];
@@ -224,12 +252,24 @@ export async function unregisterFromRendezvous(
   topic: string,
   logOrOptions: ((...args: any[]) => void) | RendezvousOptions = () => {}
 ): Promise<boolean> {
-  const options: RendezvousOptions = typeof logOrOptions === "function" ? { log: logOrOptions } : logOrOptions;
+  const options: RendezvousOptions =
+    typeof logOrOptions === "function" ? { log: logOrOptions } : logOrOptions;
   let stream: any;
   try {
-    stream = guardMessageStream(await node.dialProtocol(asMultiaddr(relay), CLIPP_RENDEZVOUS_PROTOCOL, options.dialOptions));
+    stream = guardMessageStream(
+      await node.dialProtocol(
+        asMultiaddr(relay),
+        CLIPP_RENDEZVOUS_PROTOCOL,
+        options.dialOptions
+      )
+    );
     await writeJson(stream, { action: "unregister", topic });
-    return !!(await readJsonResponse(stream, options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS))?.ok;
+    return !!(
+      await readJsonResponse(
+        stream,
+        options.timeoutMs ?? DEFAULT_RENDEZVOUS_TIMEOUT_MS
+      )
+    )?.ok;
   } catch {
     return false;
   } finally {

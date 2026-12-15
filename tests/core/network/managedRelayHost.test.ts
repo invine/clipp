@@ -440,7 +440,7 @@ describe("configured reservation renewal", () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  async function fixture() {
+  async function fixture(leaseMs = 10_000) {
     const callbacks = new Map<string, Set<(event: any) => void>>();
     const store = {
       addEventListener(name: string, callback: (event: any) => void) {
@@ -471,7 +471,7 @@ describe("configured reservation renewal", () => {
         async *[Symbol.asyncIterator]() {
           yield framed({
             ok: true,
-            leaseExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+            leaseExpiresAt: new Date(Date.now() + leaseMs).toISOString(),
           });
         },
       }),
@@ -545,6 +545,35 @@ describe("configured reservation renewal", () => {
     };
   }
 
+  it("reports expired and renewed registration across a network interruption", async () => {
+    const f = await fixture();
+    const statuses: boolean[] = [];
+    const stop = f.owned.observeRegistration?.(() => {
+      statuses.push((f.owned.registrationExpiresAt ?? Infinity) > Date.now());
+    });
+    try {
+      await f.host.register(
+        f.owned,
+        Uint8Array.of(1),
+        2,
+        new AbortController().signal
+      );
+      expect(f.owned.registrationExpiresAt).toBe(Date.now() + 10_000);
+      f.host.setActivity("suspended");
+      await jest.advanceTimersByTimeAsync(11_000);
+      expect(f.payloads).toHaveLength(1);
+      f.host.setActivity("quiet");
+      expect(statuses).toEqual([false]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(statuses).toEqual([false, true]);
+      expect(f.payloads).toHaveLength(2);
+    } finally {
+      stop?.();
+      await f.handle.release();
+      await f.owned.close();
+    }
+  });
+
   it("restores advertised addresses only for its authenticated connection and detaches on release", async () => {
     const f = await fixture();
     f.remove();
@@ -575,6 +604,37 @@ describe("configured reservation renewal", () => {
     await f.handle.release();
     await jest.advanceTimersByTimeAsync(30_000);
     expect(f.payloads).toHaveLength(2);
+  });
+
+  it("republishes changed reachability once even before registration is due", async () => {
+    const f = await fixture(300_000);
+    await f.host.register(
+      f.owned,
+      Uint8Array.of(1),
+      2,
+      new AbortController().signal
+    );
+    const changed = [...f.addresses(), "/ip4/192.0.2.1/tcp/1234"];
+    f.host.reachabilityUpdated(changed);
+    f.host.reachabilityUpdated([...changed].reverse());
+    await jest.advanceTimersByTimeAsync(0);
+    expect(f.payloads).toHaveLength(2);
+    await f.handle.release();
+  });
+
+  it("uses the advertised lease to reduce registration traffic while keeping a live reservation", async () => {
+    const f = await fixture(300_000);
+    await f.host.register(
+      f.owned,
+      Uint8Array.of(1),
+      2,
+      new AbortController().signal
+    );
+    await jest.advanceTimersByTimeAsync(3_600_000);
+    expect(f.payloads).toHaveLength(31);
+    expect(f.raw.close).not.toHaveBeenCalled();
+    expect(f.addresses()).toHaveLength(1);
+    await f.handle.release();
   });
 
   it("closes lost reservation ownership after the renewal grace period", async () => {

@@ -1,4 +1,5 @@
 import * as log from "../logger.js";
+import { canAttemptNetwork, type NetworkActivity } from "./networkActivity.js";
 import { RelayAccessError } from "./managedRelayTokens.js";
 import type {
   RelayIncidentContext,
@@ -238,6 +239,8 @@ export type ManagedRelayConnection = {
   verifiedPeerId: string;
   address?: string;
   initialAuthDeadlineMs?: number;
+  readonly registrationExpiresAt?: number;
+  observeRegistration?(listener: () => void): () => void;
   close(): Promise<void>;
 };
 export type ManagedRelayReservation = {
@@ -364,6 +367,7 @@ type Entry = {
   generation: number;
   controller: AbortController;
   connection?: ManagedRelayConnection;
+  stopRegistrationObservation?: () => void;
   reservation?: ManagedRelayReservation;
   rendezvousStatus?: "connecting" | "degraded" | "ready";
   rendezvousReason?: string;
@@ -375,13 +379,19 @@ type Entry = {
     warning?: string;
   };
   renewTimer?: ReturnType<typeof setTimeout>;
+  renewAt?: number;
   authExpiryTimer?: ReturnType<typeof setTimeout>;
   authExpiresAt?: number;
   discoveryTimer?: ReturnType<typeof setTimeout>;
+  discoveryAt?: number;
+  discoveryFlight?: Promise<void>;
+  discoveryAttempt: number;
   setupFlight?: Promise<void>;
+  repairFlight?: Promise<void>;
   cleanupFlight?: Promise<void>;
   attempt: number;
   retryAt: number;
+  minimumRetryAt: number;
   document?: DiscoveryDocument;
   renewFlight?: Promise<void>;
   incidentAttempt?: string;
@@ -398,7 +408,9 @@ const DEADLINES = {
 // difference between clocks, while retaining at most one minute locally.
 const DISCOVERY_MAX_LIFETIME_MS = 60_000;
 const DISCOVERY_CLOCK_TOLERANCE_MS = 5_000;
+const MAINTENANCE_RETRY = [5_000, 15_000, 30_000, 60_000, 300_000, 900_000];
 const RETRY = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+const REPAIR_RETRY = [...RETRY, 60_000, 300_000, 900_000];
 
 /** Shared managed-relay orchestration. The adapter owns the one existing host and all platform storage. */
 export class ManagedRelayController {
@@ -408,6 +420,7 @@ export class ManagedRelayController {
   private setupActive = 0;
   private readonly setupQueue: Array<() => void> = [];
   private stopped = false;
+  private activity: NetworkActivity = "active";
   private readonly desired = new Map<string, RelayConfiguration>();
   private readonly cleanupByKey = new Map<string, Promise<void>>();
   private readonly cleanupByEndpoint = new Map<string, Promise<void>>();
@@ -417,8 +430,84 @@ export class ManagedRelayController {
     private readonly now: () => number = Date.now
   ) {}
 
+  setActivity(activity: NetworkActivity): void {
+    if (activity === this.activity) return;
+    const wasAvailable = canAttemptNetwork(this.activity);
+    this.activity = activity;
+    for (const entry of this.entries.values()) {
+      this.armDiscoveryRefresh(entry);
+      if (!canAttemptNetwork(activity)) {
+        if (entry.retryTimer) clearTimeout(entry.retryTimer);
+        if (entry.authRetry.retryTimer)
+          clearTimeout(entry.authRetry.retryTimer);
+        entry.retryTimer = undefined;
+        entry.authRetry.retryTimer = undefined;
+      } else if (!wasAvailable) {
+        this.resumeEntry(entry);
+      }
+    }
+  }
+
+  private resumeEntry(entry: Entry): void {
+    if (
+      entry.connection &&
+      entry.authExpiresAt !== undefined &&
+      entry.authExpiresAt <= this.now()
+    ) {
+      void this.connectionLost(entry.config.key, entry.connection);
+      return;
+    }
+    if (entry.connection) {
+      if (entry.authRetry.retryAt) {
+        this.scheduleRetry(
+          entry,
+          () => this.refreshSession(entry.config.key),
+          entry.authRetry
+        );
+      } else if (entry.renewAt !== undefined && entry.renewAt <= this.now()) {
+        void this.renew(entry, true);
+      }
+      if (entry.rendezvousStatus !== "degraded") return;
+    } else if (entry.state.status === "login_needed" || entry.cleanupFlight) {
+      return;
+    }
+    const wasRefused = entry.state.status === "refused";
+    entry.retryAt = wasRefused
+      ? entry.retryAt
+      : Math.max(
+          entry.minimumRetryAt,
+          entry.connection ? 0 : entry.authRetry.retryAt
+        );
+    this.scheduleRetry(entry, () =>
+      entry.connection
+        ? this.repairRendezvous(entry)
+        : this.retry(entry.config.key)
+    );
+  }
+
   states(): RelayState[] {
-    return [...this.entries.values()].map(({ state }) => ({ ...state }));
+    return [...this.entries.values()].map((entry) => {
+      const { state, authExpiresAt, connection } = entry;
+      if (
+        connection &&
+        authExpiresAt !== undefined &&
+        authExpiresAt <= this.now() &&
+        (state.status === "ready" || state.status === "degraded")
+      )
+        return { ...state, status: "connecting" };
+      const registrationExpiresAt = connection?.registrationExpiresAt;
+      if (
+        registrationExpiresAt !== undefined &&
+        registrationExpiresAt <= this.now() &&
+        state.status === "ready"
+      )
+        return {
+          ...state,
+          status: "degraded",
+          reason: "rendezvous_registration_expired",
+        };
+      return { ...state };
+    });
   }
   configurations(): RelayConfiguration[] {
     return [...this.entries.values()].map(({ config }) =>
@@ -582,6 +671,7 @@ export class ManagedRelayController {
     }
   }
   private setup(entry: Entry): Promise<void> {
+    if (!canAttemptNetwork(this.activity)) return Promise.resolve();
     if (entry.setupFlight) return entry.setupFlight;
     const flight = this.setupSlot(() => this.attempt(entry));
     entry.setupFlight = flight;
@@ -591,12 +681,18 @@ export class ManagedRelayController {
     return flight;
   }
   private clearTimers(entry: Entry): void {
+    entry.stopRegistrationObservation?.();
+    entry.stopRegistrationObservation = undefined;
     if (entry.retryTimer) clearTimeout(entry.retryTimer);
     if (entry.authRetry.retryTimer) clearTimeout(entry.authRetry.retryTimer);
     entry.authRetry.retryTimer = undefined;
     if (entry.renewTimer) clearTimeout(entry.renewTimer);
     if (entry.authExpiryTimer) clearTimeout(entry.authExpiryTimer);
     if (entry.discoveryTimer) clearTimeout(entry.discoveryTimer);
+    entry.discoveryFlight = undefined;
+    entry.repairFlight = undefined;
+    entry.discoveryAt = undefined;
+    entry.renewAt = undefined;
     entry.retryTimer =
       entry.renewTimer =
       entry.authExpiryTimer =
@@ -641,11 +737,12 @@ export class ManagedRelayController {
         await entry.setupFlight;
         if (connection) {
           try {
-            await this.deadline(
-              DEADLINES.rendezvous,
-              new AbortController().signal,
-              (signal) => this.adapter.unregister(connection, signal)
-            );
+            if (canAttemptNetwork(this.activity))
+              await this.deadline(
+                DEADLINES.rendezvous,
+                new AbortController().signal,
+                (signal) => this.adapter.unregister(connection, signal)
+              );
           } catch {
             /* cleanup best effort */
           }
@@ -706,6 +803,8 @@ export class ManagedRelayController {
       controller: new AbortController(),
       attempt: 0,
       retryAt: 0,
+      discoveryAttempt: 0,
+      minimumRetryAt: 0,
       authRetry: { attempt: 0, retryAt: 0 },
     };
     this.entries.set(key, entry);
@@ -773,6 +872,8 @@ export class ManagedRelayController {
     const reservation = entry.reservation;
     entry.connection = undefined;
     entry.reservation = undefined;
+    if (entry.state.status !== "login_needed")
+      this.emit(entry, { status: "connecting" });
     const cleanup = (async () => {
       await reservation?.release().catch(() => undefined);
       await owned.close().catch(() => undefined);
@@ -839,7 +940,8 @@ export class ManagedRelayController {
   async retry(key: string): Promise<void> {
     const entry = this.entries.get(key);
     if (!entry) throw new Error("relay_not_found");
-    if (entry.state.status === "ready") return;
+    if (!canAttemptNetwork(this.activity) || entry.state.status === "ready")
+      return;
     if (
       entry.connection &&
       entry.config.kind === "managed" &&
@@ -863,8 +965,17 @@ export class ManagedRelayController {
     }
     await this.setup(entry);
   }
+  private checkNetworkActivity(): void {
+    if (!canAttemptNetwork(this.activity))
+      throw new Error("network_unavailable");
+  }
   private async attempt(entry: Entry): Promise<void> {
-    if (this.stopped || this.entries.get(entry.config.key) !== entry) return;
+    if (
+      !canAttemptNetwork(this.activity) ||
+      this.stopped ||
+      this.entries.get(entry.config.key) !== entry
+    )
+      return;
     const generation = ++entry.generation;
     entry.controller.abort();
     entry.controller = new AbortController();
@@ -883,6 +994,7 @@ export class ManagedRelayController {
       if (entry.config.kind === "managed") {
         accessToken = await this.token(entry);
         if (!this.current(entry, generation)) return;
+        this.checkNetworkActivity();
         if (!accessToken) {
           this.loginNeeded(entry, "credential_missing");
           return;
@@ -907,7 +1019,6 @@ export class ManagedRelayController {
           if (!this.current(entry, generation)) return;
           document = this.validateDocument(document);
           entry.document = document;
-          this.scheduleDiscoveryRefresh(entry, document.validUntil);
         }
         peerId = document.relay.peerId;
         addresses = document.relay.addresses;
@@ -950,6 +1061,18 @@ export class ManagedRelayController {
         return;
       }
       entry.connection = connection;
+      entry.stopRegistrationObservation = connection.observeRegistration?.(
+        () => {
+          if (
+            this.current(entry, generation) &&
+            entry.connection === connection
+          )
+            this.notify();
+        }
+      );
+      entry.discoveryAttempt = 0;
+      entry.discoveryAt = entry.document?.validUntil;
+      this.armDiscoveryRefresh(entry);
       entry.rendezvousStatus = "connecting";
       entry.rendezvousReason = undefined;
       entry.authFailure = undefined;
@@ -982,26 +1105,48 @@ export class ManagedRelayController {
       this.failure(entry, error, entry.connection === connection);
     }
   }
-  private scheduleDiscoveryRefresh(entry: Entry, at: number): void {
+  private armDiscoveryRefresh(entry: Entry): void {
     if (entry.discoveryTimer) clearTimeout(entry.discoveryTimer);
-    entry.discoveryTimer = setTimeout(
+    entry.discoveryTimer = undefined;
+    if (
+      this.activity !== "active" ||
+      this.stopped ||
+      !entry.connection ||
+      entry.discoveryAt === undefined ||
+      entry.discoveryFlight
+    )
+      return;
+    const generation = entry.generation;
+    const timer = setTimeout(
       () => {
-        void this.refreshDiscovery(entry);
+        if (entry.discoveryTimer !== timer || !this.current(entry, generation))
+          return;
+        entry.discoveryTimer = undefined;
+        const flight = this.refreshDiscovery(entry);
+        entry.discoveryFlight = flight;
+        void flight.finally(() => {
+          if (entry.discoveryFlight !== flight) return;
+          entry.discoveryFlight = undefined;
+          if (this.current(entry, generation)) this.armDiscoveryRefresh(entry);
+        });
       },
-      Math.max(0, at - this.now())
+      Math.ceil(Math.max(0, entry.discoveryAt - this.now()))
     );
+    entry.discoveryTimer = timer;
   }
   private async refreshDiscovery(entry: Entry): Promise<void> {
     if (
       entry.config.kind !== "managed" ||
       this.entries.get(entry.config.key) !== entry ||
+      this.activity !== "active" ||
       this.stopped
     )
       return;
     const generation = entry.generation;
     try {
       const token = await this.token(entry);
-      if (!this.current(entry, generation)) return;
+      if (!this.current(entry, generation) || this.activity !== "active")
+        return;
       if (!token) {
         throw new RelayAccessError("credential_missing");
       }
@@ -1019,7 +1164,8 @@ export class ManagedRelayController {
       if (!this.current(entry, generation)) return;
       document = this.validateDocument(document);
       entry.document = document;
-      this.scheduleDiscoveryRefresh(entry, document.validUntil);
+      entry.discoveryAttempt = 0;
+      entry.discoveryAt = document.validUntil;
       if (
         entry.connection &&
         entry.connection.verifiedPeerId !== document.relay.peerId
@@ -1031,12 +1177,24 @@ export class ManagedRelayController {
     } catch (error) {
       if (!this.current(entry, generation)) return;
       if (error instanceof RelayAccessError && error.requiresLogin) {
+        entry.discoveryAt = undefined;
         this.loginNeeded(entry, error.code);
         return;
       }
       const code = error instanceof Error ? error.message : "discovery_failed";
       this.emit(entry, { warning: `Discovery refresh failed: ${code}` });
-      this.scheduleDiscoveryRefresh(entry, this.now() + 5_000);
+      const hint =
+        error instanceof RelayOperationError
+          ? (error.retryAfterMillis ?? 0)
+          : 0;
+      entry.discoveryAt =
+        this.now() +
+        Math.max(
+          hint,
+          MAINTENANCE_RETRY[
+            Math.min(entry.discoveryAttempt++, MAINTENANCE_RETRY.length - 1)
+          ]
+        );
     }
   }
   private validateDocument(document: DiscoveryDocument): DiscoveryDocument {
@@ -1090,6 +1248,7 @@ export class ManagedRelayController {
     // Serial owned attempts avoid stock libp2p's same-Peer-ID dial joining.
     // Each route gets its own bounded dial, auth and reservation opportunity.
     for (const address of addresses) {
+      this.checkNetworkActivity();
       if (!this.current(entry, generation))
         throw new Error("attempt_cancelled");
       let connection: ManagedRelayConnection | undefined;
@@ -1105,6 +1264,7 @@ export class ManagedRelayController {
         if (connection.verifiedPeerId !== expectedPeerId)
           throw new Error("relay_peer_mismatch");
         let authResult: RelayAuthResult | undefined;
+        this.checkNetworkActivity();
         if (accessToken !== null) {
           authResult = await this.deadline(
             Math.min(
@@ -1122,6 +1282,7 @@ export class ManagedRelayController {
         }
         if (!this.current(entry, generation))
           throw new Error("attempt_cancelled");
+        this.checkNetworkActivity();
         const reservation = await this.deadline(
           DEADLINES.reserve,
           entry.controller.signal,
@@ -1166,6 +1327,9 @@ export class ManagedRelayController {
       entry.controller.signal,
       async (signal) => {
         const record = await this.adapter.signedPeerRecord();
+        this.checkNetworkActivity();
+        if (!this.current(entry, generation) || entry.connection !== connection)
+          return;
         try {
           await this.adapter.register(connection, record, 2, signal);
         } catch (error) {
@@ -1174,6 +1338,7 @@ export class ManagedRelayController {
             error.code !== "unsupported_protocol"
           )
             throw error;
+          this.checkNetworkActivity();
           await this.adapter.register(connection, record, 1, signal);
         }
       },
@@ -1202,10 +1367,21 @@ export class ManagedRelayController {
     if (entry.retryTimer) clearTimeout(entry.retryTimer);
     entry.retryTimer = undefined;
     entry.retryAt = 0;
+    entry.minimumRetryAt = 0;
     entry.attempt = 0;
     this.publishSessionState(entry);
   }
-  private async repairRendezvous(entry: Entry): Promise<void> {
+  private repairRendezvous(entry: Entry): Promise<void> {
+    if (entry.repairFlight) return entry.repairFlight;
+    const flight = this.runRendezvousRepair(entry);
+    entry.repairFlight = flight;
+    void flight.finally(() => {
+      if (entry.repairFlight === flight) entry.repairFlight = undefined;
+    });
+    return flight;
+  }
+
+  private async runRendezvousRepair(entry: Entry): Promise<void> {
     const connection = entry.connection;
     const generation = entry.generation;
     if (!connection) return;
@@ -1288,6 +1464,7 @@ export class ManagedRelayController {
       scheduledAt: now + delay,
       sessionExpiresAt: result.sessionExpiresAt,
     };
+    entry.renewAt = timing.scheduledAt;
     const timer = setTimeout(() => {
       if (entry.renewTimer !== timer || !ownsSession()) return;
       this.incident(
@@ -1298,7 +1475,7 @@ export class ManagedRelayController {
       this.reportRenewal(connection, { phase: "timer_fired", ...timing });
       if (this.now() >= result.sessionExpiresAt)
         void this.connectionLost(entry.config.key, connection);
-      else void this.renew(entry, true);
+      else if (canAttemptNetwork(this.activity)) void this.renew(entry, true);
     }, delay);
     entry.renewTimer = timer;
     this.incident(entry, {
@@ -1309,10 +1486,18 @@ export class ManagedRelayController {
     this.reportRenewal(connection, { phase: "scheduled", ...timing });
   }
   private async renew(entry: Entry, timed = false): Promise<void> {
+    if (!canAttemptNetwork(this.activity)) return;
     if (entry.renewFlight) return entry.renewFlight;
     const connection = entry.connection;
     const generation = entry.generation;
     if (!connection || entry.config.kind !== "managed") return;
+    if (
+      entry.authExpiresAt !== undefined &&
+      entry.authExpiresAt <= this.now()
+    ) {
+      await this.connectionLost(entry.config.key, connection);
+      return;
+    }
     if (!timed)
       this.incident(entry, { phase: "trigger", trigger: "renewal" }, true);
     this.reportRenewal(connection, { phase: "started" });
@@ -1322,6 +1507,7 @@ export class ManagedRelayController {
         const token = await this.token(entry);
         if (!this.current(entry, generation) || entry.connection !== connection)
           return;
+        if (!canAttemptNetwork(this.activity)) return;
         if (!token) {
           this.reportRenewal(connection, { phase: "token_unavailable" });
           this.loginNeeded(entry, "credential_missing");
@@ -1440,7 +1626,8 @@ export class ManagedRelayController {
   ): void {
     if (schedule.retryTimer) clearTimeout(schedule.retryTimer);
     const generation = entry.generation;
-    if (!this.current(entry, generation)) return;
+    if (!this.current(entry, generation) || !canAttemptNetwork(this.activity))
+      return;
     let timer: ReturnType<typeof setTimeout>;
     const arm = () => {
       const waitMs = Math.ceil(Math.max(0, schedule.retryAt - this.now()));
@@ -1466,7 +1653,7 @@ export class ManagedRelayController {
             "backoff"
           );
           arm();
-        } else void retry();
+        } else if (canAttemptNetwork(this.activity)) void retry();
       }, waitMs);
       schedule.retryTimer = timer;
     };
@@ -1496,11 +1683,15 @@ export class ManagedRelayController {
       code === "quota_exhausted" || code === "session_limit_exceeded";
     const backoff = refusal
       ? 300_000 * (0.8 + this.random() * 0.4)
-      : RETRY[Math.min(entry.attempt++, RETRY.length - 1)] *
+      : REPAIR_RETRY[Math.min(entry.attempt++, REPAIR_RETRY.length - 1)] *
         (0.5 + this.random() * 0.5);
     const hint =
       error instanceof RelayOperationError ? (error.retryAfterMillis ?? 0) : 0;
     const delay = Math.ceil(Math.max(backoff, hint));
+    entry.minimumRetryAt = Math.max(
+      entry.minimumRetryAt,
+      hint > 0 ? this.now() + hint : 0
+    );
     entry.retryAt = Math.max(
       this.now() + delay,
       repairingRendezvous ? 0 : entry.authRetry.retryAt

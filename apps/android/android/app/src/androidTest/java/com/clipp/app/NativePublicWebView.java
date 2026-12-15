@@ -84,6 +84,13 @@ final class NativePublicWebView {
             + JSONObject.quote(name) + "); })()";
     }
 
+    void openSettingsSection(String name) throws Exception {
+        String heading = button(name);
+        String expanded = "(" + heading + ")?.getAttribute('aria-expanded') === 'true'";
+        if (!"true".equals(evaluate(expanded))) tap(heading);
+        await("expanded Settings section " + name, expanded);
+    }
+
     void await(String description, String expression) throws Exception {
         long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
         do {

@@ -91,7 +91,7 @@ const nativeCases = {
     "serviceStartupPublishesPrivacySafeStatusAndOnlyAppliedAutoSyncAction",
     "notificationTapsWaitForAppliedStateAndOldActionsCannotUndoResume",
     "unknownAutoSyncOffersOnlyStopUntilAnAppliedUpdateArrives",
-    "serviceHoldsPartialWakeLockUntilUserStops",
+    "serviceWaitsAndPausesWithoutPartialWakeLock",
     "heartbeatLossStopsTheEmptyServiceAndRecordsAnObservedFailure",
     "removingTheApplicationTaskStopsBackgroundContinuity",
     "rebootOffersReconnectWithoutStartingTheService",
@@ -99,7 +99,7 @@ const nativeCases = {
     "ingressAndPendingApplicationDiagnosticsNeverContainTheirPayloadsOrIdentifiers",
   ],
   BackgroundContinuityManifestTest: [
-    "backgroundContinuityDeclaresPartialWakeLockPermission",
+    "backgroundContinuityRequestsNoWakeLockPermission",
     "taskRemovalIsDeliveredToBackgroundContinuityService",
     "androidDiscoversProcessTextAndSharesheetIngress",
     "explicitTextQueueSurvivesRestartAndPreservesRepeatedEventIdentity",

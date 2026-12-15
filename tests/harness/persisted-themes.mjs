@@ -1,3 +1,4 @@
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { chromium } from "@playwright/test";
 import {
@@ -154,7 +155,7 @@ for (const [name, entry] of Object.entries(entries)) {
 if (campaign === "full") {
   await build({
     stdin: {
-      contents: `import React from 'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{useRuntimeSettings}from'${repo}/packages/ui/src/useRuntimeSettings';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';import'${repo}/apps/android/src/android-host.css';window.fixtureSession=createUiSession();function App(){const appearanceSettings=useRuntimeSettings(window.fixturePort);return <div className="android-host"><ClipboardApp session={window.fixtureSession} appearanceSettings={appearanceSettings} {...${JSON.stringify(runtime)}} onDeleteClip={()=>{}} onUnpair={()=>{}} onAccept={async()=>({status:'accepted'})} onReject={async()=>({status:'rejected'})} onPairText={async()=>({status:'invalid-input'})} onRequestPairingCode={async()=>({text:'fixture'})} onCopyPairingText={async()=>({status:'copied'})} onReuseClip={async()=> 'complete'} onShareNow={()=>{}} onSetPinned={()=>{}} onClearAll={()=>{}} onMutateManagedRelay={async()=>({status:'rejected',error:'fixture-only'})}/></div>}createRoot(document.getElementById('root')).render(<App/>);`,
+      contents: `import React from 'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{useRuntimeSettings}from'${repo}/packages/ui/src/useRuntimeSettings';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';import'${repo}/apps/android/src/android-host.css';window.fixtureSession=createUiSession();function App(){const appearanceSettings=useRuntimeSettings(window.fixturePort);return <div className="android-host"><ClipboardApp session={window.fixtureSession} appearanceSettings={appearanceSettings} onSaveAppearanceSettings={appearanceSettings.save} onRefreshAppearanceSettings={appearanceSettings.refresh} {...${JSON.stringify(runtime)}} onDeleteClip={()=>{}} onUnpair={()=>{}} onAccept={async()=>({status:'accepted'})} onReject={async()=>({status:'rejected'})} onPairText={async()=>({status:'invalid-input'})} onRequestPairingCode={async()=>({text:'fixture'})} onCopyPairingText={async()=>({status:'copied'})} onReuseClip={async()=> 'complete'} onShareNow={()=>{}} onSetPinned={()=>{}} onClearAll={()=>{}} onMutateManagedRelay={async()=>({status:'rejected',error:'fixture-only'})}/></div>}createRoot(document.getElementById('root')).render(<App/>);`,
       loader: "tsx",
       resolveDir: repo,
     },
@@ -180,7 +181,7 @@ const profile = await mkdtemp(join(tmpdir(), "clipp-theme-fixture-"));
 report.profile = profile;
 const context = await chromium.launchPersistentContext(profile, {
   headless: true,
-  viewport: { width: 1000, height: 800 },
+  viewport: { width: 1280, height: 800 },
   colorScheme: "light",
 });
 await context.route("**/*", (route) =>
@@ -192,12 +193,16 @@ await context.route("**/*", (route) =>
     ? route.continue()
     : route.abort()
 );
-async function open(name, historyUnavailable = false, missingBridge = false) {
+async function open(name, historyUnavailable = false, bridgeFault) {
   const page = await context.newPage();
+  if (bridgeFault === "missing") page.setDefaultTimeout(5000);
   pages.add(page);
   await page.exposeBinding("fixtureRequest", (_, message) => request(message));
   page.on("pageerror", (error) =>
-    report.errors.push({ name, error: error.message })
+    report.errors.push({
+      name: bridgeFault ? `${name}-${bridgeFault}` : name,
+      error: error.message,
+    })
   );
   await page.goto(fixtureDocumentUrl);
   const documentPrerequisite = await page.evaluate(() => ({
@@ -226,17 +231,31 @@ async function open(name, historyUnavailable = false, missingBridge = false) {
     window.fixtureHistoryUnavailable = value;
   }, historyUnavailable);
   await page.addStyleTag({ path: join(out, name + ".css") });
-  if (missingBridge)
-    await page.evaluate(() => {
-      window.fixtureSavedBridge = window.clipp;
-      delete window.clipp;
-    });
+  if (bridgeFault)
+    await page.evaluate((fault) => {
+      if (fault === "missing") {
+        window.fixtureSavedBridge = window.clipp;
+        delete window.clipp;
+      } else {
+        window.fixtureRestoreReads = {
+          getSettings: window.clipp.getSettings,
+          getState: window.clipp.getState,
+        };
+        const unavailable = async () => {
+          throw new Error("bridge_unavailable");
+        };
+        Object.assign(window.clipp, {
+          getSettings: unavailable,
+          getState: unavailable,
+        });
+      }
+    }, bridgeFault);
   await page.addScriptTag({ path: join(out, name + ".js") });
   await navigateDestination(page, "Settings");
-  await page.getByLabel("Appearance", { exact: true }).waitFor();
-  if (!missingBridge)
+  await openSettingsSection(page, "Appearance");
+  if (!bridgeFault)
     await page.waitForFunction(
-      () => !document.querySelector('[aria-label="Appearance"]').disabled
+      () => !document.querySelector(".theme-choice").disabled
     );
   return page;
 }
@@ -255,8 +274,17 @@ const ratio = (a, b) => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
 async function inspect(page, name, mode) {
-  const field = page.getByLabel("Appearance", { exact: true });
+  const field = page.locator('.theme-choice[aria-pressed="true"]');
   await field.focus();
+  await field.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await field.evaluate(
+      (el) => el === document.activeElement && el.matches(":focus-visible")
+    ),
+    true,
+    `${name} ${mode} keyboard focus`
+  );
   const colors = await field.evaluate((el) => {
     const s = getComputedStyle(el),
       body = getComputedStyle(document.body);
@@ -288,34 +316,6 @@ async function inspect(page, name, mode) {
     `${name} ${mode} focus contrast`
   );
   assert.equal(colors.outline, "3px");
-  const portal = page.getByRole("dialog", { name: "Pair this device" });
-  if (await portal.count()) {
-    const palette = await portal.evaluate((el) => {
-      const surface = getComputedStyle(el);
-      const button = getComputedStyle(el.querySelector(".qr-modal-copy"));
-      const hint = getComputedStyle(el.querySelector(".qr-modal-status"));
-      return {
-        text: surface.color,
-        background: surface.backgroundColor,
-        actionText: button.color,
-        action: button.backgroundColor,
-        hint: hint.color,
-      };
-    });
-    assert.ok(
-      ratio(palette.text, palette.background) >= 4.5,
-      "portal text contrast"
-    );
-    assert.ok(
-      ratio(palette.hint, palette.background) >= 4.5,
-      "portal hint contrast"
-    );
-    assert.ok(
-      ratio(palette.actionText, palette.action) >= 4.5,
-      "portal action contrast"
-    );
-    report.cases.push({ name, mode, portal: palette });
-  }
   report.cases.push({
     name,
     mode,
@@ -329,6 +329,39 @@ async function inspect(page, name, mode) {
   });
   return colors;
 }
+async function inspectPairingPortal(page, mode) {
+  const portal = page.getByRole("dialog", {
+    name: "Your pairing code",
+    exact: true,
+  });
+  await portal.waitFor();
+  const palette = await portal.evaluate((el) => {
+    const surface = getComputedStyle(el);
+    const button = getComputedStyle(el.querySelector(".pairing-code-copy"));
+    const hint = getComputedStyle(el.querySelector(".pairing-task-lead"));
+    return {
+      text: surface.color,
+      background: surface.backgroundColor,
+      actionText: button.color,
+      action: button.backgroundColor,
+      hint: hint.color,
+    };
+  });
+  assert.ok(
+    ratio(palette.text, palette.background) >= 4.5,
+    "portal text contrast"
+  );
+  assert.ok(
+    ratio(palette.hint, palette.background) >= 4.5,
+    "portal hint contrast"
+  );
+  assert.ok(
+    ratio(palette.actionText, palette.action) >= 4.5,
+    "portal action contrast"
+  );
+  report.cases.push({ name: "android-shared", mode, portal: palette });
+}
+
 try {
   if (campaign === "history-retry") {
     const recoveryPage = await open("electron", true);
@@ -395,68 +428,90 @@ try {
     await owner.write({ theme: "system" });
     pages.delete(recoveryPage);
     await recoveryPage.close();
-    const missingBridge = await open("electron", false, true);
-    await missingBridge
-      .getByRole("alert")
-      .filter({
-        hasText: "Appearance could not be refreshed: bridge_unavailable",
-      })
-      .waitFor();
-    assert.equal(
-      await missingBridge
-        .getByText("Loading appearance…", { exact: true })
-        .count(),
-      0,
-      "missing bridge must end pending load"
-    );
-    assert.equal(
-      await missingBridge
-        .getByLabel("Appearance", { exact: true })
-        .isDisabled(),
-      true
-    );
-    await missingBridge.screenshot({
-      path: join(out, "electron-missing-bridge.png"),
-      fullPage: true,
-    });
-    await missingBridge.evaluate(() => {
-      window.clipp = window.fixtureSavedBridge;
-    });
-    await missingBridge
-      .getByRole("button", { name: "Retry appearance", exact: true })
-      .click();
-    await missingBridge.waitForFunction(
-      () => !document.querySelector('[aria-label="Appearance"]').disabled
-    );
-    await missingBridge
-      .getByRole("button", { name: /issue needs attention/ })
-      .click();
-    const recoveryDialog = missingBridge.getByRole("dialog", {
-      name: "Issues and recovery",
-    });
-    await recoveryDialog
-      .getByRole("button", { name: "Retry", exact: true })
-      .click();
-    await missingBridge.waitForFunction(
-      () => !document.querySelector(".issue-summary")
-    );
-    await recoveryDialog
-      .getByRole("button", { name: "Close", exact: true })
-      .click();
-    await owner.write({ theme: "dark" });
-    await missingBridge.waitForFunction(
-      () => document.querySelector('[aria-label="Appearance"]').value === "dark"
-    );
-    await inspect(missingBridge, "electron", "recovered-bridge-live-dark");
-    report.missingBridgeRecoveredWithLiveSubscription = true;
-    report.runtimeRecoveryStillReachable = true;
-    pages.delete(missingBridge);
-    await missingBridge.close();
+    // Run both contracts independently so one startup failure leaves the other journeys observable.
+    for (const bridgeFault of ["missing", "unavailable-reads"]) {
+      try {
+        const unavailableBridge = await open("electron", false, bridgeFault);
+        await unavailableBridge
+          .getByRole("alert")
+          .filter({
+            hasText: "Appearance could not be refreshed: bridge_unavailable",
+          })
+          .waitFor();
+        assert.equal(
+          await unavailableBridge
+            .getByText("Loading appearance…", { exact: true })
+            .count(),
+          0,
+          "unavailable settings read must end pending load"
+        );
+        assert.equal(
+          await themeChoice(unavailableBridge, "system").isDisabled(),
+          true
+        );
+        await unavailableBridge.screenshot({
+          path: join(out, `electron-${bridgeFault}.png`),
+          fullPage: true,
+        });
+        await unavailableBridge.evaluate((fault) => {
+          if (fault === "missing") window.clipp = window.fixtureSavedBridge;
+          else Object.assign(window.clipp, window.fixtureRestoreReads);
+        }, bridgeFault);
+        await unavailableBridge
+          .getByRole("button", { name: "Retry appearance", exact: true })
+          .click();
+        await unavailableBridge.waitForFunction(
+          () => !document.querySelector(".theme-choice").disabled
+        );
+        await openSettingsSection(unavailableBridge, "Advanced");
+        await unavailableBridge
+          .getByRole("button", { name: "Review issues", exact: true })
+          .click();
+        const recoveryDialog = unavailableBridge.getByRole("dialog", {
+          name: "Issues and recovery",
+        });
+        const runtimeIssue = recoveryDialog.locator(
+          '[data-issue-id="runtime:host:unavailable"]'
+        );
+        await runtimeIssue
+          .getByRole("button", { name: "Retry", exact: true })
+          .click();
+        await runtimeIssue.waitFor({ state: "detached" });
+        await recoveryDialog
+          .getByRole("button", { name: "Close", exact: true })
+          .first()
+          .click();
+        await openSettingsSection(unavailableBridge, "Appearance");
+        await owner.write({ theme: "dark" });
+        await unavailableBridge.waitForFunction(
+          () =>
+            document.querySelector('.theme-choice[aria-pressed="true"]')
+              ?.value === "dark"
+        );
+        await inspect(
+          unavailableBridge,
+          "electron",
+          "recovered-bridge-live-dark"
+        );
+        if (bridgeFault === "missing")
+          report.missingBridgeRecoveredWithLiveSubscription = true;
+        else report.runtimeReadsRecoveredWithLiveSubscription = true;
+        report.runtimeRecoveryStillReachable = true;
+        pages.delete(unavailableBridge);
+        await unavailableBridge.close();
+      } catch (error) {
+        report.errors.push({
+          name: `electron-${bridgeFault}`,
+          error: error.message,
+        });
+      }
+    }
     await owner.write({ theme: "system" });
     for (const page of Object.values(opened))
       await page.waitForFunction(
         () =>
-          document.querySelector('[aria-label="Appearance"]').value === "system"
+          document.querySelector('.theme-choice[aria-pressed="true"]')
+            ?.value === "system"
       );
 
     const before = writes.length;
@@ -468,7 +523,9 @@ try {
     for (const [name, page] of Object.entries(opened)) {
       await inspect(page, name, "system-dark");
       assert.equal(
-        await page.getByLabel("Appearance", { exact: true }).inputValue(),
+        await page
+          .locator('.theme-choice[aria-pressed="true"]')
+          .getAttribute("value"),
         "system"
       );
     }
@@ -477,25 +534,38 @@ try {
       before,
       "System appearance changes must never persist a preference"
     );
-    await opened.popup
-      .getByLabel("Appearance", { exact: true })
-      .selectOption("light");
+    await themeChoice(opened.popup, "light").click();
     for (const [name, page] of Object.entries(opened)) {
       await page.waitForFunction(
         () =>
-          document.querySelector('[aria-label="Appearance"]').value === "light"
+          document.querySelector('.theme-choice[aria-pressed="true"]')
+            ?.value === "light"
       );
       const light = await inspect(page, name, "explicit-light");
       assert.equal(light.scheme, "light");
     }
+    // Sample explicit palettes on the active Appearance controls before opening tasks.
+    await themeChoice(opened.popup, "dark").click();
+    for (const [name, page] of Object.entries(opened)) {
+      await page.waitForFunction(
+        () => document.documentElement.dataset.clippTheme === "dark"
+      );
+      assert.equal((await inspect(page, name, "explicit-dark")).scheme, "dark");
+      await page.emulateMedia({ colorScheme: "light" });
+      assert.equal(
+        (await inspect(page, name, "dark-host-light")).scheme,
+        "dark"
+      );
+    }
+    await themeChoice(opened.popup, "light").click();
+    await openSettingsSection(opened.options, "General");
     await opened.options
-      .getByRole("checkbox", { name: "Auto Sync", exact: true })
+      .getByRole("switch", { name: "Auto Sync", exact: true })
       .click();
     await opened.options.waitForFunction(
       () =>
-        ![...document.querySelectorAll('input[type="checkbox"]')].find((el) =>
-          el.closest("label")?.textContent.includes("Auto Sync")
-        ).checked
+        document.querySelector("#auto-sync")?.getAttribute("aria-checked") ===
+        "false"
     );
     assert.equal((await owner.read()).state.theme, "light");
     assert.equal((await owner.read()).state.autoSync, false);
@@ -507,70 +577,70 @@ try {
       0,
       "unrelated save cannot claim Appearance saved"
     );
+    const destination = (page, name) =>
+      page
+        .getByRole("navigation", { name: "Clipp destinations", exact: true })
+        .getByRole("button", { name, exact: true })
+        .click();
+    await destination(opened.options, "Relays");
     await opened.options
       .getByRole("button", { name: "Add relay", exact: true })
       .click();
-    await opened.options
-      .getByLabel("Name", { exact: true })
-      .fill("Preserved relay draft");
-    await opened.popup
-      .getByLabel("Search history", { exact: true })
-      .fill("Retained query");
-    await opened.electron
-      .getByLabel("Search history", { exact: true })
-      .fill("Desktop query");
-    await opened["android-shared"].evaluate(async () => {
-      window.fixtureSession.pairing.change("Retained pairing draft");
-      await window.fixtureSession.qr.generate(async () => ({
-        text: "fixture-pairing-target",
-      }));
+    const relayName = opened.options.getByRole("textbox", {
+      name: "Name (optional)",
+      exact: true,
     });
-    await opened["android-shared"]
-      .getByRole("dialog", { name: "Pair this device" })
-      .waitFor();
-    await inspect(opened["android-shared"], "android-shared", "light-portal");
-    await opened.popup
-      .getByLabel("Appearance", { exact: true })
-      .selectOption("dark");
-    for (const [name, page] of Object.entries(opened)) {
+    await relayName.fill("Preserved relay draft");
+    for (const [page, query] of [
+      [opened.popup, "Retained query"],
+      [opened.electron, "Desktop query"],
+    ]) {
+      await destination(page, "History");
+      await page.getByLabel("Search history", { exact: true }).fill(query);
+    }
+    await destination(opened.popup, "Settings");
+    await openSettingsSection(opened.popup, "Appearance");
+    const android = opened["android-shared"];
+    await destination(android, "Devices");
+    await android
+      .getByRole("button", { name: "Pair this device", exact: true })
+      .click();
+    await android
+      .getByRole("textbox", { name: "Pairing text", exact: true })
+      .fill("Retained pairing draft");
+    await android
+      .getByRole("button", { name: "Close Pairing", exact: true })
+      .click();
+    await android
+      .getByRole("button", { name: "Show my QR", exact: true })
+      .click();
+    await inspectPairingPortal(android, "light-portal");
+    await themeChoice(opened.popup, "dark").click();
+    for (const page of Object.values(opened)) {
       await page.waitForFunction(
         () =>
-          document.querySelector('[aria-label="Appearance"]').value === "dark"
+          document.documentElement.dataset.clippTheme === "dark" &&
+          getComputedStyle(document.documentElement).colorScheme === "dark"
       );
-      await inspect(page, name, "explicit-dark");
     }
-    assert.equal(
-      await opened.options.getByLabel("Name", { exact: true }).inputValue(),
-      "Preserved relay draft"
-    );
-    assert.equal(
-      await opened.popup
-        .getByLabel("Search history", { exact: true })
-        .inputValue(),
-      "Retained query"
-    );
-    assert.equal(
-      await opened.electron
-        .getByLabel("Search history", { exact: true })
-        .inputValue(),
-      "Desktop query"
-    );
-    const draftColors = await opened.options
-      .getByLabel("Name", { exact: true })
-      .evaluate((el) => {
-        const s = getComputedStyle(el);
-        return { text: s.color, bg: s.backgroundColor };
-      });
+    await inspectPairingPortal(android, "dark-portal");
+    assert.equal(await relayName.inputValue(), "Preserved relay draft");
+    await destination(opened.popup, "History");
+    for (const [page, expected] of [
+      [opened.popup, "Retained query"],
+      [opened.electron, "Desktop query"],
+    ])
+      assert.equal(
+        await page.getByLabel("Search history", { exact: true }).inputValue(),
+        expected
+      );
+    await destination(opened.popup, "Settings");
+    await openSettingsSection(opened.popup, "Appearance");
+    const draftColors = await relayName.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { text: s.color, bg: s.backgroundColor };
+    });
     assert.ok(ratio(draftColors.text, draftColors.bg) >= 4.5);
-    await Promise.all(
-      Object.values(opened).map((page) =>
-        page.emulateMedia({ colorScheme: "light" })
-      )
-    );
-    for (const [name, page] of Object.entries(opened)) {
-      const dark = await inspect(page, name, "dark-host-light");
-      assert.equal(dark.scheme, "dark");
-    }
     assert.equal(
       await opened["android-shared"].evaluate(
         () => window.fixtureSession.pairing.getSnapshot().raw
@@ -581,15 +651,15 @@ try {
       .getByRole("button", { name: "Close QR dialog", exact: true })
       .click();
     failWrite = true;
-    await opened.popup
-      .getByLabel("Appearance", { exact: true })
-      .selectOption("light");
+    await themeChoice(opened.popup, "light").click();
     await opened.popup
       .getByRole("alert")
       .filter({ hasText: "Appearance was not saved" })
       .waitFor();
     assert.equal(
-      await opened.popup.getByLabel("Appearance", { exact: true }).inputValue(),
+      await opened.popup
+        .locator('.theme-choice[aria-pressed="true"]')
+        .getAttribute("value"),
       "dark"
     );
     const rejectedPalette = await opened.popup
@@ -610,15 +680,15 @@ try {
     report.rejectedPalette = rejectedPalette;
     failWrite = false;
     loseReply = true;
-    await opened.popup
-      .getByLabel("Appearance", { exact: true })
-      .selectOption("light");
+    await themeChoice(opened.popup, "light").click();
     await opened.popup
       .getByRole("alert")
       .filter({ hasText: "Appearance save could not be confirmed" })
       .waitFor();
     assert.equal(
-      await opened.popup.getByLabel("Appearance", { exact: true }).inputValue(),
+      await opened.popup
+        .locator('.theme-choice[aria-pressed="true"]')
+        .getAttribute("value"),
       "light"
     );
     loseReply = false;
@@ -626,16 +696,17 @@ try {
     await opened.popup.close();
     const reopened = await open("popup");
     assert.equal(
-      await reopened.getByLabel("Appearance", { exact: true }).inputValue(),
+      await reopened
+        .locator('.theme-choice[aria-pressed="true"]')
+        .getAttribute("value"),
       "light"
     );
     await inspect(reopened, "popup", "reopened-light");
-    await reopened
-      .getByLabel("Appearance", { exact: true })
-      .selectOption("system");
+    await themeChoice(reopened, "system").click();
     await reopened.waitForFunction(
       () =>
-        document.querySelector('[aria-label="Appearance"]').value === "system"
+        document.querySelector('.theme-choice[aria-pressed="true"]')?.value ===
+        "system"
     );
     await reopened.emulateMedia({ colorScheme: "dark" });
     assert.equal(

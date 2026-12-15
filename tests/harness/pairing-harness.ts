@@ -461,7 +461,6 @@ async function assertReconnectAndHistoryRepair(
   const reconnect = createPairedPeerConnectionManager({
     transport: desktop.transport,
     getPairedPeers: async () => [{ deviceId: mobile.peerId }],
-    intervalMs: 60_000,
   });
   try {
     await reconnect.reconnectNow();

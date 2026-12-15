@@ -1,3 +1,4 @@
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import assert from "node:assert/strict";
 
 // Consumed observation verdict: controlled renderer evidence, never native evidence.
@@ -62,15 +63,17 @@ export async function navigateDestination(page, destination) {
 
 export async function collectHistoryRecovery(page, mode, screenshotPath) {
   await navigateDestination(page, "Settings");
-  const appearance = page.getByLabel("Appearance", { exact: true });
-  await appearance.selectOption(mode);
+  await openSettingsSection(page, "Appearance");
+  const choice = themeChoice(page, mode);
+  await choice.click();
   await page.waitForFunction(
     (expected) =>
-      document.querySelector('[aria-label="Appearance"]')?.value === expected &&
+      document.querySelector('.theme-choice[aria-pressed="true"]')?.value ===
+        expected &&
       getComputedStyle(document.documentElement).colorScheme === expected,
     mode
   );
-  const appliedTheme = await appearance.inputValue();
+  const appliedTheme = await choice.getAttribute("value");
   await navigateDestination(page, "History");
   const alert = page.locator(".initialization-error");
   await alert.getByText("History unavailable.", { exact: true }).waitFor();

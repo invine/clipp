@@ -10,6 +10,7 @@ import {
 const day = 86400000;
 function DurationSelect({
   label,
+  description,
   value,
   values,
   disabled,
@@ -17,6 +18,7 @@ function DurationSelect({
   onChange,
 }: {
   label: string;
+  description: string;
   value: number | undefined;
   values: Array<[number, string]>;
   disabled: boolean;
@@ -27,8 +29,11 @@ function DurationSelect({
   const custom =
     value !== undefined && !values.some(([preset]) => preset === value);
   return (
-    <label>
-      {label}
+    <label className="setting-field">
+      <span>
+        <strong>{label}</strong>
+        <small>{description}</small>
+      </span>
       <select
         aria-label={label}
         value={value ?? ""}
@@ -94,6 +99,7 @@ export function ClipSettings({
         <>
           <DurationSelect
             label="Keep unpinned history"
+            description="Applies immediately to existing unpinned history. Pins are exempt. Removed history cannot be restored by increasing this period."
             value={applied?.localRetentionMs}
             values={[
               [0, "Remove unpinned history immediately"],
@@ -108,16 +114,13 @@ export function ClipSettings({
               void onSave?.({ localRetentionMs: value });
             }}
           />
-          <p className="peer-sub">
-            Applies immediately to existing unpinned history. Pins are exempt.
-            Removed history cannot be restored by increasing this period.
-          </p>
         </>
       )}
       {section !== "retention" && (
         <>
           <DurationSelect
             label="Clip Sharing Lifetime"
+            description="Applies to new Clips only. Expiry stops sharing; it does not delete local history. Existing and imported Clips keep their original deadlines."
             value={applied?.sharingLifetimeMs}
             values={[
               [3600000, "1 hour"],
@@ -131,11 +134,6 @@ export function ClipSettings({
               void onSave?.({ sharingLifetimeMs: value });
             }}
           />
-          <p className="peer-sub">
-            Applies to new Clips only. Expiry stops sharing; it does not delete
-            local history. Existing and imported Clips keep their original
-            deadlines.
-          </p>
         </>
       )}
       {section !== "lifetime" && applied?.retentionError && (

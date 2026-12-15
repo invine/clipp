@@ -1,3 +1,4 @@
+import { openSettingsSection, themeChoice } from "./settingsSections.mjs";
 import { build } from "esbuild";
 import { checkConnectionSummary } from "./connection-summary-cases.mjs";
 import { chromium } from "@playwright/test";
@@ -106,7 +107,7 @@ await build({
   stdin: {
     resolveDir: repo,
     loader: "tsx",
-    contents: `import React,{useState}from'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{createSettingsHandler}from'${repo}/packages/core/runtime/settingsAuthority';import{useRuntimeSettings}from'${repo}/packages/ui/src/useRuntimeSettings';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';import'${repo}/${hostFile}';import{bindHostGeometry}from'${repo}/packages/ui/src/hostGeometry';let geometryListener;window.startFixtureGeometry=snapshot=>{window.stopFixtureGeometry=bindHostGeometry({getSnapshot:async()=>snapshot,addListener:async listener=>{geometryListener=listener;return{remove:()=>{geometryListener=null}}}},window,document)};window.publishFixtureGeometry=snapshot=>geometryListener?.(snapshot);window.fixtureSession=createUiSession();window.fixtureActions=[];const values=new Map(),listeners=new Set();let retentionValue=30*86400000;const retentionState=()=>({value:retentionValue,persistenceError:null,cleanupError:null});const settingsOwner=createSettingsHandler({sessionId:'synthetic-navigation-settings',retention:{read:async()=>retentionState(),set:async value=>{if(window.rejectSetting==='localRetentionMs')return {...retentionState(),status:'rejected',error:'controlled-policy-failure'};retentionValue=value;return {...retentionState(),status:'applied'}}},storage:{get:async key=>{if(window.settingsReadFault)throw Error('controlled-settings-read-failure');return values.get(key)},set:async(key,value)=>{if(key===window.rejectSetting)throw Error('controlled-policy-failure');if(key==='autoSync'&&window.rejectAutoSync)throw Error('controlled-auto-sync-rejection');values.set(key,value);if(key==='autoSync'&&window.failAutoSyncReadback)window.settingsReadFault=true}},applyAutoSync:()=>{},applyLogLevel:()=>{},publish:async snapshot=>listeners.forEach(listener=>listener({type:'settingsState',snapshot}))});const settingsPort={send:async message=>message.type==='getSettings'?{ok:true,snapshot:await settingsOwner.read()}:settingsOwner.write(message.settings),subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener)}};function App(){const settings=useRuntimeSettings(settingsPort);const [state,setState]=useState({pending:[{deviceId:'request-1',deviceName:'Incoming device',requestVersion:'request-v1'}],identity:{deviceId:'local',deviceName:'This installation'},devices:[{deviceId:'remote',deviceName:'Remote device',displayName:'My alias'}],peers:[],connectionStateKnown:false,clips:[],pinnedIds:[]});window.publishFixture=patch=>setState(old=>({...old,...patch}));return <div ${hostSizing} className="${hostClass}"><ClipboardApp {...state} session={window.fixtureSession} appearanceSettings={settings} autoSync={settings.snapshot?.state.autoSync} autoSyncKnown={settings.snapshot!==null} autoSyncLoading={settings.loading} peers={state.peers??[]} connectionStateKnown={state.connectionStateKnown??false} pinnedIds={state.pinnedIds} onDeleteClip={async id=>{window.fixtureActions.push({action:'delete',id});if(window.failDelete)throw Error('controlled-delete-failure');setState(old=>({...old,clips:old.clips.filter(clip=>clip.id!==id)}))}} onUnpair={()=>{}} onAccept={async request=>{window.fixtureActions.push({action:'accept',request});setState(old=>({...old,pending:[]}));return {ok:false,error:'cleanup_failed',admitted:true}}} onReject={async request=>{window.fixtureActions.push({action:'reject',request});setState(old=>({...old,pending:[]}));return {ok:true,admitted:false}}} onPairText={async()=>({ok:false,error:'invalid_input'})} onRequestPairingCode={async()=>({text:'synthetic-qr-text',image:'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="320" height="320" fill="white"/></svg>'})} onCopyPairingText={async()=>({status:'copied'})} onRenameIdentity={async raw=>{if(window.deferName)return new Promise(resolve=>{window.resolveName=()=>{setState(old=>({...old,identity:{...old.identity,deviceName:raw.trim()}}));resolve({deviceId:'local',deviceName:raw.trim()})}});throw Error('controlled-name-failure')}} onRenameDevice={async()=>{throw Error('controlled-alias-failure')}} onReuseClip={async id=>{window.fixtureActions.push({action:'copy',id});return window.copyOutcome??'complete'}} onShareNow={async()=>{window.fixtureActions.push({action:'send'});if(window.sendFailure)throw Object.assign(Error('controlled-send-failure'),{code:window.sendFailure})}} onSetPinned={async(id,pinned)=>{window.fixtureActions.push({action:'pin',id,pinned});setState(old=>({...old,pinnedIds:pinned?[...old.pinnedIds,id]:old.pinnedIds.filter(value=>value!==id),clips:!pinned&&window.removeOnUnpin?old.clips.filter(clip=>clip.id!==id):old.clips}))}} onClearAll={async()=>{if(window.deferClear)await new Promise(resolve=>{window.completeClear=resolve})}} onSetAutoSync={async enabled=>{window.fixtureActions.push({action:'auto-sync-save',enabled});const result=await settingsOwner.write({autoSync:enabled});return {status:result.status,autoSync:result.snapshot.state.autoSync,error:result.error}}} onRetryRequests={async()=>{setState(old=>({...old,requestsUnavailable:false}));return true}} onRetryAutoSync={async()=>{window.fixtureActions.push({action:'auto-sync-refresh'});let confirmed=false;try{const response=await settingsPort.send({type:'getSettings'});confirmed=response.ok===true;if(confirmed)listeners.forEach(listener=>listener({type:'settingsState',snapshot:response.snapshot}))}catch{}setState(old=>({...old,autoSyncRefreshError:confirmed?null:'controlled-settings-read-failure'}));return confirmed}} onRefreshManagedRelays={async()=>[]} onMutateManagedRelay={async()=>({status:'rejected',configurations:[],configurationApplied:false,credentialsRemoved:[],error:'controlled-relay-failure'})}/></div>}createRoot(document.getElementById('root')).render(<App/>);`,
+    contents: `import React,{useState}from'react';import{createRoot}from'react-dom/client';import{ClipboardApp}from'${repo}/packages/ui/src/ClipboardApp';import{createUiSession}from'${repo}/packages/ui/src/uiSession';import{createSettingsHandler}from'${repo}/packages/core/runtime/settingsAuthority';import{useRuntimeSettings}from'${repo}/packages/ui/src/useRuntimeSettings';import'${repo}/packages/ui/src/styles.css';import'${repo}/packages/ui/src/host.css';import'${repo}/${hostFile}';import{bindHostGeometry}from'${repo}/packages/ui/src/hostGeometry';let geometryListener;window.startFixtureGeometry=snapshot=>{window.stopFixtureGeometry=bindHostGeometry({getSnapshot:async()=>snapshot,addListener:async listener=>{geometryListener=listener;return{remove:()=>{geometryListener=null}}}},window,document)};window.publishFixtureGeometry=snapshot=>geometryListener?.(snapshot);window.fixtureSession=createUiSession();window.fixtureActions=[];const values=new Map(),listeners=new Set();let retentionValue=30*86400000;const retentionState=()=>({value:retentionValue,persistenceError:null,cleanupError:null});const settingsOwner=createSettingsHandler({sessionId:'synthetic-navigation-settings',retention:{read:async()=>retentionState(),set:async value=>{if(window.rejectSetting==='localRetentionMs')return {...retentionState(),status:'rejected',error:'controlled-policy-failure'};retentionValue=value;return {...retentionState(),status:'applied'}}},storage:{get:async key=>{if(window.settingsReadFault)throw Error('controlled-settings-read-failure');return values.get(key)},set:async(key,value)=>{if(key===window.rejectSetting)throw Error('controlled-policy-failure');if(key==='autoSync'&&window.rejectAutoSync)throw Error('controlled-auto-sync-rejection');values.set(key,value);if(key==='autoSync'&&window.failAutoSyncReadback)window.settingsReadFault=true}},applyAutoSync:()=>{},applyLogLevel:()=>{},publish:async snapshot=>listeners.forEach(listener=>listener({type:'settingsState',snapshot}))});const settingsPort={send:async message=>message.type==='getSettings'?{ok:true,snapshot:await settingsOwner.read()}:settingsOwner.write(message.settings),subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener)}};function App(){const settings=useRuntimeSettings(settingsPort);const [state,setState]=useState({pending:[{deviceId:'request-1',deviceName:'Incoming device',requestVersion:'request-v1'}],identity:{deviceId:'local',deviceName:'This installation'},devices:[{deviceId:'remote',deviceName:'Remote device',displayName:'My alias'}],peers:[],connectionStateKnown:false,clips:[],pinnedIds:[]});window.publishFixture=patch=>setState(old=>({...old,...patch}));return <div ${hostSizing} className="${hostClass}"><ClipboardApp {...state} session={window.fixtureSession} appearanceSettings={settings} onSaveAppearanceSettings={settings.save} onRefreshAppearanceSettings={settings.refresh} autoSync={settings.snapshot?.state.autoSync} autoSyncKnown={settings.snapshot!==null} autoSyncLoading={settings.loading} peers={state.peers??[]} connectionStateKnown={state.connectionStateKnown??false} pinnedIds={state.pinnedIds} onDeleteClip={async id=>{window.fixtureActions.push({action:'delete',id});if(window.failDelete)throw Error('controlled-delete-failure');setState(old=>({...old,clips:old.clips.filter(clip=>clip.id!==id)}))}} onUnpair={()=>{}} onAccept={async request=>{window.fixtureActions.push({action:'accept',request});setState(old=>({...old,pending:[]}));return {ok:false,error:'cleanup_failed',admitted:true}}} onReject={async request=>{window.fixtureActions.push({action:'reject',request});setState(old=>({...old,pending:[]}));return {ok:true,admitted:false}}} onPairText={async()=>({ok:false,error:'invalid_input'})} onRequestPairingCode={async()=>({text:'synthetic-qr-text',image:'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="320" height="320" fill="white"/></svg>'})} onCopyPairingText={async()=>({status:'copied'})} onRenameIdentity={async raw=>{if(window.deferName)return new Promise(resolve=>{window.resolveName=()=>{setState(old=>({...old,identity:{...old.identity,deviceName:raw.trim()}}));resolve({deviceId:'local',deviceName:raw.trim()})}});throw Error('controlled-name-failure')}} onRenameDevice={async()=>{throw Error('controlled-alias-failure')}} onReuseClip={async id=>{window.fixtureActions.push({action:'copy',id});return window.copyOutcome??'complete'}} onShareNow={async()=>{window.fixtureActions.push({action:'send'});if(window.sendFailure)throw Object.assign(Error('controlled-send-failure'),{code:window.sendFailure})}} onSetPinned={async(id,pinned)=>{window.fixtureActions.push({action:'pin',id,pinned});setState(old=>({...old,pinnedIds:pinned?[...old.pinnedIds,id]:old.pinnedIds.filter(value=>value!==id),clips:!pinned&&window.removeOnUnpin?old.clips.filter(clip=>clip.id!==id):old.clips}))}} onClearAll={async()=>{if(window.deferClear)await new Promise(resolve=>{window.completeClear=resolve})}} onSetAutoSync={async enabled=>{window.fixtureActions.push({action:'auto-sync-save',enabled});const result=await settingsOwner.write({autoSync:enabled});return {status:result.status,autoSync:result.snapshot.state.autoSync,error:result.error}}} onRetryRequests={async()=>{setState(old=>({...old,requestsUnavailable:false}));return true}} onRetryAutoSync={async()=>{window.fixtureActions.push({action:'auto-sync-refresh'});let confirmed=false;try{const response=await settingsPort.send({type:'getSettings'});confirmed=response.ok===true;if(confirmed)listeners.forEach(listener=>listener({type:'settingsState',snapshot:response.snapshot}))}catch{}setState(old=>({...old,autoSyncRefreshError:confirmed?null:'controlled-settings-read-failure'}));return confirmed}} onRefreshManagedRelays={async()=>[]} onMutateManagedRelay={async()=>({status:'rejected',configurations:[],configurationApplied:false,credentialsRemoved:[],error:'controlled-relay-failure'})}/></div>}createRoot(document.getElementById('root')).render(<App/>);`,
   },
   bundle: true,
   platform: "browser",
@@ -209,18 +210,11 @@ try {
   });
   await page.addStyleTag({ path: join(out, "consumer.css") });
   await page.addScriptTag({ path: join(out, "consumer.js") });
-  const toggle = page.locator('button[aria-controls="workspace-navigation"]');
   const runSafeNavigationCase = [
     "--workspace-navigation",
     "--settings-category-focus",
     "--navigation-target-stability",
   ].some((flag) => process.argv.includes(flag));
-  if (
-    (!process.argv.includes("--skip-initial") || runSafeNavigationCase) &&
-    (await toggle.isVisible()) &&
-    (await toggle.getAttribute("aria-expanded")) === "false"
-  )
-    await toggle.click();
   const nav = page.getByRole("navigation", { name: "Clipp destinations" });
   if (!process.argv.includes("--skip-initial") || runSafeNavigationCase)
     await nav.waitFor({ timeout: 3000 });
@@ -229,23 +223,7 @@ try {
     process.argv.includes("--workspace-navigation")
   )
     await nav.getByRole("button", { name: "History", exact: true }).click();
-  const openCompactNavigation = async () => {
-    if (
-      (await toggle.isVisible()) &&
-      (await toggle.getAttribute("aria-expanded")) === "false"
-    )
-      await toggle.click();
-  };
   const chooseDestination = async (name) => {
-    const toggle = page.locator('button[aria-controls="workspace-navigation"]');
-    if (await toggle.isVisible()) {
-      if ((await toggle.getAttribute("aria-expanded")) === "false")
-        await toggle.click();
-      await page.waitForFunction(() => {
-        const navigation = document.querySelector("#workspace-navigation");
-        return navigation.getBoundingClientRect().left >= 0;
-      });
-    }
     await nav
       .getByRole("button", {
         name: name === "Devices" ? /^Devices(?: \(\d+\))?$/ : name,
@@ -259,6 +237,7 @@ try {
       await notice.getByRole("button", { name: "Review", exact: true }).click();
     } else {
       await chooseDestination("Settings");
+      await openSettingsSection(page, "Advanced");
       await page
         .getByRole("button", { name: "Review issues", exact: true })
         .click();
@@ -267,7 +246,6 @@ try {
   if (process.argv.includes("--navigation-target-stability")) {
     await checkNavigationTargetStability({ page, nav, report, host });
   } else if (!process.argv.includes("--skip-initial")) {
-    await openCompactNavigation();
     for (const name of ["History", "Devices", "Relays", "Settings"])
       assert.equal(
         await nav
@@ -392,7 +370,6 @@ try {
       () =>
         document.activeElement?.getAttribute("aria-label") === "Search history"
     );
-    await openCompactNavigation();
     await nav.getByRole("button", { name: /^Devices/ }).click();
     await page
       .getByRole("button", { name: /Approve request from Incoming device/ })
@@ -488,41 +465,18 @@ try {
         ],
       })
     );
-    const toggle = page.getByRole("button", {
-      name: "Open navigation",
+    const historyButton = nav.getByRole("button", {
+      name: "History",
       exact: true,
     });
+    await historyButton.click();
+    assert.equal(await historyButton.getAttribute("aria-current"), "page");
     assert.equal(
-      await page
-        .getByRole("navigation", { name: "Clipp destinations" })
-        .count(),
-      0,
-      "closed compact navigation is hidden from assistive technology"
-    );
-    await toggle.click();
-    assert.equal(
-      await nav.isVisible(),
-      true,
-      "compact navigation opens on request"
-    );
-    await nav.getByRole("button", { name: "History", exact: true }).click();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Open navigation", exact: true })
-        .isVisible(),
-      true,
-      "choosing a destination closes the compact navigation"
-    );
-    assert.equal(
-      await page.evaluate(() =>
-        document.activeElement?.getAttribute("aria-label")
+      await historyButton.evaluate(
+        (button) => button === document.activeElement
       ),
-      "Open navigation",
-      "focus returns to the compact navigation control"
+      true
     );
-    const filters = page.getByRole("button", { name: "Filters", exact: true });
-    if ((await filters.getAttribute("aria-expanded")) === "false")
-      await filters.click();
     await page
       .getByRole("group", { name: "History filters" })
       .getByRole("button", { name: "Links", exact: true })
@@ -535,7 +489,7 @@ try {
       0
     );
     report.cases.push({
-      label: "compact navigation opens, selects History, and restores focus",
+      label: "portrait navigation selects History and retains focus",
       passed: true,
     });
   }
@@ -707,7 +661,6 @@ try {
       .click();
   }
   if (process.argv.includes("--requests-state")) {
-    await openCompactNavigation();
     await nav.getByRole("button", { name: /^Devices/ }).click();
     await page.evaluate(() => window.publishFixture({ requestsLoading: true }));
     await page
@@ -981,12 +934,15 @@ try {
         ]) {
       for (const scale of [100, 150, 200]) {
         await page.setViewportSize({ width, height });
-        await page.waitForFunction((width) => {
-          const root = document.querySelector(".app-shell");
-          return width <= 1100
-            ? root?.classList.contains("workspace-narrow")
-            : root?.classList.contains("workspace-wide");
-        }, width);
+        await page.waitForFunction(
+          (compact) =>
+            document
+              .querySelector(".app-shell")
+              ?.classList.contains(
+                compact ? "workspace-narrow" : "workspace-wide"
+              ),
+          width <= 700 && width <= height
+        );
         await page.evaluate((scale) => {
           document.documentElement.style.fontSize = scale + "%";
         }, scale);
@@ -1015,15 +971,6 @@ try {
         await page
           .getByRole("button", { name: "Clear search", exact: true })
           .click();
-        await page.waitForFunction(() => {
-          const root = document.querySelector(".app-shell");
-          const sidebar = document
-            .querySelector(".workspace-sidebar")
-            .getBoundingClientRect();
-          return (
-            root?.classList.contains("workspace-wide") || sidebar.right <= 0
-          );
-        });
         const placement = await page.evaluate(() =>
           Object.fromEntries(
             [
@@ -1046,33 +993,19 @@ try {
               placement[".workspace-topbar"].bottom + 1,
           `History actions remain inside the header ${width}x${height}/${scale}%: ${JSON.stringify(placement)}`
         );
-        if (scale === 100 && width <= 1100 && height >= 700)
+        if (width <= 700 && width <= height) {
           assert.ok(
-            placement[".workspace-sidebar"].right <= 0 &&
-              (await page
-                .getByRole("button", {
-                  name: "Open navigation",
-                  exact: true,
-                })
-                .getAttribute("aria-expanded")) === "false",
-            "narrow navigation closes after a destination is selected"
+            placement[".workspace-sidebar"].top >=
+              placement[".workspace-content"].bottom - 1,
+            "portrait navigation stays below scrolling content"
           );
-        if (scale === 100 && width > 1100 && height >= 800)
+        } else {
           assert.ok(
             placement[".workspace-sidebar"].right <=
-              placement[".workspace-content"].x + 1,
-            "wide navigation remains in the sidebar"
+              placement[".workspace-content"].left + 1,
+            "wide navigation stays beside scrolling content"
           );
-        if (height <= 500)
-          assert.ok(
-            (await page
-              .getByRole("button", {
-                name: "Open navigation",
-                exact: true,
-              })
-              .getAttribute("aria-expanded")) === "false",
-            "cramped narrow navigation remains collapsed"
-          );
+        }
         const overflow = await page
           .locator(".app-shell")
           .evaluate((element) => element.scrollWidth - element.clientWidth);
@@ -1121,7 +1054,7 @@ try {
     });
   }
   if (process.argv.includes("--reflow-anchor")) {
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "100%";
     });
@@ -1179,7 +1112,8 @@ try {
     await page.waitForFunction(
       () => {
         const root = document.querySelector(".app-shell");
-        const top = root.getBoundingClientRect().top;
+        const scroller = document.querySelector(".workspace-content");
+        const top = scroller.getBoundingClientRect().top;
         const firstVisible = [
           ...document.querySelectorAll("[data-clip-id]"),
         ].find((element) => element.getBoundingClientRect().bottom > top);
@@ -1188,7 +1122,7 @@ try {
           root.classList.contains("workspace-wide") &&
           root.classList.contains("workspace-cramped") &&
           Math.abs(
-            (snapshot.scroll["workspace:history"] ?? 0) - root.scrollTop
+            (snapshot.scroll["workspace:history"] ?? 0) - scroller.scrollTop
           ) < 1 &&
           snapshot.historyAnchor?.clipId === firstVisible?.dataset.clipId
         );
@@ -1237,7 +1171,7 @@ try {
       .evaluateAll(measureReflow);
     const visibleText = beforeReflow.text;
     report.historyReflowObservation = { before: beforeReflow };
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     try {
       await page.waitForFunction(
         (text) => {
@@ -1517,9 +1451,7 @@ try {
     await page.waitForFunction(() =>
       document.querySelector(".app-shell")?.classList.contains("workspace-wide")
     );
-    const categories = page.getByRole("navigation", {
-      name: "Settings categories",
-    });
+    const categories = page.getByRole("heading");
     for (const [field, label, value, category, code] of [
       [
         "sharingLifetimeMs",
@@ -1529,52 +1461,62 @@ try {
         "clip-settings",
       ],
       ["logLevel", "Log level", "debug", "General", "settings"],
-      ["theme", "Appearance", "dark", "General", "settings"],
+      ["theme", "Appearance", "dark", "Appearance", "settings"],
       [
         "localRetentionMs",
         "Keep unpinned history",
         "604800000",
-        "General",
+        "Clipboard History",
         "clip-settings",
       ],
     ]) {
       await nav.getByRole("button", { name: "Settings", exact: true }).click();
-      await categories
-        .getByRole("button", { name: category, exact: true })
-        .click();
+      await openSettingsSection(page, category);
       await page.evaluate((field) => (window.rejectSetting = field), field);
-      await page
-        .getByRole("combobox", { name: label, exact: true })
-        .selectOption(value);
+      if (field === "theme") await themeChoice(page, value).click();
+      else
+        await page
+          .getByRole("combobox", { name: label, exact: true })
+          .selectOption(value);
       await openIssues();
       const issue = page.locator(`[data-issue-id="task:preference:${code}"]`);
       await issue
         .getByRole("button", {
-          name: code === "settings" ? "Open Settings" : "Open task",
+          name:
+            field === "sharingLifetimeMs"
+              ? "Open sharing settings"
+              : field === "localRetentionMs"
+                ? "Open Clipboard History"
+                : field === "theme"
+                  ? "Open Appearance"
+                  : "Open Settings",
           exact: true,
         })
         .click();
       assert.equal(
         await categories
           .getByRole("button", { name: category, exact: true })
-          .getAttribute("aria-current"),
-        "location",
+          .getAttribute("aria-expanded"),
+        "true",
         `${field} recovery category`
       );
       assert.equal(
-        await page
-          .getByRole("combobox", { name: label, exact: true })
-          .isVisible(),
+        await (
+          field === "theme"
+            ? themeChoice(page, value)
+            : page.getByRole("combobox", { name: label, exact: true })
+        ).isVisible(),
         true,
         `${field} recovery control`
       );
       if (code === "clip-settings") {
-        const other = category === "General" ? "Advanced" : "General";
+        const other =
+          category === "Clipboard History" ? "Advanced" : "Clipboard History";
         await categories
           .getByRole("button", { name: other, exact: true })
           .click();
         const panel = page.locator(
-          `[data-settings-panel="${other.toLowerCase()}"]`
+          `[data-settings-panel="${other === "Clipboard History" ? "clips" : "advanced"}"]`
         );
         assert.equal(
           await panel.getByText(/controlled-policy-failure/).count(),
@@ -1586,9 +1528,11 @@ try {
           .click();
       }
       await page.evaluate(() => (window.rejectSetting = null));
-      await page
-        .getByRole("combobox", { name: label, exact: true })
-        .selectOption(value);
+      if (field === "theme") await themeChoice(page, value).click();
+      else
+        await page
+          .getByRole("combobox", { name: label, exact: true })
+          .selectOption(value);
       await page.mouse.move(2, 2);
       await page
         .locator(".issue-notice")
@@ -1606,16 +1550,14 @@ try {
       document.querySelector(".app-shell")?.classList.contains("workspace-wide")
     );
     await nav.getByRole("button", { name: "Settings", exact: true }).click();
-    const categories = page.getByRole("navigation", {
-      name: "Settings categories",
-    });
+    const categories = page.getByRole("heading");
     for (const name of ["Connections", "Advanced"]) {
       const button = categories.getByRole("button", { name, exact: true });
       await button.click();
       await button.focus();
       assert.equal(
         await button.getAttribute("data-session-focus"),
-        `settings-category:${name.toLowerCase()}`
+        `settings:${name.toLowerCase()}`
       );
       await page.setViewportSize({ width: 320, height: 650 });
       await page.waitForTimeout(100);
@@ -1645,12 +1587,8 @@ try {
         ?.classList.contains("workspace-narrow")
     );
     await chooseDestination("Settings");
-    const categories = page.getByRole("navigation", {
-      name: "Settings categories",
-    });
-    await categories
-      .getByRole("button", { name: "Appearance", exact: true })
-      .click();
+    const categories = page.getByRole("heading");
+    await openSettingsSection(page, "Appearance");
     await page.waitForFunction(() => {
       const target = document.querySelector(
         '[data-session-focus="settings:appearance"]'
@@ -1658,9 +1596,7 @@ try {
       const rect = target?.getBoundingClientRect();
       return rect && rect.top >= 0 && rect.top < window.innerHeight;
     });
-    await categories
-      .getByRole("button", { name: "General", exact: true })
-      .click();
+    await openSettingsSection(page, "General");
     assert.equal(
       await page
         .getByLabel("Keep unpinned history", { exact: true })
@@ -1671,18 +1607,19 @@ try {
       await page
         .getByLabel("Clip Sharing Lifetime", { exact: true })
         .isVisible(),
-      true
+      false
     );
     await page
       .getByLabel("Keep unpinned history", { exact: true })
       .selectOption(String(7 * 86400000));
     await page.getByLabel("Keep unpinned history", { exact: true }).waitFor();
-    await categories
-      .getByRole("button", { name: "Connections", exact: true })
+    await openSettingsSection(page, "Connections");
+    await page
+      .getByRole("button", { name: "Open Relays", exact: true })
       .click();
     assert.equal(
       await page
-        .getByText("No relays configured. Direct connections remain available.")
+        .getByRole("heading", { name: "No relays configured", exact: true })
         .isVisible(),
       true
     );
@@ -1699,11 +1636,10 @@ try {
     await editor
       .getByRole("button", { name: "Close relay editor", exact: true })
       .click();
-    await categories
-      .getByRole("button", { name: "General", exact: true })
-      .click();
-    await categories
-      .getByRole("button", { name: "Connections", exact: true })
+    await chooseDestination("Settings");
+    await openSettingsSection(page, "Connections");
+    await page
+      .getByRole("button", { name: "Open Relays", exact: true })
       .click();
     await page.getByRole("button", { name: "Add relay", exact: true }).click();
     assert.equal(
@@ -1723,7 +1659,7 @@ try {
         })),
       })
     );
-    const relay = page.locator("details.managed-relay-card").first();
+    const relay = page.locator(".managed-relay-item").first();
     await relay.locator("summary").waitFor({ state: "visible" });
     assert.equal(
       await relay
@@ -1747,9 +1683,8 @@ try {
       .getByText(/controlled-relay-failure/)
       .first()
       .waitFor();
-    await categories
-      .getByRole("button", { name: "Advanced", exact: true })
-      .click();
+    await chooseDestination("Settings");
+    await openSettingsSection(page, "Advanced");
     assert.equal(
       await page
         .getByLabel("Clip Sharing Lifetime", { exact: true })
@@ -1760,7 +1695,7 @@ try {
       await page
         .getByLabel("Keep unpinned history", { exact: true })
         .isVisible(),
-      true
+      false
     );
     await page
       .getByLabel("Clip Sharing Lifetime", { exact: true })
@@ -1775,8 +1710,8 @@ try {
     assert.equal(
       await categories
         .getByRole("button", { name: "Advanced", exact: true })
-        .getAttribute("aria-current"),
-      "location"
+        .getAttribute("aria-expanded"),
+      "true"
     );
     const overflow = await page.evaluate(
       () =>
@@ -1785,9 +1720,7 @@ try {
     );
     assert.equal(overflow, false, "no page-level horizontal overflow");
     await page.screenshot({ path: join(out, "m3-advanced-320.png") });
-    await categories
-      .getByRole("button", { name: "General", exact: true })
-      .click();
+    await openSettingsSection(page, "General");
     assert.equal(
       await page
         .getByLabel("Keep unpinned history", { exact: true })
@@ -1828,16 +1761,13 @@ try {
     });
   }
   if (process.argv.includes("--clear-focus")) {
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "100%";
       window.deferClear = true;
     });
     await nav.getByRole("button", { name: "Settings", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "Settings categories" })
-      .getByRole("button", { name: "Advanced", exact: true })
-      .click();
+    await openSettingsSection(page, "Advanced");
     await page
       .getByRole("button", { name: "Clear all local history", exact: true })
       .click();
