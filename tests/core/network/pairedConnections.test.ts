@@ -120,7 +120,8 @@ describe("paired peer connections", () => {
     expect(transport.connect).toHaveBeenCalledTimes(1);
     expect(transport.connect).toHaveBeenCalledWith(
       `${relay}/p2p-circuit/webrtc/p2p/peer-a`,
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      "requested"
     );
   });
 
@@ -150,7 +151,8 @@ describe("paired peer connections", () => {
     await manager.reconnectNow();
     expect(transport.connect).toHaveBeenCalledWith(
       target,
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      "requested"
     );
   });
 
@@ -179,7 +181,8 @@ describe("paired peer connections", () => {
     expect(transport.getConnectedPeers()).toContain("peer-1");
     expect(transport.connect).toHaveBeenCalledWith(
       "/dns4/relay.example/tcp/443/wss/p2p/relay/p2p-circuit/p2p/peer-1",
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      "requested"
     );
   });
 
@@ -472,7 +475,8 @@ describe("paired peer connections", () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(transport.connect).toHaveBeenCalledWith(
         alternate,
-        expect.any(AbortSignal)
+        expect.any(AbortSignal),
+        "discovery"
       );
       transport.connect.mockClear();
 

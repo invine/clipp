@@ -1,7 +1,9 @@
+import * as log from "../logger.js";
 import { canAttemptNetwork, type NetworkActivity } from "./networkActivity.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { closeMessageStream, writeMessageStream } from "./messageStream.js";
 import { decodeSignedPeerRecordBytes } from "./peerRecords.js";
+import { observeRendezvousRequest } from "./rendezvous.js";
 import { ensureLegacyMultiaddrApi } from "./multiaddrCompat.js";
 import {
   normalizeRelayAuthResponse,
@@ -216,19 +218,26 @@ export function createManagedRelayHost(
     connection: Owned,
     record: Uint8Array,
     version: 1 | 2,
-    signal: AbortSignal
+    signal: AbortSignal,
+    trigger: "managed-relay" | "registration-renewal"
   ) =>
-    exchange(
-      connection.raw,
-      version === 2 ? RV2 : RV1,
-      {
-        action: "register",
-        topic: "clipp",
-        signedPeerRecord:
-          version === 2 ? base64url(record) : Array.from(record),
-      },
-      signal,
-      version === 2
+    observeRendezvousRequest(
+      "Rendezvous registration",
+      trigger,
+      () =>
+        exchange(
+          connection.raw,
+          version === 2 ? RV2 : RV1,
+          {
+            action: "register",
+            topic: "clipp",
+            signedPeerRecord:
+              version === 2 ? base64url(record) : Array.from(record),
+          },
+          signal,
+          version === 2
+        ),
+      () => "succeeded"
     );
   const cancelRegistration = (registration: Registration) => {
     if (registration.timer) clearTimeout(registration.timer);
@@ -294,7 +303,8 @@ export function createManagedRelayHost(
               connection,
               record,
               registration.version,
-              AbortSignal.timeout(8_000)
+              AbortSignal.timeout(8_000),
+              "registration-renewal"
             );
             registration.expiresAt = registrationExpiry(
               registration.version,
@@ -382,9 +392,10 @@ export function createManagedRelayHost(
     ): Promise<ManagedRelayConnection> {
       if (signal.aborted) throw new Error("relay_dial_aborted");
       const before = new Set(node.getConnections?.() ?? []);
-      const raw = await node.dial(
-        ensureLegacyMultiaddrApi(multiaddr(address)),
-        { signal, force: true }
+      const target = ensureLegacyMultiaddrApi(multiaddr(address));
+      const raw = await log.observeConnectionDial<Owned["raw"]>(
+        "managed-relay",
+        () => node.dial(target, { signal, force: true })
       );
       if (signal.aborted) {
         if (
@@ -586,7 +597,13 @@ export function createManagedRelayHost(
     ): Promise<void> {
       const current = asOwned(connection);
       try {
-        const result = await registerRecord(current, record, version, signal);
+        const result = await registerRecord(
+          current,
+          record,
+          version,
+          signal,
+          "managed-relay"
+        );
         if (!owned.has(current)) return;
         rendezvousVersions.set(current, version);
         const previous = registrations.get(current);
@@ -629,12 +646,18 @@ export function createManagedRelayHost(
         )
           continue;
         try {
-          const result = await exchange(
-            connection.raw,
-            version === 2 ? RV2 : RV1,
-            { action: "lookup", topic: "clipp", peerId },
-            signal,
-            version === 2
+          const result = await observeRendezvousRequest(
+            "Rendezvous exact lookup",
+            "managed-relay",
+            () =>
+              exchange(
+                connection.raw,
+                version === 2 ? RV2 : RV1,
+                { action: "lookup", topic: "clipp", peerId },
+                signal,
+                version === 2
+              ),
+            (response) => (response.record ? "succeeded" : "no_record")
           );
           if (
             !owned.has(connection) ||

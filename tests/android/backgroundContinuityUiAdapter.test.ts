@@ -8,7 +8,6 @@ it("routes Background Continuity controls through the Android client bridge", as
       backgroundEnabled: true,
     })),
     openBackgroundNotificationSettings: jest.fn(async () => undefined),
-    exportBackgroundContinuityDiagnostics: jest.fn(async () => undefined),
   };
   const runtime = {
     client,
@@ -30,10 +29,8 @@ it("routes Background Continuity controls through the Android client bridge", as
   await adapter.actions.onSetBackgroundContinuity?.(true);
   await adapter.actions.onRefreshBackgroundContinuity?.();
   await adapter.actions.onOpenBackgroundNotificationSettings?.();
-  await adapter.actions.onExportBackgroundContinuityDiagnostics?.();
 
   expect(client.setBackgroundContinuity).toHaveBeenCalledWith(true);
   expect(client.refreshBackgroundContinuity).toHaveBeenCalledTimes(1);
   expect(client.openBackgroundNotificationSettings).toHaveBeenCalledTimes(1);
-  expect(client.exportBackgroundContinuityDiagnostics).toHaveBeenCalledTimes(1);
 });

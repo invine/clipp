@@ -106,6 +106,9 @@ import {
   HISTORY_REQUEST_PROTOCOL,
 } from "../../../packages/core/network/protocol";
 import { encodeLiveClipFrame } from "../../../packages/core/protocols/liveClip";
+import * as log from "../../../packages/core/logger";
+import { createPairedPeerConnectionManager } from "../../../packages/core/network/pairedConnections";
+import { createTroubleshootingLogStore } from "../../../packages/core/runtime/troubleshootingLogs";
 
 const { createClipboardNode } = jest.requireMock(
   "../../../packages/core/network/node"
@@ -120,6 +123,94 @@ describe("Libp2pMessagingTransport", () => {
     mockTransportManagerGetListeners.mockReturnValue([]);
     mockConsumePeerRecord.mockResolvedValue(true);
     jest.clearAllMocks();
+  });
+
+  it("reports reconnect checks separately from attempted dials and retains the first failure", async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const write = jest.fn(async () => {});
+    const logs = createTroubleshootingLogStore({
+      runtime: "electron",
+      version: "1.2.3",
+      sources: ["main"],
+      persistence: { read: async () => undefined, write },
+    });
+    const detach = log.setTroubleshootingLogSink((event) =>
+      logs.append("main", [event])
+    );
+    const peer = "private-peer";
+    let devices: { deviceId: string }[] = [];
+    const transport = createLibp2pMessagingTransport({});
+    const manager = createPairedPeerConnectionManager({
+      transport,
+      getPairedPeers: async () => devices,
+    });
+
+    try {
+      await transport.start();
+      const node = await createClipboardNode.mock.results[0].value;
+      const connect = node.dial.getMockImplementation();
+      const unreachable = new Error("PRIVATE_ADDRESS_FROM_DIAL");
+      unreachable.name = "NoValidAddressesError";
+      node.dial.mockRejectedValue(unreachable);
+
+      manager.start();
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(node.dial).not.toHaveBeenCalled();
+
+      devices = [{ deviceId: peer }];
+      manager.membershipChanged();
+      await jest.advanceTimersByTimeAsync(0);
+      for (let attempt = 0; attempt < 7; attempt++)
+        await manager.reconnectNow();
+      expect(node.dial).toHaveBeenCalledTimes(8);
+      const firstReport = await logs.exportReport();
+      expect(firstReport).toMatch(
+        /\[WARN\] main .* Connection dial .*"networkOutcome":"failed"/
+      );
+      expect(firstReport).toContain('"reason":"no_eligible_address"');
+
+      node.dial.mockImplementation(connect);
+      await manager.reconnectNow();
+      expect(node.dial).toHaveBeenCalledTimes(9);
+      log.flushTroubleshootingNetworkObservations();
+      const report = await logs.exportReport();
+
+      expect(report).toMatch(
+        /Reconnect check .*"networkTrigger":"scheduled".*"networkOutcome":"checked"/
+      );
+      expect(report).toMatch(
+        /Network work deferred .*"networkOutcome":"no_trusted_devices"/
+      );
+      expect(report).toMatch(/Connection dial .*"networkOutcome":"connected"/);
+      for (const outcome of ["attempted", "failed"]) {
+        const rows = report
+          .split("\n")
+          .filter(
+            (row) =>
+              row.includes("Connection dial") &&
+              row.includes(`"networkOutcome":"${outcome}"`)
+          );
+        const count = rows.reduce(
+          (sum, row) =>
+            sum + Number(row.match(/"networkCount":(\d+)/)?.[1] ?? 0),
+          0
+        );
+        expect(count).toBe(outcome === "attempted" ? 9 : 8);
+        expect(
+          rows.some(
+            (row) => row.includes("observedFrom") && row.includes("observedTo")
+          )
+        ).toBe(true);
+      }
+      expect(report).not.toMatch(/private-peer|PRIVATE_ADDRESS_FROM_DIAL/);
+      expect(write.mock.calls.length).toBeLessThanOrEqual(9);
+    } finally {
+      await manager.stop();
+      await transport.stop();
+      detach();
+      jest.useRealTimers();
+    }
   });
 
   it("returns no peers when not started", () => {

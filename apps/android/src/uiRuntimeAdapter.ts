@@ -336,8 +336,6 @@ export function createAndroidUiRuntimeAdapter(
     onRefreshBackgroundContinuity: () => client.refreshBackgroundContinuity(),
     onOpenBackgroundNotificationSettings: () =>
       client.openBackgroundNotificationSettings(),
-    onExportBackgroundContinuityDiagnostics: () =>
-      client.exportBackgroundContinuityDiagnostics(),
     onRetryInitialization: () =>
       owner.retry(async () => {
         await client.retryIdentityInitialization();

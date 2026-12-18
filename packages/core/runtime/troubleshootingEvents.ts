@@ -1,5 +1,12 @@
+import {
+  networkEventNames,
+  networkOutcomes,
+  networkTriggers,
+} from "./troubleshootingNetwork.js";
+
 // Keep only fixed Clipp-owned names here. Never register user or third-party strings.
 const names = new Set([
+  ...networkEventNames,
   "Background script initialized",
   "Background services started (offscreen networking)",
   "Android runtime opened",
@@ -138,10 +145,22 @@ const names = new Set([
   "pairing_message_rejected",
   "relay.access_token",
   "relay.session_renewal",
+  "Live Clip send attempted",
+  "Live Clip send completed",
+  "Live Clip received",
+  "Live Clip persistence",
+  "Clip recovered through Clipboard History Reconciliation",
+  "Clip transport stream",
 ]);
 
 // Event metadata is opt-in, with fixed string values and bounded numeric fields.
+const androidPowerStates = new Set(["yes", "no"]);
 const allowedText = {
+  androidPowerSaveMode: androidPowerStates,
+  androidBatteryOptimizationExempt: androidPowerStates,
+  androidBackgroundRestricted: androidPowerStates,
+  networkTrigger: new Set<string>(networkTriggers),
+  networkOutcome: new Set<string>(networkOutcomes),
   continuityState: new Set([
     "start_requested",
     "stop_requested",
@@ -206,6 +225,10 @@ const allowedText = {
     "token_exchange_failed",
     "token_response_too_large",
     "unexpected_failure",
+    "no_eligible_address",
+    "dial_denied",
+    "timeout",
+    "dial_failed",
   ]),
   phase: new Set([
     "cached",
@@ -244,8 +267,26 @@ const allowedText = {
   connectionPath: new Set(["direct", "relayed", "unknown"]),
   transport: new Set(["tcp", "wss", "webrtc_direct", "unknown"]),
   stage: new Set(["access_token", "authentication"]),
+  remoteReceipt: new Set(["unknown"]),
+  deliveryPath: new Set(["live", "history"]),
+  deliveryOutcome: new Set([
+    "newly-stored",
+    "exact-duplicate",
+    "immutable-conflict",
+    "locally-suppressed",
+    "send-completed",
+    "send-failed",
+    "received",
+    "receive-started",
+    "receive-failed",
+  ]),
 };
 const allowedNumber = new Set([
+  "networkCount",
+  "intervalMs",
+  "waitMs",
+  "lastWaitMs",
+  "lastElapsedMs",
   "continuityCount",
   "continuityDurationMs",
   "androidApiLevel",
@@ -279,7 +320,13 @@ export function safeTroubleshootingDetails(
     )
       safe[field] = detail;
   }
-  for (const timestamp of ["scheduledAt", "sessionExpiresAt", "expiresAt"]) {
+  for (const timestamp of [
+    "scheduledAt",
+    "sessionExpiresAt",
+    "expiresAt",
+    "observedFrom",
+    "observedTo",
+  ]) {
     const detail = details[timestamp];
     if (
       typeof detail === "number" &&
@@ -289,5 +336,13 @@ export function safeTroubleshootingDetails(
     )
       safe[timestamp] = detail;
   }
+  const reference = details.clipReference;
+  if (
+    typeof reference === "string" &&
+    /^clip-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      reference
+    )
+  )
+    safe.clipReference = reference;
   if (Object.keys(safe).length) return safe;
 }

@@ -620,6 +620,7 @@ export function createExtensionUiAdapter(
     onExportTroubleshootingLogs:
       troubleshooting && downloadTroubleshootingReport
         ? async () => {
+            log.flushTroubleshootingNetworkObservations();
             const ready = await troubleshooting.flush();
             const response = await requestChromeLogReport(request, ready);
             if (

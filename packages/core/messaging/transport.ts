@@ -1,3 +1,5 @@
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
+
 /** Identifies the transport generation that delivered an inbound message. */
 export type TransportOwner = object | string | number;
 
@@ -66,7 +68,11 @@ export interface MessagingTransport {
    * `target` can be a peer id or a multiaddr string. A supplied signal scopes
    * this to a cancellable Active Member reconnect.
    */
-  connect(target: string, signal?: AbortSignal): Promise<void>;
+  connect(
+    target: string,
+    signal?: AbortSignal,
+    trigger?: NetworkTrigger
+  ): Promise<void>;
 
   /** Close authenticated connections to a peer after an invalid unknown-peer message. */
   disconnect?(peerId: string): Promise<void>;

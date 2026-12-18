@@ -2,7 +2,6 @@ package com.clipp.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static com.clipp.app.BackgroundContinuityConnectionState.CONNECTED;
 import static com.clipp.app.BackgroundContinuityConnectionState.RECONNECTING;
@@ -13,6 +12,7 @@ import static com.clipp.app.BackgroundContinuityDiagnostics.ServiceTransition.RU
 import static com.clipp.app.BackgroundContinuityDiagnostics.ServiceTransition.STOPPED_TASK_REMOVED;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -24,7 +24,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.io.File;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -61,19 +60,22 @@ public final class BackgroundContinuityDiagnosticsTest {
         diagnostics.recordNotificationAvailability(false);
         diagnostics.recordEnvironmentSnapshot();
 
-        JSONObject exported = new JSONObject(diagnostics.exportJson());
-        JSONArray events = exported.getJSONArray("events");
+        JSONObject exported = diagnostics.troubleshootingSnapshot();
+        JSONArray events = exported.getJSONArray("entries");
 
-        assertEquals(2, exported.getInt("schemaVersion"));
-        assertEquals(BackgroundContinuityDiagnostics.MAX_EVENTS, events.length());
+        assertTrue(events.length() >= BackgroundContinuityDiagnostics.MAX_EVENTS);
+        assertTrue(events.length() <= 2 * BackgroundContinuityDiagnostics.MAX_EVENTS);
         assertEquals(
             Set.of(
-                "schemaVersion",
+                "agedOut",
+                "rotated",
+                "dropped",
                 "exportedAt",
+                "historyIncomplete",
                 "environment",
                 "observedBackgroundFailureCount",
                 "supportState",
-                "events"
+                "entries"
             ),
             keys(exported)
         );
@@ -91,6 +93,7 @@ public final class BackgroundContinuityDiagnosticsTest {
         );
         Set<String> allowedEventKeys = Set.of(
             "timestamp",
+            "version",
             "event",
             "value",
             "count",
@@ -141,17 +144,61 @@ public final class BackgroundContinuityDiagnosticsTest {
     }
 
     @Test
-    public void diagnosticExportReusesOneBoundedCacheFile() throws Exception {
+    public void upgradedReportKeepsDistinctEventsAndGatesHeartbeatTrace() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        File first = BackgroundContinuityPlugin.writeDiagnosticsExport(context);
-        File second = BackgroundContinuityPlugin.writeDiagnosticsExport(context);
+        SharedPreferences legacy = context.getSharedPreferences("clipp_background_continuity_diagnostics", Context.MODE_PRIVATE);
+        long timestamp = System.currentTimeMillis() - 20;
+        JSONObject running = new JSONObject().put("timestamp", timestamp).put("event", "service_transition")
+            .put("value", "running").put("privateKey", "seeded-secret");
+        JSONObject reconnected = new JSONObject().put("timestamp", timestamp).put("event", "connection_transition")
+            .put("value", "connected").put("count", 1).put("durationMs", 1500);
+        JSONObject reportCopy = new JSONObject(running.toString()).put("version", "1.0.5");
+        JSONObject versionedContinuity = new JSONObject(running.toString()).put("version", "1.0.6");
+        JSONObject waiting = new JSONObject().put("timestamp", timestamp).put("event", "connection_transition")
+            .put("value", "waiting").put("count", 0).put("version", "1.0.5");
+        assertTrue(legacy.edit()
+            .putString("events", new JSONArray().put(running).put(versionedContinuity).put(reconnected).toString())
+            .putString("reportEvents", new JSONArray().put(reportCopy).put(waiting).toString())
+            .commit());
 
-        assertEquals(first.getCanonicalPath(), second.getCanonicalPath());
-        File[] exports = first.getParentFile().listFiles((directory, name) ->
-            name.startsWith("clipp-background-continuity") && name.endsWith(".json")
-        );
-        assertNotNull(exports);
-        assertEquals(1, exports.length);
+        ContinuityHeartbeatTrace.record(context, ContinuityHeartbeatTrace.Stage.BRIDGE_RECEIVED, timestamp);
+        JSONArray webTrace = new JSONArray().put(new JSONObject().put("stage", "timer_tick").put("timestamp", timestamp)
+            .put("tickAtMs", timestamp).put("rawShareIntent", "seeded-secret"));
+        JSONObject snapshot = TroubleshootingLogsPlugin.continuitySnapshot(context, webTrace);
+        JSONArray entries = snapshot.getJSONArray("entries");
+        assertEquals(4, entries.length());
+        assertFalse(snapshot.getBoolean("historyIncomplete"));
+        assertEquals("running", entries.getJSONObject(0).getString("value"));
+        assertEquals("1.0.5", entries.getJSONObject(0).getString("version"));
+        assertEquals("waiting", entries.getJSONObject(1).getString("value"));
+        assertEquals("running", entries.getJSONObject(2).getString("value"));
+        assertEquals("1.0.6", entries.getJSONObject(2).getString("version"));
+        assertEquals("connected", entries.getJSONObject(3).getString("value"));
+        assertEquals(1500, entries.getJSONObject(3).getLong("durationMs"));
+        assertFalse(snapshot.toString().contains("seeded-secret"));
+        assertFalse(legacy.getString("events", "").contains("seeded-secret"));
+        assertFalse(legacy.getString("reportEvents", "").contains("seeded-secret"));
+        assertEquals(BuildConfig.CONTINUITY_TRACE, snapshot.has("heartbeatTrace"));
+        if (BuildConfig.CONTINUITY_TRACE) {
+            JSONObject trace = snapshot.getJSONObject("heartbeatTrace");
+            assertTrue(trace.getJSONArray("native").toString().contains("BRIDGE_RECEIVED"));
+            assertEquals("timer_tick", trace.getJSONArray("webView").getJSONObject(0).getString("stage"));
+        }
+    }
+
+    @Test
+    public void anUnreadableReportRingPreservesContinuityEventsAndCurrentSettings() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("clipp_background_continuity_diagnostics", Context.MODE_PRIVATE);
+        diagnostics.recordObservedFailure(HEARTBEAT_EXPIRED);
+        assertTrue(prefs.edit().putInt("reportEvents", 42).commit());
+
+        JSONObject snapshot = diagnostics.troubleshootingSnapshot();
+        assertTrue(snapshot.getBoolean("historyIncomplete"));
+        assertEquals(1, snapshot.getInt("observedBackgroundFailureCount"));
+        assertTrue(snapshot.getJSONObject("environment").has("powerSaveMode"));
+        assertEquals("observed_background_failure",
+            snapshot.getJSONArray("entries").getJSONObject(0).getString("event"));
     }
 
     private static void assertWebViewTraceIsBoundedAndSanitized() throws Exception {
@@ -175,7 +222,7 @@ public final class BackgroundContinuityDiagnosticsTest {
         diagnostics.recordServiceTransition(STOPPED_TASK_REMOVED);
         diagnostics.recordConnectionTransition(CONNECTED, 1);
 
-        JSONArray events = new JSONObject(diagnostics.exportJson()).getJSONArray("events");
+        JSONArray events = diagnostics.troubleshootingSnapshot().getJSONArray("entries");
         JSONObject connected = events.getJSONObject(events.length() - 1);
         assertEquals("connected", connected.getString("value"));
         assertFalse(connected.has("durationMs"));

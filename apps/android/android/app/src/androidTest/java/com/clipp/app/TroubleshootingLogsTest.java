@@ -146,7 +146,7 @@ public final class TroubleshootingLogsTest {
     }
 
     @Test
-    public void excludedNativeRowsNeitherRotateReportEvidenceNorChangeReportCounters() throws Exception {
+    public void continuityOnlyRowsDoNotDisplaceEarlierReportEvidence() throws Exception {
         Context context = isolatedContext();
         SharedPreferences settings = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
         String previous = settings.getString(LEVEL_KEY, null);
@@ -160,14 +160,13 @@ public final class TroubleshootingLogsTest {
             }
 
             JSONObject report = new BackgroundContinuityDiagnostics(context).troubleshootingSnapshot();
-            assertEquals(1, report.getJSONArray("entries").length());
-            assertEquals("expired", report.getJSONArray("entries").getJSONObject(0).getString("value"));
-            assertEquals(0, report.getLong("rotated"));
+            JSONArray entries = report.getJSONArray("entries");
+            assertEquals(1 + BackgroundContinuityDiagnostics.MAX_EVENTS, entries.length());
+            assertEquals("expired", entries.getJSONObject(0).getString("value"));
+            assertEquals("pending_action_count", entries.getJSONObject(1).getString("event"));
+            assertEquals(2, report.getLong("rotated"));
             assertEquals(0, report.getLong("agedOut"));
             assertEquals(0, report.getLong("dropped"));
-            JSONArray continuity = new JSONObject(writer.exportJson()).getJSONArray("events");
-            assertEquals(BackgroundContinuityDiagnostics.MAX_EVENTS, continuity.length());
-            assertEquals("pending_action_count", continuity.getJSONObject(0).getString("event"));
         } finally {
             writer.clearForTesting();
             SharedPreferences.Editor restore = settings.edit();
@@ -178,7 +177,7 @@ public final class TroubleshootingLogsTest {
     }
 
     @Test
-    public void captureLevelAppliesAtRecordingAndPreservesEarlierNativeEvents() throws Exception {
+    public void retainsContinuityOnlyEventsAcrossCaptureLevelChanges() throws Exception {
         Context context = isolatedContext();
         SharedPreferences settings = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
         String previous = settings.getString(LEVEL_KEY, null);
@@ -196,14 +195,14 @@ public final class TroubleshootingLogsTest {
 
             JSONObject report = new BackgroundContinuityDiagnostics(context).troubleshootingSnapshot();
             JSONArray entries = report.getJSONArray("entries");
-            assertEquals(3, entries.length());
-            assertEquals("service_transition", entries.getJSONObject(0).getString("event"));
-            assertEquals("environment_snapshot", entries.getJSONObject(1).getString("event"));
-            assertEquals("observed_background_failure", entries.getJSONObject(2).getString("event"));
+            assertEquals(5, entries.length());
+            String events = entries.toString();
+            assertTrue(events.contains("service_transition"));
+            assertTrue(events.contains("environment_snapshot"));
+            assertTrue(events.contains("observed_background_failure"));
             assertTrue(entries.getJSONObject(0).has("version"));
-            assertFalse(report.toString().contains("manufacturer"));
-            assertFalse(report.toString().contains("model"));
-            assertEquals(5, new JSONObject(writer.exportJson()).getJSONArray("events").length());
+            assertFalse(events.contains("manufacturer"));
+            assertFalse(events.contains("model"));
         } finally {
             writer.clearForTesting();
             SharedPreferences.Editor restore = settings.edit();

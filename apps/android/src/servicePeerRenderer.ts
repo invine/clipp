@@ -34,6 +34,14 @@ type ServicePeerPort = {
 };
 
 const service = registerPlugin<ServicePeerPort>("ServicePeerEngine");
+
+export async function flushServicePeerTroubleshootingLogs(): Promise<boolean> {
+  const result = await service.invoke({
+    method: "flushTroubleshootingLogs",
+    args: [],
+  });
+  return result.value === true;
+}
 type ForegroundRuntime = ReturnType<typeof createServicePeerForegroundRuntime>;
 
 const serviceCommands = new Set([
@@ -321,7 +329,6 @@ export async function createAndroidAppRuntime(
             "requestNotificationPermission",
             "openNotificationSettings",
             "openBackgroundNotificationSettings",
-            "exportBackgroundContinuityDiagnostics",
           ].includes(name)
         )
           return Promise.reject(new Error("service_peer_command_unavailable"));

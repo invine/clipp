@@ -2,6 +2,7 @@ import {
   isTroubleshootingEventName,
   safeTroubleshootingDetails,
 } from "./troubleshootingEvents.js";
+import { isTroubleshootingNetworkEvent } from "./troubleshootingNetwork.js";
 import type { LogLevel } from "../logger.js";
 
 export const TROUBLESHOOTING_LOG_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -17,6 +18,7 @@ export type TroubleshootingSource =
   | "offscreen"
   | "extension-ui"
   | "webview"
+  | "service-peer"
   | "native";
 
 export type TroubleshootingExportResult =
@@ -57,6 +59,13 @@ export type TroubleshootingLogPersistence = {
   write(snapshot: Snapshot): Promise<void>;
 };
 
+const producerOpenedEvents = new Set([
+  "Android runtime opened",
+  "Background script initialized",
+  "Clipp Electron bootstrap",
+  "Offscreen messaging started",
+  "Workspace opened",
+]);
 const levels = new Set(["debug", "info", "warn", "error"]);
 const encoder = new TextEncoder();
 const versionPattern =
@@ -227,16 +236,29 @@ export function createTroubleshootingLogStore({
   const version = appVersion(rawVersion);
   let saved: Snapshot | undefined;
   let pending: StoredEvent[] = [];
+  let pendingNetwork = false;
   let dropped = 0;
   let unavailable = false;
   let activeLosses = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let expiration: ReturnType<typeof setTimeout> | undefined;
+  let activityFlushQueued = false;
   const hasPending = () => !!(pending.length || dropped);
 
   function schedule() {
-    if (batches.busy() || timer) return;
-    timer = setTimeout(() => void flush(), 40);
+    if (batches.busy() || activityFlushQueued) return;
+    if (pendingNetwork) {
+      // Work already woke the producer. Publish its bounded evidence during
+      // this turn instead of scheduling a separate delayed wakeup.
+      clearTimeout(timer);
+      timer = undefined;
+      activityFlushQueued = true;
+      queueMicrotask(() => {
+        activityFlushQueued = false;
+        if (hasPending()) void flush();
+      });
+    } else if (!timer) {
+      timer = setTimeout(() => void flush(), 40);
+    }
   }
 
   async function writeBatch() {
@@ -244,6 +266,7 @@ export function createTroubleshootingLogStore({
     const losses = dropped;
     activeLosses = losses;
     pending = [];
+    pendingNetwork = false;
     dropped = 0;
     // Claim the batch synchronously and register its owner before storage runs.
     await Promise.resolve();
@@ -282,20 +305,7 @@ export function createTroubleshootingLogStore({
   }
 
   const batches = createBatchFlusher(hasPending, writeBatch, () => {
-    if (expiration) clearTimeout(expiration);
-    if (unavailable) return;
-    if (hasPending()) schedule();
-    if (saved?.entries.length) {
-      const nextExpiry = saved.entries[0].at + TROUBLESHOOTING_LOG_MAX_AGE_MS;
-      expiration = setTimeout(
-        () => void flush(),
-        Math.max(
-          1,
-          Math.min(TROUBLESHOOTING_LOG_MAX_AGE_MS, nextExpiry - now())
-        )
-      );
-      if (typeof expiration === "object") expiration.unref?.();
-    }
+    if (!unavailable && hasPending()) schedule();
   });
 
   function flush() {
@@ -317,14 +327,15 @@ export function createTroubleshootingLogStore({
       dropped += events.length - accepted;
       for (let index = 0; index < accepted; index++) {
         const event = validateTroubleshootingEvent(events[index]);
-        if (event)
+        if (event) {
           pending.push({
             ...event,
             at: Math.min(event.at, receivedAt),
             source,
             version,
           });
-        else dropped++;
+          pendingNetwork ||= isTroubleshootingNetworkEvent(event.event);
+        } else dropped++;
       }
       schedule();
     },
@@ -360,22 +371,40 @@ export function createTroubleshootingLogStore({
       const snapshot = retained(combined, capturedAt);
       const entries = snapshot.entries;
       const first = entries[0];
-      const last = entries[entries.length - 1];
+      let lastObservedAt = first?.at;
       const iso = (at: number) => new Date(at).toISOString();
       const observed = new Map<
         TroubleshootingSource,
         { first: number; last: number }
       >();
+      const lastPossibleGap = new Map<
+        TroubleshootingSource,
+        { after: number; reopenedAt: number }
+      >();
       for (const entry of entries) {
+        const summaryEnd = entry.details?.observedTo;
+        const observedUntil =
+          isTroubleshootingNetworkEvent(entry.event) &&
+          typeof summaryEnd === "number"
+            ? Math.max(entry.at, Math.min(summaryEnd, capturedAt))
+            : entry.at;
+        lastObservedAt = Math.max(lastObservedAt ?? entry.at, observedUntil);
         const interval = observed.get(entry.source);
-        if (interval) interval.last = entry.at;
-        else observed.set(entry.source, { first: entry.at, last: entry.at });
+        if (interval) {
+          if (producerOpenedEvents.has(entry.event) && interval.last < entry.at)
+            lastPossibleGap.set(entry.source, {
+              after: interval.last,
+              reopenedAt: entry.at,
+            });
+          interval.last = Math.max(interval.last, observedUntil);
+        } else
+          observed.set(entry.source, { first: entry.at, last: observedUntil });
       }
       return [
         "Clipp troubleshooting logs",
         `Clipp ${version} · ${runtime}`,
         `Exported: ${iso(now())}`,
-        `Coverage: ${first && last ? `${iso(first.at)} through ${iso(last.at)}` : "no retained events"}`,
+        `Coverage: ${first && lastObservedAt !== undefined ? `${iso(first.at)} through ${iso(lastObservedAt)}` : "no retained events"}`,
         `Source coverage: ${expectedSources
           .map((source) => {
             const interval = observed.get(source);
@@ -388,6 +417,13 @@ export function createTroubleshootingLogStore({
             return `${source} (${status})`;
           })
           .join(", ")}`,
+        "Coverage describes retained observations. An inactive, restarted or unavailable producer may leave gaps.",
+        ...Array.from(
+          lastPossibleGap,
+          ([source, gap]) =>
+            `Possible ${source} coverage gap before reopening: ${iso(gap.after)} through ${iso(gap.reopenedAt)}`
+        ),
+        "Connection dial counts describe calls at the libp2p dial boundary. Repeated observations carry their own count and interval.",
         "Retention: seven days or 5 MiB, whichever comes first",
         `Expired events: ${snapshot.agedOut}`,
         `Size-rotated events: ${snapshot.budgetRotated}`,
@@ -401,10 +437,14 @@ export function createTroubleshootingLogStore({
             ]
           : []),
         "",
-        ...entries.map(
-          ({ at, level, source, version, event, details }) =>
-            `${iso(at)} [${level.toUpperCase()}] ${source} (Clipp ${version}) ${event}${details ? ` ${JSON.stringify(details)}` : ""}`
-        ),
+        ...entries.map(({ at, level, source, version, event, details }) => {
+          const displayDetails = details && { ...details };
+          if (typeof displayDetails?.observedFrom === "number")
+            displayDetails.observedFrom = iso(displayDetails.observedFrom);
+          if (typeof displayDetails?.observedTo === "number")
+            displayDetails.observedTo = iso(displayDetails.observedTo);
+          return `${iso(at)} [${level.toUpperCase()}] ${source} (Clipp ${version}) ${event}${displayDetails ? ` ${JSON.stringify(displayDetails)}` : ""}`;
+        }),
         "",
       ].join("\n");
     },

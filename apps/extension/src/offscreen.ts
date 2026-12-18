@@ -29,6 +29,7 @@ import {
 } from "./managedRelayControl";
 import { stopManagedOffscreenResources } from "./managedRelayCleanup";
 import * as log from "../../../packages/core/logger";
+import { isNetworkTrigger } from "../../../packages/core/runtime/troubleshootingNetwork";
 import { privateKeyFromProtobuf } from "@libp2p/crypto/keys";
 import {
   createRuntimeIdentityManager,
@@ -475,7 +476,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       networkActivity.markUse();
       if (!canAttemptNetwork(networkActivity.current()))
         throw new Error("network_unavailable");
-      await transport.connect(msg.peerTarget);
+      await transport.connect(
+        msg.peerTarget,
+        undefined,
+        isNetworkTrigger(msg.trigger) ? msg.trigger : undefined
+      );
       sendResponse({ ok: true });
       return;
     }

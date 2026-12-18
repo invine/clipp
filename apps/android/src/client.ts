@@ -1999,10 +1999,6 @@ export class AndroidClient {
     await this.backgroundNative.openNotificationSettings();
   }
 
-  async exportBackgroundContinuityDiagnostics(): Promise<void> {
-    await this.backgroundNative.exportDiagnostics();
-  }
-
   async getIdentity(): Promise<Identity | null> {
     if (!this.identityStartupInspected) return null;
     const id = await this.identitySvc.get();

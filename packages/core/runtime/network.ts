@@ -60,7 +60,8 @@ export function createRuntimeNetworkProxy(
       const network = requireNetwork();
       return network.sendStream(protocol, target, frames, options);
     },
-    connect: (target) => requireNetwork().connect(target),
+    connect: (target, signal, trigger) =>
+      requireNetwork().connect(target, signal, trigger),
     async disconnect(peerId) {
       await requireNetwork().disconnect?.(peerId);
     },

@@ -1,3 +1,4 @@
+import { openSettingsSection } from "./settingsSections.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -82,7 +83,11 @@ async function openDiagnostics(instance, expectEmpty = true) {
   const page = await instance.firstWindow();
   page.setDefaultTimeout(8_000);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const diagnostics = page.getByRole("region", { name: "Diagnostics" });
+  await openSettingsSection(page, "General");
+  const diagnostics = page.getByRole("region", {
+    name: "General",
+    exact: true,
+  });
   const button = diagnostics.getByRole("button", {
     name: "Export troubleshooting logs",
   });
@@ -200,10 +205,10 @@ try {
   await third.page
     .getByRole("button", { name: "Log in", exact: true })
     .waitFor({ state: "visible" });
-  await navigation.click();
   await third.page
     .getByRole("button", { name: "Settings", exact: true })
     .click();
+  await openSettingsSection(third.page, "General");
   await third.button.click();
   await third.diagnostics.getByText("Troubleshooting logs saved.").waitFor();
   const incident = await readFile(output, "utf8");

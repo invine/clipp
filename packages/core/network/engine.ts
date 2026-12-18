@@ -58,6 +58,8 @@ import type {
   StreamingMessagingTransport,
 } from "../messaging/transport.js";
 import * as log from "../logger.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
+import { clipDeliveryElapsed } from "../runtime/clipDeliveryDiagnostics.js";
 
 type Libp2pNode = any;
 const DEFAULT_APPLICATION_STREAM_IDLE_TIMEOUT_MS = 30_000;
@@ -370,8 +372,9 @@ class Libp2pMessagingTransport implements MessagingTransport {
     };
     log.debug("Messaging send requested", context);
 
+    const isLiveClip = protocol === CLIP_PROTOCOL;
+    const sendStarted = isLiveClip ? performance.now() : undefined;
     try {
-      const isLiveClip = protocol === CLIP_PROTOCOL;
       const idleTimeoutMs =
         this.opts.liveClipStreamIdleTimeoutMs ??
         DEFAULT_APPLICATION_STREAM_IDLE_TIMEOUT_MS;
@@ -406,7 +409,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       if (peerId)
         this.logPeerConnectionSnapshot(peerId, "send completed", context);
       log.debug("Messaging send completed", context);
+      if (sendStarted !== undefined)
+        log.info("Clip transport stream", {
+          deliveryPath: "live",
+          deliveryOutcome: "send-completed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
     } catch (err: any) {
+      if (sendStarted !== undefined)
+        log.warn("Clip transport stream", {
+          deliveryPath: "live",
+          deliveryOutcome: "send-failed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
       log.warn("Messaging send failed", {
         ...context,
         failure: err instanceof Error ? err : new Error(String(err)),
@@ -429,6 +446,8 @@ class Libp2pMessagingTransport implements MessagingTransport {
       options?.idleTimeoutMs
     );
     let stream: any;
+    const sendStarted =
+      protocol === HISTORY_PROTOCOL ? performance.now() : undefined;
     try {
       const opening = this.openStream(protocol, target);
       stream = guardMessageStream(
@@ -492,7 +511,21 @@ class Libp2pMessagingTransport implements MessagingTransport {
       } else {
         await closeMessageStream(stream, { ignoreClosedDataChannel: true });
       }
+      if (sendStarted !== undefined)
+        log.info("Clip transport stream", {
+          deliveryPath: "history",
+          deliveryOutcome: "send-completed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
     } catch (err: any) {
+      if (sendStarted !== undefined)
+        log.warn("Clip transport stream", {
+          deliveryPath: "history",
+          deliveryOutcome: "send-failed",
+          remoteReceipt: "unknown",
+          elapsedMs: clipDeliveryElapsed(sendStarted),
+        });
       const failure = err instanceof Error ? err : new Error(String(err));
       abortMessageStream(stream, failure);
       void closeMessageStream(stream, { ignoreClosedDataChannel: true }).catch(
@@ -506,8 +539,17 @@ class Libp2pMessagingTransport implements MessagingTransport {
     }
   }
 
-  async connect(target: string, signal?: AbortSignal): Promise<void> {
+  async connect(
+    target: string,
+    signal?: AbortSignal,
+    trigger: NetworkTrigger = "requested"
+  ): Promise<void> {
     if (!this.node || !this.started) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "transport_unavailable"
+      );
       throw new Error("messaging_not_started");
     }
     if (!target || typeof target !== "string") {
@@ -543,6 +585,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
     const existing = peerId ? this.peerConnectionSummary(peerId) : null;
     if (peerId && existing && (existing.hasDirect || targetPath !== "direct")) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "already_connected"
+      );
       this.logPeerConnectionSnapshot(
         peerId,
         "dial skipped: already connected",
@@ -574,48 +621,50 @@ class Libp2pMessagingTransport implements MessagingTransport {
       }
       let reused = false;
       try {
-        const connection = await node.dial(address, {
-          ...this.dialOptions(signal),
-          force,
-          onProgress(event: { type: string }) {
-            if (event.type === "dial-queue:add-to-dial-queue")
-              claim.queued = true;
-            if (event.type === "dial-queue:already-connected") reused = true;
-            if (event.type === "dial-queue:already-in-dial-queue") {
-              reused = true;
-              for (const owner of claims ?? []) {
-                if (owner.node === node && owner.queued)
-                  owner.joined.push(claim);
+        return await log.observeConnectionDial(trigger, async () => {
+          const connection = await node.dial(address, {
+            ...this.dialOptions(signal),
+            force,
+            onProgress(event: { type: string }) {
+              if (event.type === "dial-queue:add-to-dial-queue")
+                claim.queued = true;
+              if (event.type === "dial-queue:already-connected") reused = true;
+              if (event.type === "dial-queue:already-in-dial-queue") {
+                reused = true;
+                for (const owner of claims ?? []) {
+                  if (owner.node === node && owner.queued)
+                    owner.joined.push(claim);
+                }
               }
-            }
-          },
+            },
+          });
+          try {
+            await assertEligible();
+            assertDialedPeer(connection, peerId);
+            claim.accepted = connection;
+            return connection;
+          } catch (error) {
+            const stillShared =
+              signal?.aborted &&
+              error === signal.reason &&
+              this.started &&
+              this.node === node &&
+              claim.joined.some(
+                (reader) =>
+                  !reader.signal?.aborted &&
+                  (!reader.settled || reader.accepted === connection)
+              );
+            if (
+              !reused &&
+              !stillShared &&
+              !existingConnections.has(connection) &&
+              connection.direction !== "inbound" &&
+              !connection.streams?.length
+            )
+              await connection.close?.().catch(() => undefined);
+            throw error;
+          }
         });
-        try {
-          await assertEligible();
-          assertDialedPeer(connection, peerId);
-          claim.accepted = connection;
-          return connection;
-        } catch (error) {
-          const stillShared =
-            signal?.aborted &&
-            error === signal.reason &&
-            this.started &&
-            this.node === node &&
-            claim.joined.some(
-              (reader) =>
-                !reader.signal?.aborted &&
-                (!reader.settled || reader.accepted === connection)
-            );
-          if (
-            !reused &&
-            !stillShared &&
-            !existingConnections.has(connection) &&
-            connection.direction !== "inbound" &&
-            !connection.streams?.length
-          )
-            await connection.close?.().catch(() => undefined);
-          throw error;
-        }
       } finally {
         claim.settled = true;
         claims?.delete(claim);
@@ -625,8 +674,14 @@ class Libp2pMessagingTransport implements MessagingTransport {
 
     let dialedConnection: any;
     if (target.startsWith("/")) {
-      if (!this.eligibleDialAddresses([target]).includes(target))
+      if (!this.eligibleDialAddresses([target]).includes(target)) {
+        log.observeNetworkWork(
+          "Network work deferred",
+          trigger,
+          "no_eligible_address"
+        );
         throw new Error("no_eligible_address");
+      }
       dialedConnection = await dial(
         ensureLegacyMultiaddrApi(multiaddr(target)),
         existing?.hasRelay === true && targetPath === "direct"
@@ -670,8 +725,14 @@ class Libp2pMessagingTransport implements MessagingTransport {
       }
     }
     if (!dialedConnection) {
-      if (allStoredTargets.length > 0 && storedTargets.length === 0)
+      if (allStoredTargets.length > 0 && storedTargets.length === 0) {
+        log.observeNetworkWork(
+          "Network work deferred",
+          trigger,
+          "no_eligible_address"
+        );
         throw new Error("no_eligible_address");
+      }
       if (storedTargets.length > 0 && lastError) throw lastError;
       dialedConnection = await dial(peerIdObject);
     }
@@ -1165,7 +1226,7 @@ class Libp2pMessagingTransport implements MessagingTransport {
     try {
       for (const target of targets) {
         try {
-          await this.connect(target);
+          await this.connect(target, undefined, "discovery");
           return;
         } catch (err: any) {
           log.debug("Discovered peer dial failed", {
@@ -1528,6 +1589,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
               await iterator.return?.().catch(() => undefined);
             }
           };
+          if (protocol === HISTORY_PROTOCOL)
+            log.info("Clip transport stream", {
+              deliveryPath: "history",
+              deliveryOutcome: "receive-started",
+            });
           await streamHandler(from, byteChunks());
           return;
         }
@@ -1637,11 +1703,19 @@ class Libp2pMessagingTransport implements MessagingTransport {
             idleTimeoutMs
           );
           if (!frame || !decodeLiveClipFrame(frame, maximumBytes)) {
+            log.warn("Clip transport stream", {
+              deliveryPath: "live",
+              deliveryOutcome: "receive-failed",
+            });
             await closeMessageStream(stream, {
               ignoreClosedDataChannel: true,
             }).catch(() => undefined);
             return;
           }
+          log.info("Clip transport stream", {
+            deliveryPath: "live",
+            deliveryOutcome: "received",
+          });
           for (const handler of handlers) handler(from, frame);
           return;
         }
@@ -1660,6 +1734,11 @@ class Libp2pMessagingTransport implements MessagingTransport {
           for (const h of handlers) h(from, buf);
         }
       } catch (err: any) {
+        if (protocol === CLIP_PROTOCOL || protocol === HISTORY_PROTOCOL)
+          log.warn("Clip transport stream", {
+            deliveryPath: protocol === CLIP_PROTOCOL ? "live" : "history",
+            deliveryOutcome: "receive-failed",
+          });
         if (protocol === PAIRING_PROTOCOL) {
           const connectionPath = describeConnection(conn).path;
           const path =

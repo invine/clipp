@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.net.Uri;
 import android.hardware.camera2.CameraManager;
 import android.provider.Settings;
 import android.os.Build;
@@ -18,7 +17,6 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 
 import androidx.core.content.ContextCompat;
-import androidx.core.content.FileProvider;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 
@@ -28,15 +26,11 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
 
 @CapacitorPlugin(name = "BackgroundContinuity")
 public final class BackgroundContinuityPlugin extends Plugin {
@@ -397,58 +391,6 @@ public final class BackgroundContinuityPlugin extends Plugin {
             call.resolve();
 
         } catch (Exception error) { call.reject("identity_reset_native_operation_unavailable"); }
-    }
-
-    @PluginMethod
-    public void exportDiagnostics(PluginCall call) {
-        if (getActivity() == null) {
-            call.reject("diagnostic_export_activity_unavailable");
-            return;
-        }
-        try {
-            File export = writeDiagnosticsExport(getContext(), call.getArray("webViewTrace"));
-            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", export);
-            Intent share = new Intent(Intent.ACTION_SEND)
-                .setType("application/json")
-                .putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            getActivity().startActivity(Intent.createChooser(share, "Export Clipp diagnostics"));
-            call.resolve();
-        } catch (Exception error) {
-            call.reject("diagnostic_export_failed", error);
-        }
-    }
-
-    static File writeDiagnosticsExport(Context context) throws Exception {
-        return writeDiagnosticsExport(context, null);
-    }
-
-    private static File writeDiagnosticsExport(Context context, JSONArray webViewTrace) throws Exception {
-        BackgroundContinuityDiagnostics diagnostics = new BackgroundContinuityDiagnostics(context);
-        diagnostics.recordEnvironmentSnapshot();
-        File directory = new File(context.getCacheDir(), "diagnostics");
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw new IllegalStateException("diagnostic_export_directory_unavailable");
-        }
-        File export = new File(directory, "clipp-background-continuity.json");
-        File[] priorExports = directory.listFiles((parent, name) ->
-            name.startsWith("clipp-background-continuity") && name.endsWith(".json")
-        );
-        if (priorExports != null) {
-            for (File prior : priorExports) {
-                if (!prior.equals(export) && !prior.delete()) {
-                    throw new IllegalStateException("diagnostic_export_retention_failed");
-                }
-            }
-        }
-        String json = diagnostics.exportJson();
-        if (BuildConfig.CONTINUITY_TRACE) {
-            json = new JSONObject(json).put("heartbeatTrace", ContinuityHeartbeatTrace.export(context, webViewTrace)).toString();
-        }
-        try (FileOutputStream output = new FileOutputStream(export, false)) {
-            output.write(json.getBytes(StandardCharsets.UTF_8));
-        }
-        return export;
     }
 
     @PluginMethod

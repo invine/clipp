@@ -31,14 +31,36 @@ function fixture() {
           version: "1.0.5",
           content: synthetic,
         },
+        {
+          timestamp: now - 2_000,
+          event: "environment_snapshot",
+          androidApiLevel: 36,
+          powerSaveMode: false,
+          ignoringBatteryOptimizations: true,
+          backgroundRestricted: false,
+          version: "1.0.5",
+        },
       ],
+      exportedAt: now,
+      environment: {
+        androidApiLevel: 36,
+        androidRelease: "16",
+        manufacturer: "Example Manufacturer",
+        model: "Example Model",
+        powerSaveMode: true,
+        ignoringBatteryOptimizations: false,
+        backgroundRestricted: true,
+        deviceName: synthetic,
+      },
+      observedBackgroundFailureCount: 3,
+      supportState: "limited",
       agedOut: 1,
       rotated: 2,
       dropped: 0,
     }),
-    shareTextReport: async ({ text }: { text: string }) => {
+    shareTextReport: jest.fn(async ({ text }: { text: string }) => {
       report = text;
-    },
+    }),
   };
   return {
     ports,
@@ -55,7 +77,9 @@ test("shares a readable offline report with retained WebView and native events a
   expect(await previous.exportReport()).toBe("shared");
 
   const reopened = app.recreate();
+  app.ports.shareTextReport.mockClear();
   expect(await reopened.exportReport()).toBe("shared");
+  expect(app.ports.shareTextReport).toHaveBeenCalledTimes(1);
   expect(app.report()).toContain("Clipp 1.0.6 · android");
   expect(app.report()).toMatch(
     /2026-12-03T20:59:59\.000Z \[INFO\] webview .*Clipboard History capture attempted/
@@ -66,6 +90,23 @@ test("shares a readable offline report with retained WebView and native events a
   expect(
     app.report().match(/Android background service transition/g)
   ).toHaveLength(1);
+  expect(app.report()).toContain(
+    "Android Background Continuity settings sampled at export: 2026-12-03T21:00:00.000Z"
+  );
+  expect(app.report()).toContain("Android version: 16 (API 36)");
+  expect(app.report()).toContain("Manufacturer: Example Manufacturer");
+  expect(app.report()).toContain("Model: Example Model");
+  expect(app.report()).toContain("Power saver: yes");
+  expect(app.report()).toContain("Exempt from battery optimization: no");
+  expect(app.report()).toContain("Background restricted: yes");
+  expect(app.report()).toContain("Observed background failures: 3");
+  expect(app.report()).toContain("Background Continuity support: limited");
+  expect(app.report()).not.toContain("Heartbeat trace");
+  expect(app.report()).toMatch(
+    /20:59:58\.000Z \[DEBUG\] native .*Android background environment .*"androidPowerSaveMode":"no"/
+  );
+  expect(app.report()).toContain('"androidBatteryOptimizationExempt":"yes"');
+  expect(app.report()).toContain('"androidBackgroundRestricted":"no"');
   expect(app.report()).toContain("Expired events: 1");
   expect(app.report()).toContain("Source-buffer-rotated events: 2");
   expect(app.report()).not.toContain(synthetic);
@@ -99,20 +140,19 @@ test("shares WebView evidence and identifies native coverage loss", async () => 
   expect(app.report()).toContain(
     "native (no retained events; currently unavailable)"
   );
+  expect(app.report()).toContain(
+    "Android Background Continuity settings sampled at export: unavailable"
+  );
   expect(app.report()).toContain("Clipboard History capture attempted");
   expect(app.report()).not.toContain(synthetic);
 });
 
 test("reports an unavailable share without preventing a subsequent attempt", async () => {
   const app = fixture();
-  const share = app.ports.shareTextReport;
-  app.ports.shareTextReport = async () => {
-    throw new Error(synthetic);
-  };
+  app.ports.shareTextReport.mockRejectedValueOnce(new Error(synthetic));
   const logs = app.recreate();
 
   expect(await logs.exportReport()).toBe("unavailable");
-  app.ports.shareTextReport = share;
   expect(await logs.exportReport()).toBe("shared");
 });
 
@@ -193,4 +233,109 @@ test("allows extra native report capacity only for relay scopes rendered in the 
     text: expect.stringContaining("Sign-in required: Relay refused refresh"),
     incidentRelayCount: 100,
   });
+});
+
+test("exports retained service-owned Clip delivery through Settings after the service exits", async () => {
+  const app = fixture();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readServicePeerLog: async () => ({
+        value: JSON.stringify({
+          schema: 1,
+          entries: [
+            {
+              ...occurred("Live Clip received"),
+              source: "service-peer",
+              version: "1.0.4",
+            },
+          ],
+          agedOut: 0,
+          budgetRotated: 1,
+          dropped: 0,
+        }),
+      }),
+    },
+    () => now,
+    async () => false
+  );
+
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toMatch(/service-peer \([^\n]+currently unavailable\)/);
+  expect(app.report()).toContain(
+    "service-peer (Clipp 1.0.4) Live Clip received"
+  );
+  expect(app.report()).not.toContain(synthetic);
+});
+
+test("the consolidated share marks incomplete native history and keeps available evidence", async () => {
+  const app = fixture();
+  const base = await app.ports.readContinuityLog();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readContinuityLog: async () => ({ ...base, historyIncomplete: true }),
+    },
+    () => now
+  );
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toContain(
+    "Native Background Continuity event history may be incomplete."
+  );
+  expect(app.report()).toContain(
+    "Android Background Continuity settings sampled at export"
+  );
+  expect(app.report()).toContain("Android background service transition");
+});
+
+test("the consolidated share includes the bounded trace from a trace-enabled build", async () => {
+  const app = fixture();
+  const base = await app.ports.readContinuityLog();
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      packageVersion: async () => ({
+        version: "1.0.6",
+        continuityTraceEnabled: true,
+      }),
+      readContinuityLog: async () => ({
+        ...base,
+        heartbeatTrace: {
+          native: [
+            {
+              stage: "ACTIVITY_STOPPED",
+              timestamp: now - 200,
+              interactive: false,
+              error: synthetic,
+            },
+            { stage: synthetic, timestamp: now - 100 },
+          ],
+          webView: [
+            {
+              stage: "bridge_send",
+              timestamp: now - 10,
+              tickAtMs: now - 10,
+              visible: true,
+              content: synthetic,
+            },
+            {
+              stage: "bridge_rejected",
+              timestamp: now - 8 * 24 * 60 * 60_000,
+              tickAtMs: now - 20,
+            },
+          ],
+        },
+      }),
+    },
+    () => now
+  );
+
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toContain("Heartbeat trace (trace-enabled build)");
+  expect(app.report()).toContain(
+    'native ACTIVITY_STOPPED {"interactive":false}'
+  );
+  expect(app.report()).toMatch(/webview bridge_send .*"visible":true/);
+  expect(app.report()).not.toContain("bridge_rejected");
+  expect(app.report()).not.toContain(synthetic);
 });

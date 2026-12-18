@@ -102,6 +102,7 @@ final class ServicePeerEngine implements ServiceConnection {
             sentDescriptor = true;
             new Messenger(binder).send(request);
             com.getcapacitor.JSObject params = new com.getcapacitor.JSObject();
+            params.put("appVersion", TroubleshootingLogsPlugin.packageVersion(context));
             params.put("networkActivity", networkActivity);
             if (!BuildConfig.SERVICE_PEER_RELAY_TRANSPORT.isEmpty())
                 params.put("relayTransport", BuildConfig.SERVICE_PEER_RELAY_TRANSPORT);

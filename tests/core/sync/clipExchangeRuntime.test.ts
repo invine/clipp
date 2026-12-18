@@ -12,6 +12,8 @@ import {
 } from "../../../packages/core/protocols/liveClip";
 import { createClipboardSyncManager } from "../../../packages/core/sync/clipboardSync";
 import { createClipExchangeRuntime } from "../../../packages/core/sync/clipExchangeRuntime";
+import { setTroubleshootingLogSink } from "../../../packages/core/logger";
+import { createTroubleshootingLogStore } from "../../../packages/core/runtime/troubleshootingLogs";
 
 const localPeerId = "12D3KooWJ5oQ9G9kDMwrrzmVWwZnJryHJns8ovH8LYgDgJYJYyXy";
 const clip = (id: string, content: string): Clip => ({
@@ -148,6 +150,148 @@ function deferred<T>() {
 }
 
 describe("Clip exchange runtime", () => {
+  it("reports local send attempts, live receipt and recovered history at default verbosity", async () => {
+    const fixture = harness();
+    let retained: unknown;
+    const logs = createTroubleshootingLogStore({
+      runtime: "electron",
+      version: "1.2.3",
+      sources: ["main"],
+      persistence: {
+        read: async () => retained,
+        write: async (snapshot) => {
+          retained = snapshot;
+        },
+      },
+    });
+    const detach = setTroubleshootingLogSink((event) =>
+      logs.append("main", [event])
+    );
+    const sender = "private-authenticated-peer";
+    const sent = clip(
+      "00000000-0000-4000-8000-000000000621",
+      "private local text"
+    );
+    const received = clip(
+      "00000000-0000-4000-8000-000000000622",
+      "private live text"
+    );
+    const delayed = clip(
+      "00000000-0000-4000-8000-000000000623",
+      "private delayed text"
+    );
+    try {
+      await fixture.exchange.activateReadyTransport(fixture.transport);
+      fixture.localListeners[0](sent);
+      fixture.messageHandler()?.(
+        sender,
+        encodeLiveClipFrame({ clip: received })
+      );
+      await flush();
+      await fixture.streamHandlers.get(HISTORY_PROTOCOL)!(
+        sender,
+        (async function* () {
+          yield encodeHistoryBatchFrame({ clips: [delayed] });
+        })()
+      );
+
+      // A Clip ID cannot enter the retained alias field even if a producer
+      // accidentally submits it with an otherwise valid event.
+      logs.append("main", [
+        {
+          at: Date.now(),
+          level: "info",
+          event: "Live Clip received",
+          details: { clipReference: received.id },
+        },
+      ]);
+      const report = await logs.exportReport();
+      expect(report).toContain("main (Clipp 1.2.3) Live Clip send attempted");
+      expect(report).toMatch(
+        /Live Clip send completed .*"remoteReceipt":"unknown"/
+      );
+      const receipt = report.match(
+        /Live Clip received .*"clipReference":"(clip-[^"]+)"/
+      );
+      expect(receipt).toBeTruthy();
+      const persistence = report.match(/Live Clip persistence (.+)/);
+      expect(JSON.parse(persistence![1])).toMatchObject({
+        deliveryOutcome: "newly-stored",
+        clipReference: receipt![1],
+        elapsedMs: expect.any(Number),
+      });
+      expect(report).toContain(
+        "Clip recovered through Clipboard History Reconciliation"
+      );
+      for (const value of [
+        sender,
+        ...[sent, received, delayed].flatMap((entry) => [
+          entry.id,
+          entry.content,
+          entry.originPeerId,
+        ]),
+      ]) {
+        expect(report).not.toContain(value);
+        expect(JSON.stringify(retained)).not.toContain(value);
+      }
+      expect(fixture.remoteApplications).toEqual([received]);
+    } finally {
+      detach();
+      await fixture.exchange.stop();
+      await logs.flush();
+    }
+  });
+
+  it("still delivers a later Clip after a send failure and a diagnostic storage failure", async () => {
+    const fixture = harness();
+    const logs = createTroubleshootingLogStore({
+      runtime: "electron",
+      version: "1.2.3",
+      sources: ["main"],
+      persistence: {
+        read: async () => null,
+        write: async () => {
+          throw new Error("private diagnostic storage path");
+        },
+      },
+    });
+    const detach = setTroubleshootingLogSink((event) =>
+      logs.append("main", [event])
+    );
+    fixture.transport.send.mockRejectedValueOnce(
+      new Error("private token at https://private-relay.invalid")
+    );
+    const missed = clip(
+      "00000000-0000-4000-8000-000000000624",
+      "private missed text"
+    );
+    const delivered = clip(
+      "00000000-0000-4000-8000-000000000625",
+      "private later text"
+    );
+    try {
+      await fixture.exchange.activateReadyTransport(fixture.transport);
+      fixture.localListeners[0](missed);
+      await flush();
+      const report = await logs.exportReport();
+      expect(report).toContain("Log storage is currently unavailable");
+      expect(report).not.toMatch(
+        /private token|private-relay|private diagnostic storage path/
+      );
+
+      fixture.localListeners[0](delivered);
+      await flush();
+      const payloads = fixture.deliveries
+        .filter(({ protocol }) => protocol === LIVE_CLIP_PROTOCOL)
+        .map(({ data }) => decodeLiveClipFrame(data!)?.clip);
+      expect(payloads).toEqual([delivered]);
+    } finally {
+      detach();
+      await fixture.exchange.stop();
+      await logs.flush();
+    }
+  });
+
   it("keeps local capture active until a ready transport activates both exchanges", async () => {
     const fixture = harness();
     const readiness = deferred<undefined>();

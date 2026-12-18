@@ -1,5 +1,6 @@
 import * as log from "../logger.js";
 import type { MessagingTransport } from "../messaging/transport.js";
+import type { NetworkTrigger } from "../runtime/troubleshootingNetwork.js";
 import {
   peerAddressPath,
   peerDialTargets,
@@ -60,7 +61,7 @@ type RetryState = {
   dueAt: number;
   attempt?: AbortController;
   flight?: Promise<void>;
-  pending: boolean;
+  pendingTrigger?: NetworkTrigger;
   probeWhileQuiet: boolean;
 };
 
@@ -141,7 +142,6 @@ export function createPairedPeerConnectionManager(
             reachability: "unreachable",
             failures: 0,
             dueAt: Date.now(),
-            pending: false,
             probeWhileQuiet: false,
           });
         }
@@ -193,15 +193,20 @@ export function createPairedPeerConnectionManager(
     );
   }
 
-  function runPass(force = false, probeWhileQuiet = false): Promise<void> {
+  function runPass(
+    force = false,
+    probeWhileQuiet = false,
+    trigger: NetworkTrigger = "scheduled"
+  ): Promise<void> {
+    log.observeNetworkWork("Reconnect check", trigger, "checked");
     if (!force) {
-      return dispatch(false).then(async (due) => {
+      return dispatch(false, trigger).then(async (due) => {
         await Promise.all(due);
       });
     }
     forceProbeWhileQuiet ||= probeWhileQuiet;
     if (!forceDispatch) {
-      forceDispatch = dispatch(true).finally(() => {
+      forceDispatch = dispatch(true, trigger).finally(() => {
         forceDispatch = undefined;
         forceProbeWhileQuiet = false;
       });
@@ -211,7 +216,10 @@ export function createPairedPeerConnectionManager(
     });
   }
 
-  async function dispatch(force: boolean): Promise<Promise<void>[]> {
+  async function dispatch(
+    force: boolean,
+    trigger: NetworkTrigger
+  ): Promise<Promise<void>[]> {
     if (stopped) return [];
     const generation = lifecycleGeneration;
     try {
@@ -223,12 +231,26 @@ export function createPairedPeerConnectionManager(
       )
         return [];
       refreshReachability(retries.values());
+      if (!retries.size)
+        log.observeNetworkWork(
+          "Network work deferred",
+          trigger,
+          "no_trusted_devices"
+        );
       const due: Promise<void>[] = [];
       const allowQuietProbe = force && forceProbeWhileQuiet;
       for (const state of retries.values()) {
-        if (!canRun(state, allowQuietProbe)) continue;
+        if (!canRun(state, allowQuietProbe)) {
+          if (state.reachability === "direct")
+            log.observeNetworkWork(
+              "Network work deferred",
+              trigger,
+              "already_connected"
+            );
+          continue;
+        }
         if (force || state.dueAt <= Date.now())
-          due.push(queueAttempt(state, force, allowQuietProbe));
+          due.push(queueAttempt(state, force, allowQuietProbe, trigger));
       }
       schedule();
       return due;
@@ -242,25 +264,32 @@ export function createPairedPeerConnectionManager(
   function queueAttempt(
     state: RetryState,
     force: boolean,
-    probeWhileQuiet: boolean
+    probeWhileQuiet: boolean,
+    trigger: NetworkTrigger
   ): Promise<void> {
     if (state.flight) {
       if (force) {
-        state.pending = true;
+        state.pendingTrigger = trigger;
         state.probeWhileQuiet ||= probeWhileQuiet;
       }
       return state.flight;
     }
     let allowQuietProbe = probeWhileQuiet;
+    let attemptTrigger = trigger;
     const flight = (async () => {
       do {
-        state.pending = false;
+        state.pendingTrigger = undefined;
         state.probeWhileQuiet = false;
         if (!canRun(state, allowQuietProbe)) break;
         const attempt = new AbortController();
         state.attempt = attempt;
         try {
-          await connectPeer(state, attempt.signal, allowQuietProbe);
+          await connectPeer(
+            state,
+            attempt.signal,
+            allowQuietProbe,
+            attemptTrigger
+          );
         } catch (error) {
           setFailed(state);
           log.debug("Paired peer reconnect attempt failed", error);
@@ -268,7 +297,8 @@ export function createPairedPeerConnectionManager(
           state.attempt = undefined;
         }
         allowQuietProbe = state.probeWhileQuiet;
-      } while (state.pending);
+        attemptTrigger = state.pendingTrigger ?? attemptTrigger;
+      } while (state.pendingTrigger);
     })().finally(() => {
       state.flight = undefined;
       flights.delete(flight);
@@ -294,20 +324,25 @@ export function createPairedPeerConnectionManager(
   async function connectPeer(
     state: RetryState,
     signal: AbortSignal,
-    probeWhileQuiet: boolean
+    probeWhileQuiet: boolean,
+    trigger: NetworkTrigger
   ): Promise<void> {
     const { deviceId } = state.peer;
     const initialReachability = state.reachability;
     const relayOnly = initialReachability === "relayed";
 
     async function stillEligible(): Promise<boolean> {
-      if (signal.aborted || state.pending || !canRun(state, probeWhileQuiet))
+      if (
+        signal.aborted ||
+        state.pendingTrigger ||
+        !canRun(state, probeWhileQuiet)
+      )
         return false;
       await updateMembership();
       refreshReachability([state]);
       return (
         !signal.aborted &&
-        !state.pending &&
+        !state.pendingTrigger &&
         canRun(state, probeWhileQuiet) &&
         state.reachability === initialReachability
       );
@@ -350,12 +385,23 @@ export function createPairedPeerConnectionManager(
             Number(peerAddressPath(left) === "relay")
         );
 
+    if (!targets.length) {
+      log.observeNetworkWork(
+        "Network work deferred",
+        trigger,
+        "no_eligible_address"
+      );
+    }
     let lastError: unknown;
     for (const target of targets) {
-      if (signal.aborted || state.pending || !canRun(state, probeWhileQuiet))
+      if (
+        signal.aborted ||
+        state.pendingTrigger ||
+        !canRun(state, probeWhileQuiet)
+      )
         return;
       try {
-        await transport.connect(target, signal);
+        await transport.connect(target, signal, trigger);
       } catch (error) {
         lastError = error;
       }
@@ -389,7 +435,7 @@ export function createPairedPeerConnectionManager(
       ...new Set([...state.discoveredTargets, ...added]),
     ].slice(-MAX_DISCOVERED_ROUTES);
     refreshReachability([state]);
-    if (canRun(state)) void queueAttempt(state, true, false);
+    if (canRun(state)) void queueAttempt(state, true, false, "discovery");
   }
 
   function peerChanged(peerId: string): void {
@@ -441,7 +487,7 @@ export function createPairedPeerConnectionManager(
         }
       );
       if (unsubscribeRelay) subscriptions.push(unsubscribeRelay);
-      void runPass();
+      void runPass(false, false, "startup");
     },
     async stop() {
       started = false;
@@ -458,7 +504,7 @@ export function createPairedPeerConnectionManager(
       announcedRelayRoutes.clear();
       await Promise.allSettled([readingMembership, ...flights]);
     },
-    reconnectNow: () => runPass(true, true),
+    reconnectNow: () => runPass(true, true, "requested"),
     membershipChanged,
     setUsableRelayRoutes(routes) {
       const previous = managedRelayRoutes;

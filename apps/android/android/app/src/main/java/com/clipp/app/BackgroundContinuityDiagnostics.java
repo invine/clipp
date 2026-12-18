@@ -14,7 +14,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,6 +37,9 @@ final class BackgroundContinuityDiagnostics {
     private static final String AGED_OUT = "reportAgedOut";
     private static final String ROTATED = "reportRotated";
     private static final String DROPPED = "reportDropped";
+    private static final String LEGACY_AGED_OUT = "continuityAgedOut";
+    private static final String LEGACY_ROTATED = "continuityRotated";
+    private static final String LEGACY_DROPPED = "continuityDropped";
     private static final String REPORT_ELIGIBLE = "reportEligible";
     private static final String VERSION = "version";
     private static final Set<String> EVENT_NAMES = new HashSet<>(Arrays.asList(
@@ -56,6 +61,7 @@ final class BackgroundContinuityDiagnostics {
     private static final String LAST_CONNECTED_COUNT = "lastConnectedCount";
     private static final Object LOCK = new Object();
     private static boolean storageUnconfirmed;
+    private static boolean continuityStorageUnconfirmed;
 
     enum ServiceTransition {
         START_REQUESTED("start_requested"),
@@ -219,43 +225,99 @@ final class BackgroundContinuityDiagnostics {
         return status;
     }
 
-    String exportJson() {
+    JSONObject troubleshootingSnapshot() {
         synchronized (LOCK) {
-            JSONObject exported = new JSONObject();
-            put(exported, "schemaVersion", 2);
-            put(exported, "exportedAt", System.currentTimeMillis());
-            put(exported, "environment", environment());
+            JSONArray reportEntries = readTroubleshootingRing(REPORT_EVENTS);
+            JSONArray continuityEntries = readTroubleshootingRing(EVENTS);
+            JSONObject snapshot = new JSONObject();
+            put(snapshot, "entries", combinedEvents(reportEntries, continuityEntries));
+            put(snapshot, "historyIncomplete", storageUnconfirmed || continuityStorageUnconfirmed);
+            put(snapshot, "exportedAt", System.currentTimeMillis());
+            put(snapshot, "environment", environment());
             JSONObject status = statusJson();
-            put(exported, "observedBackgroundFailureCount", status.optInt("observedBackgroundFailureCount"));
-            put(exported, "supportState", status.optString("supportState"));
-            JSONArray legacyEvents = retainedEvents(EVENTS, null);
-            for (int index = 0; index < legacyEvents.length(); index += 1) {
-                JSONObject row = legacyEvents.optJSONObject(index);
-                row.remove(REPORT_ELIGIBLE);
-                row.remove(VERSION);
-            }
-            put(exported, "events", legacyEvents);
-            return exported.toString();
+            put(snapshot, "observedBackgroundFailureCount", status.optInt("observedBackgroundFailureCount"));
+            put(snapshot, "supportState", status.optString("supportState"));
+            // A row previously kept in both rings may be aged out from each.
+            put(snapshot, "agedOut", Math.max(readRingCounter(AGED_OUT), readRingCounter(LEGACY_AGED_OUT)));
+            put(snapshot, "rotated", readRingCounter(ROTATED) + readRingCounter(LEGACY_ROTATED));
+            put(snapshot, "dropped", Math.max(readRingCounter(DROPPED), readRingCounter(LEGACY_DROPPED)));
+            return snapshot;
         }
     }
 
-    JSONObject troubleshootingSnapshot() {
-        synchronized (LOCK) {
-            JSONArray entries = retainedEvents(REPORT_EVENTS, null);
-            if (storageUnconfirmed) throw new IllegalStateException("diagnostics_unavailable");
-            JSONObject snapshot = new JSONObject();
-            put(snapshot, "entries", entries);
-            put(snapshot, "agedOut", preferences.getLong(AGED_OUT, 0));
-            put(snapshot, "rotated", preferences.getLong(ROTATED, 0));
-            put(snapshot, "dropped", preferences.getLong(DROPPED, 0));
-            return snapshot;
+    private long readRingCounter(String key) {
+        try {
+            return preferences.getLong(key, 0);
+        } catch (ClassCastException unavailable) {
+            return 0;
         }
+    }
+
+    private JSONArray readTroubleshootingRing(String key) {
+        try {
+            return retainedEvents(key, null);
+        } catch (RuntimeException unavailable) {
+            if (REPORT_EVENTS.equals(key)) storageUnconfirmed = true;
+            else continuityStorageUnconfirmed = true;
+            return new JSONArray();
+        }
+    }
+
+    private static JSONArray combinedEvents(JSONArray report, JSONArray continuity) {
+        ArrayList<JSONObject> combined = new ArrayList<>();
+        ArrayList<JSONObject> versionlessContinuity = new ArrayList<>();
+        Map<String, Integer> unmatchedByObservation = new HashMap<>();
+        Map<String, Integer> unmatchedByVersion = new HashMap<>();
+        for (int index = 0; index < report.length(); index++) {
+            JSONObject row = report.optJSONObject(index);
+            String key = observationKey(row);
+            unmatchedByObservation.merge(key, 1, Integer::sum);
+            unmatchedByVersion.merge(key + "|" + row.optString(VERSION), 1, Integer::sum);
+            combined.add(row);
+        }
+        for (int index = 0; index < continuity.length(); index++) {
+            JSONObject row = continuity.optJSONObject(index);
+            row.remove(REPORT_ELIGIBLE);
+            String version = row.optString(VERSION);
+            if (version.isEmpty()) {
+                versionlessContinuity.add(row);
+                continue;
+            }
+            String key = observationKey(row);
+            if (consumeMatch(unmatchedByVersion, key + "|" + version)) {
+                consumeMatch(unmatchedByObservation, key);
+            } else combined.add(row);
+        }
+        // Match the old rows lacking a version only after matching exact copies.
+        for (JSONObject row : versionlessContinuity) {
+            if (!consumeMatch(unmatchedByObservation, observationKey(row))) combined.add(row);
+        }
+        combined.sort(Comparator.comparingLong(row -> row.optLong("timestamp")));
+        JSONArray entries = new JSONArray();
+        for (JSONObject entry : combined) entries.put(entry);
+        return entries;
+    }
+
+    private static boolean consumeMatch(Map<String, Integer> unmatched, String key) {
+        int count = unmatched.getOrDefault(key, 0);
+        if (count == 0) return false;
+        if (count == 1) unmatched.remove(key);
+        else unmatched.put(key, count - 1);
+        return true;
+    }
+
+    private static String observationKey(JSONObject row) {
+        JSONObject observation = validatedEvent(row);
+        observation.remove(VERSION);
+        observation.remove(REPORT_ELIGIBLE);
+        return observation.toString();
     }
 
     void clearForTesting() {
         synchronized (LOCK) {
             preferences.edit().clear().commit();
             storageUnconfirmed = false;
+            continuityStorageUnconfirmed = false;
         }
     }
 
@@ -309,10 +371,13 @@ final class BackgroundContinuityDiagnostics {
 
     private void appendLocked(JSONObject event) {
         try {
+            put(event, VERSION, TroubleshootingLogsPlugin.packageVersion(context));
+        } catch (RuntimeException ignored) {
+            // Version metadata is optional when the package manager is unavailable.
+        }
+        try {
             if (includeInTroubleshooting(event)) {
-                JSONObject reportEvent = validatedEvent(event);
-                put(reportEvent, VERSION, TroubleshootingLogsPlugin.packageVersion(context));
-                retainedEvents(REPORT_EVENTS, reportEvent);
+                retainedEvents(REPORT_EVENTS, event);
             } else if (!preferences.contains(REPORT_EVENTS) || storageUnconfirmed) {
                 retainedEvents(REPORT_EVENTS, null);
             }
@@ -322,6 +387,7 @@ final class BackgroundContinuityDiagnostics {
         try {
             retainedEvents(EVENTS, event);
         } catch (RuntimeException ignored) {
+            continuityStorageUnconfirmed = true;
             // This local recorder remains best effort and independent of report storage.
         }
     }
@@ -343,9 +409,12 @@ final class BackgroundContinuityDiagnostics {
         boolean report = key.equals(REPORT_EVENTS);
         boolean migrate = report && !preferences.contains(REPORT_EVENTS);
         long now = System.currentTimeMillis();
-        long agedOut = preferences.getLong(AGED_OUT, 0);
-        long rotated = preferences.getLong(ROTATED, 0);
-        long dropped = preferences.getLong(DROPPED, 0);
+        String agedOutKey = report ? AGED_OUT : LEGACY_AGED_OUT;
+        String rotatedKey = report ? ROTATED : LEGACY_ROTATED;
+        String droppedKey = report ? DROPPED : LEGACY_DROPPED;
+        long agedOut = preferences.getLong(agedOutKey, 0);
+        long rotated = preferences.getLong(rotatedKey, 0);
+        long dropped = preferences.getLong(droppedKey, 0);
         String raw = preferences.getString(migrate ? EVENTS : key, "[]");
         JSONArray current;
         try {
@@ -384,15 +453,15 @@ final class BackgroundContinuityDiagnostics {
         JSONArray bounded = new JSONArray();
         for (int index = first; index < events.size(); index++) bounded.put(events.get(index));
         String encoded = bounded.toString();
-        if (next != null || migrate || !encoded.equals(raw) || (report && storageUnconfirmed)) {
-            SharedPreferences.Editor write = preferences.edit().putString(key, encoded);
-            if (report) {
-                write.putLong(AGED_OUT, agedOut)
-                    .putLong(ROTATED, rotated)
-                    .putLong(DROPPED, dropped);
-            }
-            boolean committed = write.commit();
+        boolean unconfirmed = report ? storageUnconfirmed : continuityStorageUnconfirmed;
+        if (next != null || migrate || !encoded.equals(raw) || unconfirmed) {
+            boolean committed = preferences.edit().putString(key, encoded)
+                .putLong(agedOutKey, agedOut)
+                .putLong(rotatedKey, rotated)
+                .putLong(droppedKey, dropped)
+                .commit();
             if (report) storageUnconfirmed = !committed;
+            else continuityStorageUnconfirmed = !committed;
         }
         return bounded;
     }

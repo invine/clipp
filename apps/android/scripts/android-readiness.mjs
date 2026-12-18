@@ -111,7 +111,7 @@ const nativeCases = {
   BackgroundContinuityDiagnosticsTest: [
     "exportIsBoundedAndUsesOnlyThePrivacyReviewedSchema",
     "repeatedObservedFailuresMarkTheConfigurationLimitedAndEnableGuidance",
-    "diagnosticExportReusesOneBoundedCacheFile",
+    "upgradedReportKeepsDistinctEventsAndGatesHeartbeatTrace",
     "reconnectDurationDoesNotSpanStoppedSessions",
   ],
 };
