@@ -96,12 +96,13 @@
     "lint": "eslint --ext .ts,.tsx packages apps tests",
     "lint:fix": "eslint --ext .ts,.tsx packages apps tests --fix",
     "relay:websocket": "tsx scripts/websocket-relay.ts",
+    "android:play": "node scripts/android-play.mjs",
     "release:android": "npm test -- --runInBand && npm run lint && npm --workspace apps/android run build && npm --workspace apps/android run cap:copy && npm --workspace apps/android run test:native:unit && npm --workspace apps/android run test:native:instrumentation && npm --workspace apps/android run build:native:release",
     "prepare": "husky",
     "acceptance:candidate": "node scripts/prepare-acceptance-candidate.mjs",
     "check:candidate": "node --test tests/tooling/acceptanceCandidate.test.mjs",
     "delivery": "node scripts/delivery.mjs",
-    "check:delivery": "node --test tests/tooling/deliveryPlan.test.mjs tests/tooling/deliveryRun.test.mjs tests/tooling/deliveryElectron.test.mjs tests/tooling/deliveryElectronLocal.test.mjs tests/tooling/deliveryAndroidQualification.test.mjs tests/tooling/deliveryAndroidLocal.test.mjs tests/tooling/deliveryAndroidInternal.test.mjs tests/tooling/deliveryChrome.test.mjs tests/tooling/deliveryChromeCli.test.mjs",
+    "check:delivery": "node --test tests/tooling/deliveryPlan.test.mjs tests/tooling/deliveryRun.test.mjs tests/tooling/deliveryElectron.test.mjs tests/tooling/deliveryElectronLocal.test.mjs tests/tooling/deliveryAndroidQualification.test.mjs tests/tooling/deliveryAndroidLocal.test.mjs tests/tooling/deliveryAndroidInternal.test.mjs tests/tooling/androidPlay.test.mjs tests/tooling/deliveryChrome.test.mjs tests/tooling/deliveryChromeCli.test.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "workspaces": [

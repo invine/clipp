@@ -15,6 +15,7 @@ Start operational work from [project operations](docs/agents/operations.md): ver
 
 ## Task sources
 
+- Android release, AAB signing or Google Play rollout — start with [android-play](.agents/skills/android-play/SKILL.md) and `npm run android:play`. Use the embedded browser (`iab`) for Play Console.
 - Source boundaries, runtime differences and anchor files: [agent guide](docs/agent-guide.md).
 - Domain vocabulary and decision conflicts: [domain docs](docs/agents/domain.md).
 - Local ticket lifecycle: [issue tracker](docs/agents/issue-tracker.md) and [triage labels](docs/agents/triage-labels.md).
