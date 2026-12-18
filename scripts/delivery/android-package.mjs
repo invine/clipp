@@ -275,7 +275,7 @@ function metadata(aapt2, apk, source) {
   return fields;
 }
 
-function sourceMetadata(checkout) {
+export function sourceMetadata(checkout) {
   const gradle = readFileSync(
     path.join(checkout, "apps/android/android/app/build.gradle"),
     "utf8"
@@ -311,8 +311,7 @@ function sourceMetadata(checkout) {
   };
 }
 
-function bundleMetadata(log, source) {
-  const output = readFileSync(log, "utf8");
+export function bundleMetadata(output, source) {
   const fields = {
     applicationId: /<manifest\b[^>]*\bpackage="([^"]+)"/.exec(output)?.[1],
     versionCode: /<manifest\b[^>]*\bandroid:versionCode="([^"]+)"/.exec(
@@ -639,7 +638,7 @@ export async function packageAndroid({
       )
     : null;
   const bundleManifest = aab
-    ? bundleMetadata(bundleLog, committedVersion)
+    ? bundleMetadata(readFileSync(bundleLog, "utf8"), committedVersion)
     : null;
   const inventories = {
     apk: archive(apk.path, "apk", stagedWeb),

@@ -11,6 +11,7 @@ apps/android/android/.idea/
 .scratch/device-page-concepts/site/
 
 # Local runtime state and diagnostic output
+/.local/android-play.json
 .clipp-cli-store.json
 rv.json
 package-lock-old.json

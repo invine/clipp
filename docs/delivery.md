@@ -4,6 +4,17 @@ The `npm run delivery -- help` command is the current interface reference. Plann
 
 Use the [acceptance coverage map](delivery-acceptance.md) to distinguish automated recovery tests from final Mac destination evidence. The selected `runRoot` holds the plan, receipts and private diagnostics across operator handoffs; the canonical tickets record implementation status.
 
+## Play Console
+
+For Clipp Android releases through the embedded browser, follow [android-play](../.agents/skills/android-play/SKILL.md). This local helper works with a selected release AAB. The separate `android-internal` delivery target below uses the Publisher API and its own credentials, qualification and authorization.
+
+Run `npm run android:play` from the release checkout with JDK 21. Git lists the primary checkout first in `git worktree list --porcelain`. If the release branch predates the helper, stay in its root and use `node <primary>/scripts/android-play.mjs` with the same arguments. The helper reads two locations in the primary checkout, even when the release source is in a linked worktree.
+
+- `apps/android/android/.local-signing/` holds the existing `clipp-upload.p12` (alias `clipp-upload`) and `upload-password.txt`. JDK tools read the password directly via `-storepass:file`. Keep these files private and in place.
+- `.local/android-play.json` holds only `certificateSha256` (64 hex digits from a trusted upload certificate or verified release receipt) and `trackUrl` (Clipp's Internal testing releases URL in the form `https://play.google.com/console/u/0/developers/<id>/app/<id>/tracks/<id>?tab=releases`). Keep this file local to the primary checkout. On a new machine, restore the existing identity and profile from a trusted source.
+
+If preflight fails, check the reported primary path, JDK and expected certificate. Stop on an identity mismatch. Avoid substituting archived keys, generating a new identity, or pasting secrets into chat. To inspect an AAB, the release checkout also needs its Android SDK and the Gradle dependencies for `:app:clippDumpBundleManifest` cached locally.
+
 ## Fresh-context setup and recovery
 
 Start with command help and the checked-in [v1 profile](../scripts/delivery/profiles/v1.json) for supported Mac architecture, tool versions, target dependencies and check timeouts. Select the committed source and the stable destinations you actually intend to use, then place the configuration and run store in private absolute paths. Keep credential and authorization values in environment, private file or Keychain references; the reference in a plan is not approval for a destination mutation. Existing local settings, previous run stores and old installed profiles are historical evidence, not current destination or credential choices. Migrate by selecting a new private configuration and explicit destinations while retaining the old artifacts for recovery.
