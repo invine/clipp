@@ -1,10 +1,13 @@
 package com.clipp.app;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.util.AtomicFile;
 
 import androidx.core.content.FileProvider;
@@ -26,6 +29,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "TroubleshootingLogs")
@@ -220,6 +224,55 @@ public final class TroubleshootingLogsPlugin extends Plugin {
                 throw error;
             }
         }
+    }
+
+    @PluginMethod
+    public void readProcessExitHistory(PluginCall call) {
+        // A slow system lookup must not occupy Capacitor's queue while other
+        // log sources are read or the Sharesheet is opened.
+        Context context = getContext().getApplicationContext();
+        CompletableFuture.runAsync(() -> {
+            try {
+                call.resolve(processExitHistory(context));
+            } catch (JSONException | RuntimeException unavailable) {
+                call.reject("diagnostic_source_unavailable");
+            }
+        });
+    }
+
+    static JSObject processExitHistory(Context context) throws JSONException {
+        JSObject result = new JSObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.put("supported", false);
+            return result;
+        }
+
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        String app = context.getPackageName();
+        JSONArray entries = new JSONArray();
+        long now = System.currentTimeMillis();
+        // Android returns newest first. Never send arbitrary OS strings,
+        // process state summaries or tombstones across the bridge.
+        for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(app, 0, 32)) {
+            long timestamp = exit.getTimestamp();
+            if (timestamp > now || timestamp <= now - BackgroundContinuityDiagnostics.MAX_EVENT_AGE) continue;
+            String role;
+            if (app.equals(exit.getProcessName())) role = "main";
+            else if ((app + ":service_peer_engine").equals(exit.getProcessName())) role = "service-peer";
+            else continue;
+            entries.put(new JSONObject()
+                .put("timestamp", timestamp)
+                .put("process", role)
+                .put("reason", exit.getReason())
+                .put("status", exit.getStatus())
+                .put("importance", exit.getImportance())
+                .put("pssKb", exit.getPss())
+                .put("rssKb", exit.getRss()));
+        }
+        result.put("supported", true);
+        result.put("lowMemoryKillReportSupported", ActivityManager.isLowMemoryKillReportSupported());
+        result.put("entries", entries);
+        return result;
     }
 
     @PluginMethod

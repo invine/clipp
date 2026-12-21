@@ -15,6 +15,7 @@ import {
 import {
   continuityWebViewTrace,
   prepareContinuityReport,
+  processExitSection,
   type NativeContinuityLog,
 } from "./continuityTroubleshootingReport";
 import { SERVICE_PEER_LOG_BYTES } from "./servicePeerLogs";
@@ -34,6 +35,7 @@ type AndroidTroubleshootingNative = {
     webViewTrace: readonly unknown[];
   }): Promise<NativeContinuityLog>;
   readServicePeerLog?(): Promise<{ value: string | null }>;
+  readProcessExitHistory?(): Promise<unknown>;
   readIncidents?(): Promise<{ value: string | null }>;
   writeIncidents?(options: { value: string }): Promise<void>;
   shareTextReport(options: {
@@ -154,23 +156,27 @@ export function createAndroidTroubleshootingLogs(
     incidents,
     async exportReport(): Promise<TroubleshootingExportResult> {
       log.flushTroubleshootingNetworkObservations();
-      const [store, webviewReady, continuity, servicePeer] = await Promise.all([
-        owner,
-        forwarder.flush(),
-        packageInfo
-          .then(({ continuityTraceEnabled }) =>
-            boundedRead(() =>
-              bridge.readContinuityLog(
-                continuityTraceEnabled
-                  ? { webViewTrace: continuityWebViewTrace(now()) }
-                  : undefined
+      const [store, webviewReady, continuity, servicePeer, exits] =
+        await Promise.all([
+          owner,
+          forwarder.flush(),
+          packageInfo
+            .then(({ continuityTraceEnabled }) =>
+              boundedRead(() =>
+                bridge.readContinuityLog(
+                  continuityTraceEnabled
+                    ? { webViewTrace: continuityWebViewTrace(now()) }
+                    : undefined
+                )
               )
             )
-          )
-          .then((snapshot) => prepareContinuityReport(snapshot, now()))
-          .catch(() => undefined),
-        readServicePeerEvidence(),
-      ]);
+            .then((snapshot) => prepareContinuityReport(snapshot, now()))
+            .catch(() => undefined),
+          readServicePeerEvidence(),
+          boundedRead(async () => bridge.readProcessExitHistory?.()).catch(
+            () => undefined
+          ),
+        ]);
       try {
         const report = await store.exportReport(
           [
@@ -190,6 +196,7 @@ export function createAndroidTroubleshootingLogs(
             report +
               (continuity?.text ??
                 "\nAndroid Background Continuity settings sampled at export: unavailable\n") +
+              processExitSection(exits, now()) +
               (servicePeer.active || servicePeer.source?.entries.length
                 ? "\nRelay sign-in incidents from the Android service peer are unavailable.\n"
                 : ""),

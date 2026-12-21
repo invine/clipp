@@ -17,7 +17,11 @@ Android Background Continuity is experimental and best-effort. This document is 
 
 The unified troubleshooting report includes timestamped native lifecycle observations, reconnect durations and recorded power-state changes. It includes the Android release, manufacturer, model, power settings, observed failure count and support state sampled at export. Each existing native diagnostic ring retains at most 512 events. The report combines their retained observations and pairs overlapping rows. Build variants with heartbeat tracing enabled include the bounded native and WebView trace.
 
-Settings offers **Export troubleshooting logs** to open the Android Sharesheet with one text attachment. The report excludes Clip content, raw share intents, private keys, signatures, Peer IDs, Device Names, Local Device Aliases and protocol frames. Collection and export are local.
+On Android 11 and later, export queries [Android’s process exit history](<https://developer.android.com/reference/android/app/ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int)>) for the 32 most recent package records. It includes only exits within seven days for the main app (which hosts the foreground service) and the service peer. Compare their UTC timestamps with the last connection, service stop and next startup. Android keeps a limited history. Missing records cannot rule out a process exit.
+
+Each entry shows the [Android reason](https://developer.android.com/reference/android/app/ApplicationExitInfo), signal or exit code when applicable, process importance and last sampled memory in KB (PSS and RSS, zero if unavailable). A signal alone cannot identify who stopped the process. Clipp also terminates its worker during normal shutdown, and some devices report low-memory kills as signal 9. Exit history is queried only for the current export. Clipp does not add it to the stored event rings or the heartbeat failure count.
+
+Settings offers **Export troubleshooting logs** to open the Android Sharesheet with one text attachment. The report excludes raw exit descriptions, crash traces, Clip content, raw share intents, private keys, signatures, Peer IDs, Device Names, Local Device Aliases and protocol frames. Collection and export are local.
 
 ## Automated release checks
 
