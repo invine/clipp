@@ -288,6 +288,119 @@ test("the consolidated share marks incomplete native history and keeps available
   expect(app.report()).toContain("Android background service transition");
 });
 
+test("reads Android exit reasons only at export, independently of the continuity log", async () => {
+  const app = fixture();
+  const exit = {
+    timestamp: now - 5000,
+    process: "main",
+    reason: 3,
+    importance: 125,
+    pssKb: 12345,
+    rssKb: 23456,
+    description: synthetic,
+    trace: synthetic,
+    processName: synthetic,
+  };
+  const readProcessExitHistory = jest.fn(async () => ({
+    supported: true,
+    lowMemoryKillReportSupported: false,
+    entries: [
+      {
+        ...exit,
+        process: "service-peer",
+        reason: 2,
+        status: 9,
+        timestamp: now - 4000,
+      },
+      exit,
+      { ...exit, reason: 99, importance: synthetic, rssKb: -1 },
+      { ...exit, reason: 6, timestamp: now + 1 },
+      { ...exit, reason: 4, timestamp: now - 7 * 86400000 },
+      { ...exit, reason: 5, process: synthetic },
+      null,
+    ],
+  }));
+  const logs = createAndroidTroubleshootingLogs(
+    {
+      ...app.ports,
+      readContinuityLog: async () => {
+        throw new Error(synthetic);
+      },
+      readProcessExitHistory,
+    },
+    () => now
+  );
+  logs.write(occurred("Clipboard History capture attempted"));
+  expect(readProcessExitHistory).not.toHaveBeenCalled();
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report()).toContain("Low-memory kill reporting supported: no");
+  expect(app.report()).toContain(
+    "2026-12-03T20:59:56.000Z service-peer reason=SIGNALED (2) signal=9"
+  );
+  expect(app.report()).toContain(
+    "2026-12-03T20:59:55.000Z main reason=LOW_MEMORY (3) importance=125 pssKb=12345 rssKb=23456"
+  );
+  expect(app.report()).toContain("main reason=UNKNOWN (99)");
+  expect(app.report()).not.toMatch(/reason=(ANR|CRASH)|rssKb=-1/);
+  expect(app.report()).not.toContain(synthetic);
+  expect(app.stored()).not.toContain("LOW_MEMORY");
+});
+
+test("limits Android process exit history and refreshes it for each share", async () => {
+  const app = fixture();
+  const readProcessExitHistory = jest
+    .fn()
+    .mockResolvedValueOnce({
+      supported: true,
+      entries: Array.from({ length: 40 }, (_, i) => ({
+        timestamp: now - i,
+        process: "main",
+        reason: 1,
+        status: i,
+      })),
+    })
+    .mockResolvedValueOnce({ supported: true, entries: [] })
+    .mockResolvedValueOnce({ supported: false })
+    .mockRejectedValueOnce(new Error(synthetic));
+  const logs = createAndroidTroubleshootingLogs(
+    { ...app.ports, readProcessExitHistory },
+    () => now
+  );
+  expect(await logs.exportReport()).toBe("shared");
+  expect(app.report().match(/reason=EXIT_SELF/g)).toHaveLength(32);
+  expect(app.report()).toContain("exitCode=0");
+  expect(app.report()).not.toContain("exitCode=32");
+  for (const message of [
+    "No retained exits",
+    "requires Android 11",
+    "unavailable",
+  ]) {
+    expect(await logs.exportReport()).toBe("shared");
+    expect(app.report()).toContain("Android process exit history: " + message);
+    expect(app.report()).toContain("Android background service transition");
+    expect(app.report()).not.toContain("EXIT_SELF");
+    expect(app.report()).not.toContain(synthetic);
+  }
+});
+
+test("a stalled Android exit query cannot block the other diagnostics", async () => {
+  jest.useFakeTimers();
+  try {
+    const app = fixture();
+    const logs = createAndroidTroubleshootingLogs(
+      { ...app.ports, readProcessExitHistory: () => new Promise(() => {}) },
+      () => now
+    );
+    const result = logs.exportReport();
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(await result).toBe("shared");
+    expect(app.report()).toContain("Android process exit history: unavailable");
+    expect(app.report()).toContain("Android background service transition");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("the consolidated share includes the bounded trace from a trace-enabled build", async () => {
   const app = fixture();
   const base = await app.ports.readContinuityLog();

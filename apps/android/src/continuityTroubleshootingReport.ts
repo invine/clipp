@@ -137,6 +137,74 @@ function continuitySettings(snapshot: NativeContinuityLog): string {
   ].join("\n");
 }
 
+// Android ApplicationExitInfo.REASON_* values. Keep new platform codes visible
+// without ever interpolating OS descriptions, process names or crash traces.
+const exitReasons: Record<number, string> = {
+  0: "UNKNOWN",
+  1: "EXIT_SELF",
+  2: "SIGNALED",
+  3: "LOW_MEMORY",
+  4: "CRASH",
+  5: "CRASH_NATIVE",
+  6: "ANR",
+  7: "INITIALIZATION_FAILURE",
+  8: "PERMISSION_CHANGE",
+  9: "EXCESSIVE_RESOURCE_USAGE",
+  10: "USER_REQUESTED",
+  11: "USER_STOPPED",
+  12: "DEPENDENCY_DIED",
+  13: "OTHER",
+  14: "FREEZER",
+  15: "PACKAGE_STATE_CHANGE",
+  16: "PACKAGE_UPDATED",
+  17: "MEMORY_LIMITER",
+  18: "ANOMALY",
+};
+
+export function processExitSection(raw: unknown, now: number): string {
+  const heading = "\nAndroid process exit history";
+  const { supported, entries, lowMemoryKillReportSupported } = fields(raw);
+  if (supported === false) return `${heading}: requires Android 11 or later\n`;
+  if (supported !== true || !Array.isArray(entries))
+    return `${heading}: unavailable\n`;
+
+  const lines: string[] = [];
+  for (const entry of entries.slice(0, 32)) {
+    const row = fields(entry);
+    const { timestamp, process, reason, status } = row;
+    if (
+      !natural(timestamp) ||
+      timestamp > now ||
+      timestamp <= now - TROUBLESHOOTING_LOG_MAX_AGE_MS ||
+      (process !== "main" && process !== "service-peer") ||
+      !natural(reason)
+    )
+      continue;
+
+    const details = [
+      observationTime(timestamp),
+      process,
+      `reason=${exitReasons[reason] ?? "UNKNOWN"} (${reason})`,
+    ];
+    if (natural(status) && (reason === 1 || reason === 2))
+      details.push(`${reason === 2 ? "signal" : "exitCode"}=${status}`);
+    for (const key of ["importance", "pssKb", "rssKb"]) {
+      const value = row[key];
+      if (natural(value)) details.push(`${key}=${value}`);
+    }
+    lines.push(details.join(" "));
+  }
+  if (!lines.length)
+    return `${heading}: No retained exits for Clipp in the last seven days\n`;
+  return [
+    `${heading} (up to 32 recent records, last seven days, newest first)`,
+    "Android may retain only some exits. The service peer can also exit during a normal stop.",
+    `Low-memory kill reporting supported: ${yesNo(lowMemoryKillReportSupported)}`,
+    ...lines,
+    "",
+  ].join("\n");
+}
+
 const traceSources = {
   native: {
     limit: 128,

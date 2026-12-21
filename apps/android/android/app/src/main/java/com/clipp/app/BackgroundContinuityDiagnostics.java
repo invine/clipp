@@ -33,7 +33,7 @@ final class BackgroundContinuityDiagnostics {
     private static final int MAX_EVENT_BYTES = 128 * 1024;
     // Both rings and their metadata share the native 256 KiB allocation.
     private static final int MAX_REPORT_EVENT_BYTES = 126 * 1024;
-    private static final long MAX_EVENT_AGE = 7L * 24 * 60 * 60 * 1_000;
+    static final long MAX_EVENT_AGE = 7L * 24 * 60 * 60 * 1_000;
     private static final String AGED_OUT = "reportAgedOut";
     private static final String ROTATED = "reportRotated";
     private static final String DROPPED = "reportDropped";
